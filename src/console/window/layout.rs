@@ -8,6 +8,8 @@ pub const INSET: f32 = 12.;
 /// Text inside those, from their own edge.
 pub const TEXT: f32 = 11.;
 const ROW: f32 = 26.;
+/// Key bindings: taller rows, so the key cells look like buttons.
+const KEY_ROW: f32 = 30.;
 const FOOTER: f32 = 48.;
 const TAB: f32 = 82.;
 const GAP: f32 = 6.;
@@ -33,11 +35,11 @@ impl Layout {
         let [x, y, w, h] = panel;
         let top = y + HEADER + if keys { 28. } else { 48. };
         let height = (y + h - FOOTER - top).max(1.);
-        let rows = ((height / ROW).floor() as usize).max(1);
+        let rows = ((height / if keys { KEY_ROW } else { ROW }).floor() as usize).max(1);
         let left = x + INSET;
         let right = x + w - INSET;
         let list = [left, top, w - 2. * INSET - 14., height];
-        let width = ((list[2] - 210.) / 3. - GAP).floor().clamp(96., 150.);
+        let width = ((list[2] - 210.) / 3. - GAP).floor().clamp(96., 126.);
         let col =
             std::array::from_fn(|i| left + list[2] - TEXT + GAP - (3 - i) as f32 * (width + GAP));
         let search = [left, y + HEADER + 8., right - left - 3. * (TAB + GAP), 32.];

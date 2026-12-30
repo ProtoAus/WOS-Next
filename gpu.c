@@ -1089,6 +1089,25 @@ void gpu_cursor(int edge) {
       SDL_SetCursor(cursors[id]);
   }
 }
+// Alt+Enter switches between borderless fullscreen and a window. The game gets
+// neither the press nor its release, so Enter does nothing else.
+static bool fullscreen_key(const SDL_KeyboardEvent *key) {
+  static bool held[2];
+  const bool pad = key->scancode == SDL_SCANCODE_KP_ENTER;
+  if (!pad && key->scancode != SDL_SCANCODE_RETURN)
+    return false;
+  if (key->down && !key->repeat)
+    held[pad] = (key->mod & SDL_KMOD_ALT) != 0;
+  if (!held[pad])
+    return false;
+  if (!key->down)
+    held[pad] = false;
+  else if (!key->repeat &&
+           !SDL_SetWindowFullscreen(
+               win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)))
+    fprintf(stderr, "Alt+Enter: %s\n", SDL_GetError());
+  return true;
+}
 int gpu_event(Event *out) {
   SDL_Event e;
   while (SDL_PollEvent(&e)) {
@@ -1102,6 +1121,8 @@ int gpu_event(Event *out) {
       break;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
+      if (fullscreen_key(&e.key))
+        continue;
       out->type = e.key.down ? 2 : 3;
       out->key = e.key.scancode;
       out->clicks = e.key.repeat;

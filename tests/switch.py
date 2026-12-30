@@ -44,6 +44,9 @@ def probe(sock, game, log, again):
     if os.environ.get('WOS_RESIZE_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/resize.py')['check'](send, game, log, keys, words)
+    if os.environ.get('WOS_FULLSCREEN_CHECK') == '1':
+        import runpy
+        return runpy.run_path('tests/fullscreen.py')['check'](send, game, log, keys, wait, words)
     if os.environ.get('WOS_BINDS_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/binds_click.py')['check'](send, game, log, keys, wait, words)
@@ -175,6 +178,9 @@ if __name__ == '__main__':
         sock.settimeout(4)
         sock.connect(str(runtime / display))
         settings = 'fps_max 90'
+        if os.environ.get('WOS_FULLSCREEN_CHECK') == '1':
+            import runpy
+            settings += runpy.run_path('tests/fullscreen.py')['SETTINGS']
         if os.environ.get('WOS_UI_CHECK') == '1':
             settings += ('; cl_showfps 2; r_budget 3; r_pipeline 2; r_frametime 1; net_graph 3'
                          '; con_textsize 19; echo AaBbCcDdEeFfGgHhIiJjKkLlMmNn'

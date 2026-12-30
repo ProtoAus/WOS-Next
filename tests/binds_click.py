@@ -35,9 +35,9 @@ def check(send, game, log, keys, wait, words):
     time.sleep(.16)
     click(1196, 343)
     capture('binds')
-    click(1052, 435)  # forward, alternate
+    click(1088, 441)  # forward, alternate
     keys(37)          # k
-    click(896, 462)   # back, primary
+    click(956, 472)   # back, primary
     keys(37)
     capture('conflict')
     keys(1, 109)      # cancel conflict, page down

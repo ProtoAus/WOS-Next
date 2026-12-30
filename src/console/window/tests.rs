@@ -86,7 +86,8 @@ fn menu_controls_stay_inside_and_apart_at_every_size() {
                 assert!(a[1] >= panel[1] && a[1] + a[3] <= panel[1] + h, "{a:?}");
                 assert!(parts[..i].iter().all(|&b| apart(a, b)), "{i} {a:?} {w}x{h}");
             }
-            assert!(l.row >= 26. && l.rows >= 8);
+            assert!(l.row >= if keys { 30. } else { 26. } && l.rows >= 7);
+            assert!(!keys || l.width <= 126.);
         }
     }
 }

@@ -22,6 +22,9 @@ mkdir "$D/run" "$D/config" "$D/nv"
 printf '%s\n' '<labwc_config><windowRules><windowRule identifier="*" serverDecoration="no"><action name="Maximize"/></windowRule></windowRules></labwc_config>' >"$D/config/rc.xml"
 printf '#!/bin/bash\ncd %q\npython3 -B tests/switch.py >%q 2>&1 && touch %q\nlabwc -e\n' "$PWD" "$D/check" "$D/passed" >"$D/probe"
 chmod 700 "$D/probe"
+if [[ ${WOS_FULLSCREEN_CHECK:-0} == 1 ]]; then
+    printf '%s\n' '<labwc_config><windowRules><windowRule identifier="*" serverDecoration="no"/></windowRules></labwc_config>' >"$D/config/rc.xml"
+fi
 if [[ ${WOS_VALIDATE:-0} == 1 ]]; then
     export VK_LOADER_DEBUG=layer,error VK_KHRONOS_VALIDATION_LOG_FILENAME="$D/vvl.txt"
 fi
