@@ -9,19 +9,18 @@ fn run(command: &mut Command) {
 /// Names the movement in recorded runs: any change to its sources, a new name.
 fn motion_id() -> String {
     let mut hash = 0xcbf29ce484222325u64;
-    for path in [
-        "motion/mover.sha256",
-        "motion/collision.sha256",
-        "motion/adapter.c",
-        "motion/tick.c",
-        "motion/tick.h",
-        "motion/local.h",
-        "motion/props.c",
-        "motion/runtime.c",
-        "motion/triggers.c",
-        "motion/vbsp.c",
-    ] {
-        for byte in std::fs::read(path).expect(path) {
+    let mut files: Vec<_> = ["motion", "motion/collision"]
+        .into_iter()
+        .flat_map(|dir| std::fs::read_dir(dir).expect(dir))
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let kind = path.extension().and_then(|x| x.to_str());
+            matches!(kind, Some("c" | "h" | "sha256"))
+        })
+        .collect();
+    files.sort();
+    for path in files {
+        for byte in std::fs::read(path).unwrap() {
             // A checkout with Windows line ends is the same movement.
             if byte != b'\r' {
                 hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
@@ -34,25 +33,7 @@ fn main() {
     let out = env::var("OUT_DIR").unwrap();
     println!("cargo:rustc-env=MOTION_ID={}", motion_id());
     for path in [
-        "build.rs",
-        "io.c",
-        "gpu.c",
-        "audio.c",
-        "bridge.h",
-        "shaders",
-        "motion/Makefile",
-        "motion/adapter.c",
-        "motion/tick.c",
-        "motion/tick.h",
-        "motion/mover",
-        "motion/mover.sha256",
-        "motion/collision.sha256",
-        ".local/fte-collision",
-        "motion/props.c",
-        "motion/local.h",
-        "motion/runtime.c",
-        "motion/triggers.c",
-        "motion/vbsp.c",
+        "build.rs", "io.c", "gpu.c", "audio.c", "bridge.h", "shaders", "motion",
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
@@ -128,7 +109,13 @@ fn main() {
     // Never search the checkout for an archive from a different solver or profile.
     let movement = format!("{out}/motion");
     std::fs::create_dir_all(&movement).expect("motion output directory");
-    run(Command::new("make").args(["-C", "motion", "-j1", &format!("OUT={movement}")]));
+    let mut make = Command::new("make");
+    make.args(["-C", "motion", &format!("OUT={movement}")]);
+    // As many jobs at once as cargo itself may run.
+    if let Some(jobs) = env::var_os("CARGO_MAKEFLAGS") {
+        make.env("MAKEFLAGS", jobs);
+    }
+    run(&mut make);
     println!("cargo:rustc-link-search=native={movement}");
     println!("cargo:rustc-link-lib=static=motion");
     for lib in ["freetype", "SDL3", "m", "zip", "lzma", "z"] {

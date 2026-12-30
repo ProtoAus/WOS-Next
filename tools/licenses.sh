@@ -17,6 +17,6 @@ if [[ ! -s $rust ]]; then
 fi
 mkdir -p "$out/licenses"
 install -m 644 LICENSE NOTICE "$out/"
-install -m 644 licenses/LGPL-2.1.txt licenses/libraries.txt assets/fonts/OFL.txt assets/fonts/FONTS.md "$out/licenses/"
+install -m 644 licenses/libraries.txt assets/fonts/OFL.txt assets/fonts/FONTS.md "$out/licenses/"
 install -m 644 "$rust" "$out/licenses/Rust.html"
 echo "Licence texts are in $out"

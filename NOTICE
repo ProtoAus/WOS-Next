@@ -17,11 +17,13 @@ These are the upstream clean-room replacements, not a claim about the
 whole game. The Next binding in motion/tick.c and the FTE and Rust map
 collision and trigger adapters are outside that set.
 
-Collision and utilities: the separately prepared FTE subset is pinned by
-motion/collision.sha256 at 6530f74b67fe5587725ff1106e9e60bc7ae30f37.
-This includes GPL engine and HL2 plugin code, not a clean-room rewrite.
-The plugin translation units also contain rendering code; only the required
-collision paths are linked.
+Collision of the six timed maps: motion/collision/ holds parts of the FTE engine
+and its HL2 plugin, from ProtoAus/ftequakers at
+361f1464be679122dddd5ffdeff649aef36852cb (GPL-2.0-or-later; Copyright (C)
+1996-1997 Id Software, Inc. and the FTE contributors). It was cut down on
+2026-12-30 to the functions, types and comments the collision needs. The rest
+of each kept function is unchanged. This is not a clean-room rewrite, except
+box_sweep.h.
 
 Light and sampling: these parts are adapted from ProtoAus/ftequakers. See them
 at patch-3040 (6530f74b67fe5587725ff1106e9e60bc7ae30f37):
@@ -52,16 +54,13 @@ sv_timer.qc, cl_board.qc, cl_hud.qc, sh_strafe.qc, sh_ui.qc, sh_zones.qc and
 the default configuration.
 
 Built into the program: the Rust standard library (MIT or Apache-2.0, and the
-licences of its own parts; the full list comes with the Rust toolchain), and
-engine/common/sha2.c from the FTE subset, which is from Libgcrypt, Copyright (C)
-2003, 2008, 2009 Free Software Foundation, Inc., LGPL-2.1-or-later (see
-licenses/LGPL-2.1.txt). SDL3, FreeType, libzip, liblzma, Zstandard and zlib are
-loaded from the system (see licenses/libraries.txt). tools/licenses.sh puts all
-these texts into a binary package.
+licences of its own parts; the full list comes with the Rust toolchain). SDL3,
+FreeType, libzip, liblzma, Zstandard and zlib are loaded from the system (see
+licenses/libraries.txt). tools/licenses.sh puts all these texts into a binary
+package.
 
 Preserve the upstream notices. For binary distribution provide the GPL licence
-and complete corresponding source including the exact collision subset, the
-mover, all modifications and build scripts; this notice is not a substitute.
+and complete corresponding source including the collision code, the mover, all modifications and build scripts; this notice is not a substitute.
 Roboto, Google Sans Code Medium and Bebas Neue are included under the SIL
 Open Font License 1.1. See assets/fonts/FONTS.md and assets/fonts/OFL.txt.
 Maps, recordings and other game assets are not included or licensed here.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check a Linux build before stripping. No engine checkout or maps required.
+"""Check a Linux build before stripping. No maps required.
 
 python3 -B tests/motion_link.py path/to/out/motion/libmotion.a target/release/wosnext
 """
@@ -12,8 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MOTION = ROOT / 'motion'
 MOVER = MOTION / 'mover'
-COLLISION = ROOT / '.local/fte-collision'
-LOCAL = 'adapter tick runtime triggers vbsp props'.split()
+COLLISION = MOTION / 'collision'
+LOCAL = 'adapter sha256 tick runtime triggers vbsp props'.split()
 FORBIDDEN = {'pm_source', 'pmove', 'pm_mover'}
 
 
@@ -30,13 +30,13 @@ def symbols(path, *flags):
 def dependencies(out):
     subprocess.run(['make', '-s', '-C', MOTION, 'verify'], check=True)
     solver = set(MOVER.glob('*.c'))
-    subset = set(COLLISION.rglob('*.c'))
     allowed = {p for p in MOTION.glob('*.h')} | {ROOT / 'bridge.h'}
     allowed.update(MOTION / (name + '.c') for name in LOCAL)
-    allowed.update(p for p in COLLISION.rglob('*') if p.is_file())
+    allowed.update(COLLISION.iterdir())
     allowed.update(MOVER.iterdir())
-    # The plugin implementation files are included by the local BSP/prop adapters.
-    sources = solver | {p for p in subset if p.parent.name == 'common' or p.name == 'mod_phy.c'}
+    # These two are included by the local BSP and prop adapters.
+    included = {COLLISION / 'mod_vbsp.c', COLLISION / 'mod_hl2.c'}
+    sources = solver | set(COLLISION.glob('*.c')) - included
     sources.update(MOTION / (name + '.c') for name in LOCAL)
     used = set()
     for source in sources:
@@ -53,7 +53,7 @@ def dependencies(out):
             check(MOVER / 'mover.h' in files and all(p.parent == MOVER for p in files),
                   f'{name} is not standalone')
         used.update(files)
-    check(not (set(MOVER.iterdir()) | subset) - used, 'unused pinned motion source')
+    check(not (set(MOVER.iterdir()) | set(COLLISION.iterdir())) - used, 'unused motion source')
     # pmove.h is the shared FTE collision interface, not the movement implementation.
     check(not any(p.suffix == '.c' and p.stem in FORBIDDEN for p in used), 'old solver input')
     print(f'PASS {len(solver)} standalone mover units, {len(sources)} compiler dependency lists')

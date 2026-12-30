@@ -6,7 +6,7 @@
 #define vec3_origin VBSP_vec3_origin
 #define BoxOnPlaneSide VBSP_BoxOnPlaneSide
 #define Sys_Errorf Sys_Error
-#include "hl2/mod_vbsp.c"
+#include "mod_vbsp.c"
 #include "local.h"
 
 static void *group_alloc(struct zonegroup_s *group, size_t n)
@@ -199,7 +199,7 @@ static int build_world(model_t *world, qbyte *bytes, size_t length, vlump_t *gam
     for (size_t i = 0; i < prv->numdisplacements; i++) {
         dispinfo_t *d = prv->displacements + i;
         unsigned contents = d->contents;
-        if (d->collflags & DISPSURF_NOHULL_COLL)
+        if (d->collflags & TERRAIN_NOBOX)
             contents &= ~(FTECONTENTS_SOLID | Q2CONTENTS_WINDOW | FTECONTENTS_PLAYERCLIP |
                           FTECONTENTS_MONSTERCLIP | FTECONTENTS_BODY | FTECONTENTS_CORPSE);
         for (size_t j = 0; j < d->numindexes; j += 3, l++) {

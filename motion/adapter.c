@@ -70,10 +70,7 @@ static const struct {
 static int pinned(const qbyte *bytes, size_t n, const char *expected)
 {
     qbyte digest[32];
-    void *ctx = motion_alloc(hash_sha2_256.contextsize);
-    hash_sha2_256.init(ctx);
-    hash_sha2_256.process(ctx, bytes, n);
-    hash_sha2_256.terminate(digest, ctx);
+    motion_sha256(bytes, n, digest);
     const char hex[] = "0123456789abcdef";
     for (size_t i = 0; i < sizeof digest; i++)
         if (expected[2*i] != hex[digest[i] >> 4] || expected[2*i+1] != hex[digest[i] & 15])

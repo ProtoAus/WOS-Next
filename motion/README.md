@@ -1,9 +1,9 @@
 # Shared Surf movement
 
-Run `tools/prepare-collision.sh /path/to/ftequakers` from the project root
-first. Then `make -C motion verify` checks the exact file lists and hashes of
-both `motion/mover/` and `.local/fte-collision/`. `make -C motion -j1` builds
-the standalone archive. Cargo uses a separate archive under its own `OUT_DIR`.
+Cargo builds this into its own `OUT_DIR`. `make -C motion` builds a standalone
+archive. `mover/` is an unchanged copy; `make -C motion verify`, a part of every
+build, checks its file list and hashes. `collision/` is a cut-down copy of the
+engine's collision for the six timed maps (see `../NOTICE`): edit it here.
 Requires Bash, GNU make, coreutils, findutils, diffutils, binutils,
 a Linux C compiler, liblzma with LZMA1EXT and libzip with ZIP-LZMA support.
 Link `libmotion.a -llzma -lzip -lm`. Only the motion functions in `bridge.h` are

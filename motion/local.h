@@ -12,6 +12,7 @@ struct MotionMap {
 };
 extern struct MotionMap *motion_context;
 void *motion_alloc(size_t bytes);
+void motion_sha256(const unsigned char *bytes, size_t n, unsigned char out[32]);
 void motion_free_map(struct MotionMap *map);
 // Import invariants are data, not per-map paths through the simulation.
 typedef struct {

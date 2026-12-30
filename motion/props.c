@@ -3,7 +3,7 @@
 #include <zip.h>
 #define Length MDL_Length
 #define CrossProduct MDL_CrossProduct
-#include "hl2/mod_hl2.c"
+#include "mod_hl2.c"
 #include "com_bih.h"
 #include "local.h"
 

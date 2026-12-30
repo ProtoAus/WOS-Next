@@ -7,9 +7,7 @@ You need Git, Rust, GCC, Make, binutils, `glslc`, and the development packages o
 ```sh
 git clone https://github.com/ProtoAus/WOS-Next.git
 cd WOS-Next
-git clone --no-checkout --depth 1 --branch patch-3040 https://github.com/ProtoAus/ftequakers.git .local/fte-donor
-tools/prepare-collision.sh .local/fte-donor
-./wosnext --build
+cargo build --release
 ```
 
 Put `.bsp` maps in `maps/`, then run `./wosnext`.

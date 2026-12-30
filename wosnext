@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
 if [[ ${1:-} == --build || ! -x target/release/wosnext ]]; then
-    cargo build --release --offline --locked -j1
+    cargo build --release --offline --locked
     if [[ ${1:-} == --build ]]; then exit 0; fi
 fi
 case ${1:-} in
