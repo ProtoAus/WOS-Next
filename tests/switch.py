@@ -70,7 +70,7 @@ def probe(sock, game, log):
         capture('picker')
         keys(15, 48, 24, 19, 18)  # Tab, bore
         capture('filter')
-        click(1270, 954)
+        click(1256, 856)
         loaded('surf_boreas')
         keys(41)
         capture('console')

@@ -13,7 +13,6 @@ pub(super) struct Panels {
 }
 const GREEN: Colour = [0.47, 0.94, 0.70, 1.];
 const RED: Colour = [1., 0.43, 0.39, 1.];
-const BASE: Colour = [0.026, 0.035, 0.052, 1.];
 const TRACK: Colour = [0.20, 0.27, 0.34, 0.78];
 const X: f32 = HUD_MARGIN;
 const FRAME_HEIGHT: f32 = 168.;
@@ -25,7 +24,7 @@ fn graph_height(mode: u8) -> f32 {
         _ => 185.,
     }
 }
-const PAD: f32 = 18.;
+const PAD: f32 = HUD_PAD;
 const WIDTH: f32 = COLS as f32 * 4.;
 const W: f32 = WIDTH + PAD * 2.;
 const LEFT: f32 = X + PAD;
@@ -103,7 +102,7 @@ impl Ui {
         self.align_right(edge, y, 15., col, text);
     }
     fn panel(&mut self, x: f32, y: f32, h: f32, title: &str, tag: &str) {
-        self.rect(x, y, W, h, 8., self.hud_background(BASE));
+        self.card(x, y, W, h);
         self.rect(x + PAD, y + 12., 3., 15., 1., ICE);
         self.label(x + PAD + 11., y + 26., 17., INK, title);
         self.right(x + W - PAD, y + 25., ICE, tag);
@@ -473,6 +472,32 @@ mod tests {
             assert_eq!(panel(406.)[..2], [X, y]);
             assert_eq!(panel(219.)[..2], [X, y + 406. + HUD_GAP]);
             assert_eq!(panel(FRAME_HEIGHT)[..2], [1920. - W - X, X]);
+        }
+    }
+
+    #[test]
+    fn timer_is_level_with_the_other_cards_at_every_size() {
+        let mut ui = preview();
+        let mut c = Console::new("", false);
+        let course = crate::course::display_tests::fixture();
+        for (size, y, top) in [
+            ([1920., 1200.], "0", X),
+            ([2560., 1440.], "0", X),
+            ([720., 480.], "0", X),
+            ([1920., 1200.], "0.25", 300.),
+        ] {
+            ui.resize(size);
+            c.run(&format!("hud_timer_y {y}"));
+            ui.verts.clear();
+            ui.hud_bg_alpha = c.num("hud_bg_alpha");
+            ui.timer(&c, &course, 1.);
+            ui.card(X, X, W, FRAME_HEIGHT);
+            let timer = ui.verts[0];
+            let other = *ui.verts.last().unwrap();
+            assert_eq!(timer[1], top);
+            assert_eq!((timer[0] + timer[2] * 0.5).round(), size[0] * 0.5);
+            // Same colour, opacity and corners.
+            assert_eq!((&timer[4..8], &timer[12..]), (&other[4..8], &other[12..]));
         }
     }
 

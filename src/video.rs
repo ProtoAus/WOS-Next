@@ -206,6 +206,7 @@ impl Video {
             spv!("particles.frag"),
             spv!("capture.frag"),
             spv!("capture_solid.frag"),
+            spv!("lamp.vert"),
         ];
         let mut gpu = Self {
             glyphs: vec![Glyph::default(); GLYPHS],

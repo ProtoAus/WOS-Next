@@ -157,11 +157,7 @@ impl Bindings {
             && !other.eq_ignore_ascii_case(cmd)
         {
             let label = action(other).map_or("a custom command", |i| ROWS[i].0);
-            self.note = format!(
-                "{} is bound to {label}. Move it to {}?",
-                key.to_ascii_uppercase(),
-                ROWS[self.row].0
-            );
+            self.note = format!("{} is bound to {label}. Move it?", key.to_ascii_uppercase());
             self.mode = Mode::Conflict(key);
         } else {
             self.assign(Some(key));
@@ -207,7 +203,7 @@ impl Bindings {
         let l = self.layout;
         for (r, h) in [
             (l.close, Hit::Close),
-            (l.defaults, Hit::Defaults),
+            (l.extra, Hit::Defaults),
             (l.cancel, Hit::Cancel),
             (l.apply, Hit::Apply),
             (l.track, Hit::Scroll),
@@ -367,7 +363,7 @@ impl Bindings {
                 Hit::Row(i) => self.select(i),
                 Hit::Defaults => {
                     self.note =
-                        "Restore defaults? This also replaces custom binds on default keys.".into();
+                        "Restore defaults? Custom binds on default keys are replaced.".into();
                     self.mode = Mode::Defaults;
                     self.touch();
                 }

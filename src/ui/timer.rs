@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::{Console, DIM, GOLD, ICE, INK, Ui, WELL, cell};
+use super::{Console, DIM, GOLD, HUD_GAP, HUD_MARGIN, HUD_PAD, ICE, INK, Ui, cell};
 use crate::course::{Course, Display};
 use std::fmt::Write;
 
@@ -29,10 +29,13 @@ impl Ui {
                 let px = (16. * scale).round().clamp(12., 32.);
                 let main = (34. * scale).round().clamp(22., 38.);
                 let row = px + 8.;
-                let w = (cell(px) * 28. + 28.).min(sw - 4.);
+                let w = (cell(px) * 28. + 2. * HUD_PAD).min(sw - 2. * HUD_MARGIN);
                 let h = main + 18. + row * (1. + f32::from(d.stage_ms.is_some()));
-                let x = x.clamp(w * 0.5 + 2., sw - 2. - w * 0.5).round();
-                let y = y.clamp(2., sh - 2. - h - row - 8.).round();
+                // Never above the other cards: 0 is level with them.
+                let side = HUD_MARGIN + w * 0.5;
+                let last = sh - HUD_MARGIN - h - HUD_GAP - row - 2.;
+                let x = x.clamp(side, sw - side).round();
+                let y = y.clamp(HUD_MARGIN, last).round();
                 let left = x - w * 0.5;
                 let accent = match d.status {
                     "FINISHED" => [0.51, 1., 0.71, 1.],
@@ -40,8 +43,7 @@ impl Ui {
                     "RUNNING" => ICE,
                     _ => DIM,
                 };
-                let bg = ui.hud_background(WELL);
-                ui.rect(left, y, w, h, 9., bg);
+                ui.card(left, y, w, h);
                 text.clear();
                 if d.track != 0 {
                     write!(text, "BONUS {}", d.track).unwrap();
@@ -54,8 +56,8 @@ impl Ui {
                     write!(text, "  CP {}/{}", d.gates, d.gates_total).unwrap();
                 }
                 let header = y + 8. + px * 0.8;
-                ui.label(left + 14., header, px, DIM, &text);
-                ui.align_right(left + w - 14., header, px, accent, d.status);
+                ui.label(left + HUD_PAD, header, px, DIM, &text);
+                ui.align_right(left + w - HUD_PAD, header, px, accent, d.status);
                 text.clear();
                 clock(&mut text, d.elapsed_ms);
                 ui.text(x, y + row + 6. + main * 0.82, main, INK, &text, false, true);
@@ -81,10 +83,10 @@ impl Ui {
                     while size > 12. && ui.width(size, &text) > w - 24. {
                         size -= 1.;
                     }
-                    ui.rect(left, y + h + 4., w, row + 2., 6., bg);
+                    ui.card(left, y + h + HUD_GAP, w, row + 2.);
                     ui.text(
                         x,
-                        y + h + 5. + row * 0.5 + size * 0.35,
+                        y + h + HUD_GAP + 1. + row * 0.5 + size * 0.35,
                         size,
                         GOLD,
                         &text,

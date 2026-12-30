@@ -12,7 +12,7 @@ use std::{
 };
 use suggestions::Suggestions;
 const COMMANDS: &str = "kill exit unbindall key_listboundkeys alias differences host_writeconfig mounts mapmenu keybinds bindslot maps map spots spot stage bonus main course restart noclip quit toggleconsole clear echo help find cvarlist cmdlist bind unbind bindlist exec writeconfig toggle incrementvar set seta screenshot getpos setpos setang viewpos savepos loadpos rewind perf +forward +back +moveleft +moveright +jump +duck +speed +left +right +moveup +movedown";
-const VARS: &str = "developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 vid_vsync 0 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0.0405 hud_timer_split 4 zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0";
+const VARS: &str = "developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 vid_vsync 0 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0 hud_timer_split 4 zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0";
 const BINDS: &str = "w +forward s +back a +moveleft d +moveright space +jump ctrl +duck shift +speed q +left e +right mouse1 +left mouse2 +right mwheelup +jump mwheeldown +jump v noclip r restart f9 screenshot f10 quit ` toggleconsole";
 const SOURCE: &[(&str, &str)] = &[
     ("cl_maxfps", "fps_max"),
@@ -70,7 +70,7 @@ fn description(k: &str) -> &'static str {
         "cl_maxfps" => "Frame cap; zero disables.",
         "vid_multisample" => "MSAA samples at next launch: 1, 2, 4.",
         "vid_vsync" => "Synchronize presentation to the display.",
-        "scr_conblur" => "Blur the world behind the console.",
+        "scr_conblur" => "Blur the world behind the console and menus.",
         "mapmenu" => "Open the map picker. Type to search, F2 for key bindings.",
         "keybinds" => "Edit keyboard and mouse bindings. Enter to change, Ctrl+Enter to apply.",
         "bindslot" => "Set display column for a bound key: bindslot <key> <1-3>.",
@@ -113,7 +113,9 @@ fn description(k: &str) -> &'static str {
         "bind" => "Assign a command to a key.",
         "exec" => "Read a local configuration from cfg/.",
         "hud_timer" => "Show practice time, current stage and splits on courses.",
-        "hud_timer_x" | "hud_timer_y" => "Timer anchor (centre X, top Y), from 0 to 1.",
+        "hud_timer_x" | "hud_timer_y" => {
+            "Timer anchor (centre X, top Y), from 0 to 1. Y 0 is level with the FPS."
+        }
         "hud_timer_split" => "Seconds to keep the last checkpoint or stage split. 0 hides it.",
         "zone_draw" => "Draw timing zone boundaries in the world.",
         "zone_draw_dist" => "Hide zones beyond this distance in map units. 0 is unlimited.",
@@ -312,6 +314,20 @@ fn clean(line: &str) -> String {
         .take(512)
         .collect()
 }
+/// Automatic saves write every default. Lines that only repeat a default that
+/// has changed since: the always-on speed split and the lower timer. Do not
+/// rewrite the file or override explicit autoexec, manual or new settings.
+fn former_defaults(filename: &str, data: &str) -> &'static [&'static str] {
+    const FORMER: [&str; 2] = ["seta hud_timer_y \"0.0405\"", "seta hud_boarding \"1\""];
+    if filename != "cfg/config.cfg" || !data.starts_with("// WOS Next local settings\n") {
+        &[]
+    } else if data.lines().any(|l| l.starts_with("seta hud_keys_size ")) {
+        &FORMER[..1]
+    } else {
+        &FORMER
+    }
+}
+
 impl Console {
     pub fn new(level: &str, practice: bool) -> Self {
         Self::init(level, practice, None, false)
@@ -856,16 +872,8 @@ impl Console {
                         "config must be a small regular file",
                     )?;
                     let data = fs::read_to_string(&filename)?;
-                    // Old automatic saves wrote every default, including the
-                    // former always-on speed split. Do not rewrite the file or
-                    // override explicit autoexec, manual or new settings.
-                    let legacy = filename == "cfg/config.cfg"
-                        && data.starts_with("// WOS Next local settings\n")
-                        && !data.lines().any(|l| l.starts_with("seta hud_keys_size "));
-                    for line in data.lines() {
-                        if legacy && line == "seta hud_boarding \"1\"" {
-                            continue;
-                        }
+                    let former = former_defaults(&filename, &data);
+                    for line in data.lines().filter(|line| !former.contains(line)) {
                         self.execute(line, depth + 1, left, button)?;
                     }
                 }

@@ -29,6 +29,10 @@ const GOLD: Colour = [0.973, 0.792, 0.494, 1.];
 const WELL: Colour = [0.067, 0.075, 0.106, 0.91];
 const HUD_MARGIN: f32 = 16.;
 const HUD_GAP: f32 = 8.;
+/// Text inset of every HUD card.
+const HUD_PAD: f32 = 14.;
+/// Corner radius of HUD cards and text wells.
+const CARD: f32 = 8.;
 const FPS_HEIGHT: f32 = 38.;
 const PANEL: Colour = [0.102, 0.114, 0.161, 1.];
 fn alpha(mut col: Colour, a: f32) -> Colour {
@@ -59,8 +63,8 @@ pub struct Ui {
     splits: [Split; 2],
     grade: Cached<([f32; 4], usize, i64, [bool; 5])>,
     scrollback: Cached<Scrollback>,
-    picker: Cached<(u64, u8)>,
-    bindings: Cached<(u64, u8)>,
+    picker: Cached<(u64, u8, window::Look)>,
+    bindings: Cached<(u64, u8, window::Look)>,
     timer: Cached<timer::Key>,
     timer_text: String,
     glyphs: Vec<Glyph>,
@@ -118,9 +122,11 @@ impl Ui {
             self.quad([x, y, w, h], [0.; 4], c, [1., r, 0., 0.]);
         }
     }
-    fn hud_background(&self, mut colour: Colour) -> Colour {
+    /// The one background of the timer, FPS and diagnostic panels.
+    fn card(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        let mut colour = WELL;
         colour[3] = self.hud_bg_alpha;
-        colour
+        self.rect(x, y, w, h, CARD, colour);
     }
     fn label(&mut self, x: f32, y: f32, size: f32, col: Colour, text: &str) {
         self.text(x, y, size, col, text, false, false)
@@ -451,22 +457,16 @@ impl Ui {
             "-- FPS".into()
         };
         let w = if detail { 202. } else { 118. };
-        self.rect(
-            HUD_MARGIN,
-            HUD_MARGIN,
-            w,
-            FPS_HEIGHT,
-            7.,
-            self.hud_background(WELL),
-        );
-        self.label(HUD_MARGIN + 14., HUD_MARGIN + 26., 21., INK, &rate);
+        self.card(HUD_MARGIN, HUD_MARGIN, w, FPS_HEIGHT);
+        self.label(HUD_MARGIN + HUD_PAD, HUD_MARGIN + 26., 21., INK, &rate);
         if detail {
             let ms = if fps > 0. {
                 format!("{:.2} ms", 1000. / fps)
             } else {
                 "-- ms".into()
             };
-            self.align_right(HUD_MARGIN + w - 14., HUD_MARGIN + 25., 17., ICE, &ms);
+            let right = HUD_MARGIN + w - HUD_PAD;
+            self.align_right(right, HUD_MARGIN + 25., 17., ICE, &ms);
         }
     }
     pub fn foreground(&mut self, c: &Console, t: f32, stats: &crate::telemetry::Telemetry) {
@@ -474,6 +474,7 @@ impl Ui {
             self.diagnostics(stats, c);
         }
         if c.captured() {
+            let look = window::look(c);
             // One solid instance in the existing UI draw. No copy, blur or extra pass.
             self.rect(
                 0.,
@@ -486,35 +487,27 @@ impl Ui {
             if c.bindings.open {
                 self.cached(
                     |ui| &mut ui.bindings,
-                    (c.bindings.revision, c.hover),
-                    |ui| ui.key_bindings(&c.bindings, c.hover),
+                    (c.bindings.revision, c.hover, look),
+                    |ui| ui.key_bindings(&c.bindings, c.hover, look),
                 );
             } else if c.picker.open {
                 self.cached(
                     |ui| &mut ui.picker,
-                    (c.picker.revision, c.hover),
-                    |ui| ui.map_picker(&c.picker, c.hover),
+                    (c.picker.revision, c.hover, look),
+                    |ui| ui.map_picker(&c.picker, c.hover, look),
                 );
             } else {
-                self.console(c, t);
+                self.console(c, t, look);
             }
         }
     }
-    fn console(&mut self, c: &Console, t: f32) {
+    fn console(&mut self, c: &Console, t: f32, look: window::Look) {
         let r = c.rect();
         let [x, y, w, h] = r;
         let size = c.num("con_textsize").round();
         let step = (size * 1.37).ceil();
         let line = y + h - step - 15.;
-        self.window(
-            r,
-            "Console",
-            c.hover,
-            c.num("scr_conalpha"),
-            c.num("con_radius"),
-            c.on("scr_conblur"),
-        );
-        self.clipped([x + 138., y + 29.], 16., DIM, &c.level, w - 200.);
+        self.window(r, "Console", (&c.level, DIM), c.hover, look);
         let key = Scrollback {
             revision: c.lines_revision,
             lines: c.lines.len(),
@@ -557,17 +550,13 @@ impl Ui {
         let count = (c.lines.len() as f32).max(rows);
         let bar = ((h - 123.) * rows / count).max(12.);
         let frac = 1. - c.scroll as f32 / (count - 1.).max(1.);
-        self.rect(
-            x + w - 13.,
-            y + 52. + (h - 123. - bar) * frac,
-            4.,
-            bar,
-            2.,
-            alpha(ICE, 0.52),
+        self.scrollbar(
+            [x + w - 13., y + 52., 4., h - 123.],
+            (y + 52. + (h - 123. - bar) * frac, bar),
+            false,
         );
-        self.rect(x + 12., line, w - 24., step + 5., 8., WELL);
         let base = line + step * 0.78 + 1.;
-        self.label(x + 23., base, size, ICE, ">");
+        self.well([x + 12., line, w - 24., step + 5.], base, size);
         let range = text::input_range(&c.input, c.cursor, size, w - 76.);
         let (start, end) = (range.start, range.end);
         let sel = c.selected();
@@ -602,7 +591,7 @@ impl Ui {
                 m.y - 4.,
                 m.w + 2.,
                 height + 8.,
-                9.,
+                CARD + 1.,
                 [0.19, 0.24, 0.31, 1.],
             );
             self.rect(
@@ -610,7 +599,7 @@ impl Ui {
                 m.y - 3.,
                 m.w,
                 height + 6.,
-                8.,
+                CARD,
                 [0.065, 0.076, 0.107, 0.99],
             );
             let font = size.min((m.w / 22.).floor());
@@ -626,17 +615,7 @@ impl Ui {
                 let y = m.y + row as f32 * m.row;
                 let focus =
                     s.selected == Some(i) || s.selected.is_none() && hovered.unwrap_or(0) == i;
-                if focus || hovered == Some(i) {
-                    self.rect(
-                        m.x + 5.,
-                        y,
-                        m.w - 10.,
-                        m.row,
-                        5.,
-                        if focus { [0.14, 0.23, 0.34, 1.] } else { PANEL },
-                    );
-                    self.rect(m.x + 5., y + 4., 3., m.row - 8., 1.5, ICE);
-                }
+                self.row([m.x + 5., y, m.w - 10., m.row], focus, hovered == Some(i));
                 let name = &s.names[i];
                 let (value, desc) = c.suggestion_info(name);
                 let base = y + (m.row + font * 0.69) * 0.5;

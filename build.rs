@@ -69,6 +69,14 @@ fn main() {
             &format!("{out}/{s}.spv"),
         ]));
     }
+    // Lamp cards test in the vertex shader whether their lamp can be seen.
+    run(Command::new("glslc").args([
+        "-O",
+        "-DLAMP",
+        "shaders/world.vert",
+        "-o",
+        &format!("{out}/lamp.vert.spv"),
+    ]));
     // The opaque/sky path cannot discard. Let the GPU reject hidden
     // samples before any material work, including MSAA depth writes.
     run(Command::new("glslc").args([
@@ -79,7 +87,7 @@ fn main() {
         &format!("{out}/solid.frag.spv"),
     ]));
     // A second colour target carries linear eye depth only in frames with
-    // visible water. Keep the ordinary shaders free of unused MRT outputs.
+    // visible water or lamps. Keep the ordinary shaders free of unused MRT outputs.
     for (name, variant) in [("capture", "-DCAPTURE"), ("capture_solid", "-DSOLID")] {
         run(Command::new("glslc").args([
             "-O",

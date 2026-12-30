@@ -5,7 +5,7 @@ use crate::{maps, video::Event};
 
 use super::window::Layout;
 pub type Rect = [f32; 4];
-pub const TABS: [&str; 3] = ["All maps", "Courses", "Free play"];
+pub const TABS: [&str; 3] = ["All", "Courses", "Free play"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Hit {
@@ -105,7 +105,7 @@ impl Picker {
     fn hit(&self, x: f32, y: f32) -> Hit {
         let inside = |[l, t, w, h]: Rect| (l..l + w).contains(&x) && (t..t + h).contains(&y);
         let l = self.layout;
-        if inside(l.bindings) {
+        if inside(l.extra) {
             return Hit::Bindings;
         }
         if inside(l.close) {

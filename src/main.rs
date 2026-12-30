@@ -655,7 +655,7 @@ fn run() -> Result<()> {
         }
         gpu.queue = mode.pipeline != 0;
         gpu.metrics = measured.then(telemetry::Driver::default);
-        gpu.blur = c.visible && c.on("scr_conblur");
+        gpu.blur = c.captured() && c.on("scr_conblur");
         ui.mouse_input(&c, t, frame.mouse);
         let sim = frame.sim_ms;
         let tic = frame.left;

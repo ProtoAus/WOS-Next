@@ -1,57 +1,46 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::{
-    DIM, GOLD, ICE, INK, Ui, WELL, alpha,
-    window::{HOVER, MINT, SELECTED},
+    DIM, GOLD, ICE, INK, Ui, WELL,
+    window::{BODY, HOVER, Look, MINT, SELECTED, SMALL},
 };
-use crate::console::picker::*;
+use crate::console::{picker::*, window::TEXT};
 
 impl Ui {
     // Rebuild only on a selection, filter, window or hover change. No timers,
     // disk accesses or new texture bindings; emit only visible rows.
-    pub(super) fn map_picker(&mut self, p: &Picker, hover: u8) {
+    pub(super) fn map_picker(&mut self, p: &Picker, hover: u8, look: Look) {
         let n = p.matches.len();
         let l = p.layout;
-        let [x, y, w, h] = l.panel;
-        self.window(l.panel, "Local maps", hover, 0.985, 15., false);
+        self.window(l.panel, "Maps", (&n.to_string(), DIM), hover, look);
         self.button(
-            l.bindings,
-            "Key bindings    F2",
+            l.extra,
+            "Key bindings   F2",
             if p.hover == Hit::Bindings {
-                SELECTED
+                HOVER
             } else {
                 WELL
             },
-            ICE,
+            INK,
         );
         let [sx, sy, sw, sh] = l.search;
-        self.rect(sx - 1., sy - 1., sw + 2., sh + 2., 10., alpha(ICE, 0.42));
-        self.rect(sx, sy, sw, sh, 9., [0.057, 0.069, 0.098, 1.]);
-        self.label(sx + 17., sy + 34., 20., ICE, ">");
-        let range = super::text::input_range(&p.query, p.query.len(), 20., sw - 106.);
+        let base = sy + sh / 2. + 6.;
+        self.well(l.search, base, BODY);
+        let left = sx + TEXT + 18.;
+        let range = super::text::input_range(&p.query, p.query.len(), BODY, sw - 66.);
         let query = &p.query[range];
         if query.is_empty() {
-            self.label(sx + 54., sy + 34., 20., DIM, "Type to search maps");
+            self.label(left + 7., base, BODY, DIM, "Search");
         } else {
-            self.label(sx + 46., sy + 34., 20., INK, query);
+            self.label(left, base, BODY, INK, query);
             self.button(
                 l.clear,
                 "X",
-                if p.hover == Hit::Clear {
-                    HOVER
-                } else {
-                    super::PANEL
-                },
+                if p.hover == Hit::Clear { HOVER } else { WELL },
                 DIM,
             );
         }
-        self.rect(
-            sx + 46. + self.width(20., query),
-            sy + 16.,
-            2.,
-            22.,
-            1.,
-            ICE,
-        );
+        let caret = left + self.width(BODY, query);
+        self.rect(caret, sy + 7., 2., sh - 14., 1., ICE);
         for (i, name) in TABS.iter().enumerate() {
             let (bg, fg) = if i == p.filter {
                 (SELECTED, ICE)
@@ -63,80 +52,47 @@ impl Ui {
             self.button(l.tab(i), name, bg, fg);
         }
         let end = (p.first + l.rows).min(n);
-        let count = if n == 0 {
-            "0 maps".into()
-        } else {
-            format!("{}-{} of {n}", p.first + 1, end)
-        };
-        self.align_right(sx + sw, y + 161., 17., DIM, &count);
         let [left, top, width, height] = l.list;
         if n == 0 {
-            let missing = p.entries.is_empty();
+            let (title, help) = if p.entries.is_empty() {
+                (
+                    "No maps yet",
+                    "Put .bsp files in maps/ next to wosnext, then press F5.",
+                )
+            } else {
+                ("No maps match", "Clear the search or change the filter.")
+            };
+            let x = left + width / 2.;
             let mid = top + height * 0.5;
-            self.title(
-                [x + w / 2., mid - 5.],
-                24.,
-                INK,
-                if missing {
-                    "No local maps available"
-                } else {
-                    "No maps match"
-                },
-                true,
-            );
-            self.text(
-                x + w / 2.,
-                mid + 28.,
-                18.,
-                DIM,
-                if missing {
-                    "Put .bsp files in maps/ next to wosnext, then press F5."
-                } else {
-                    "Clear the search or change the filter."
-                },
-                false,
-                true,
-            );
+            self.text(x, mid - 6., 19., INK, title, false, true);
+            self.text(x, mid + 18., BODY, DIM, help, false, true);
         }
+        let right = left + width;
+        let room = width - 190.;
         for i in p.first..end {
             let map = p.entry(i).unwrap();
             let a = (top + (i - p.first) as f32 * l.row).round();
             let b = (top + (i + 1 - p.first) as f32 * l.row).round();
             let mid = ((a + b) * 0.5).round();
-            let chosen = i == p.selected;
-            if chosen || p.hover == Hit::Row(i) {
-                self.rect(
-                    left,
-                    a + 1.,
-                    width,
-                    b - a - 2.,
-                    7.,
-                    if chosen { SELECTED } else { HOVER },
-                );
-                if chosen {
-                    self.rect(left, a + 8., 3., b - a - 16., 1.5, ICE);
-                }
-            }
-            let right = left + width;
+            self.row(
+                [left, a + 1., width, b - a - 2.],
+                i == p.selected,
+                p.hover == Hit::Row(i),
+            );
             let name = &map.name;
-            let room = width - 238.;
-            if self.width(19., name) > room {
+            let base = mid + 6.;
+            if self.width(BODY, name) > room {
                 // Map identifiers are ASCII; keep both ends distinguishable.
                 let tail = format!("...{}", &name[name.len().saturating_sub(11)..]);
-                let max = room - self.width(19., &tail);
-                let head = super::text::input_range(name, 0, 19., max);
-                self.label(
-                    left + 18.,
-                    mid + 7.,
-                    19.,
-                    INK,
-                    &format!("{}{tail}", &name[head]),
-                );
+                let max = room - self.width(BODY, &tail);
+                let head = super::text::input_range(name, 0, BODY, max);
+                let short = format!("{}{tail}", &name[head]);
+                self.label(left + TEXT, base, BODY, INK, &short);
             } else {
-                self.label(left + 18., mid + 7., 19., INK, name);
+                self.label(left + TEXT, base, BODY, INK, name);
             }
             if map.current {
-                self.align_right(right - 140., mid + 6., 15., GOLD, "Current");
+                self.align_right(right - 98., base, SMALL, GOLD, "Current");
             }
             let (kind, col) = if p.preview {
                 ("Preview", DIM)
@@ -145,47 +101,28 @@ impl Ui {
             } else {
                 ("Free play", MINT)
             };
-            self.rect(right - 104., mid - 3., 7., 7., 3.5, col);
-            self.label(right - 88., mid + 6., 16., col, kind);
+            self.rect(right - 86., mid - 3., 7., 7., 3.5, col);
+            self.label(right - 72., base, SMALL, col, kind);
         }
         if n > l.rows {
             self.scrollbar(l.track, p.thumb(), p.hover == Hit::Scroll);
         }
-        self.footer(l.panel);
         let selected = p.entry(p.selected);
-        let mut action = "Open map";
-        if let Some(error) = &p.error {
-            self.clipped([sx, y + h - 98.], 16., GOLD, error, sw);
-        } else if let Some(map) = selected {
-            if map.current {
-                action = "Resume";
-            } else if p.preview {
-                action = "Preview";
-            }
-            let help = if self.width(19., &map.name) > width - 238. {
-                &map.name
-            } else if map.current {
-                "You're on this map."
-            } else if p.preview {
-                "Free flight only. No player collision."
-            } else if map.native {
-                "Practice with course timing on supported map versions."
-            } else {
-                "Untimed free play.   R restart    V noclip"
-            };
-            self.clipped([sx, y + h - 98.], 17., INK, help, sw);
-        }
-        self.clipped(
-            [sx, y + h - 44.],
-            16.,
-            DIM,
-            if p.launch {
-                "Arrows select    Enter open    F5 refresh    Esc quit"
-            } else {
-                "Arrows select    Enter open    F5 refresh    Esc back"
-            },
-            sw - 208.,
-        );
+        let (tip, colour) = if let Some(error) = &p.error {
+            (error.as_str(), GOLD)
+        } else if let Some(map) = selected.filter(|m| self.width(BODY, &m.name) > room) {
+            (map.name.as_str(), INK)
+        } else if p.launch {
+            ("Enter opens   F5 refreshes   Esc quits", DIM)
+        } else {
+            ("Enter opens   F5 refreshes   Esc closes", DIM)
+        };
+        self.footer(l.panel, l.apply[0], colour, tip);
+        let action = match selected {
+            Some(map) if map.current => "Resume",
+            Some(_) if p.preview => "Preview",
+            _ => "Open",
+        };
         let (bg, fg) = if selected.is_none() {
             (WELL, DIM)
         } else if p.hover == Hit::Load {

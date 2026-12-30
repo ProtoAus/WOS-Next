@@ -6,10 +6,11 @@ use crate::video::Event;
 mod layout;
 #[cfg(test)]
 mod tests;
-pub use layout::Layout;
+pub use layout::{INSET, Layout, TEXT};
 
 pub const HEADER: f32 = 46.;
-pub const DEFAULT: Rect = [512., 198., 896., 804.];
+pub const DEFAULT: Rect = [600., 320., 720., 560.];
+const MIN_MENU: [f32; 2] = [600., 360.];
 const MOVE: u8 = 16;
 pub const CLOSE: u8 = 32;
 
@@ -37,8 +38,9 @@ pub fn contains([x, y, w, h]: Rect, a: f32, b: f32) -> bool {
 pub fn close([x, y, w, _]: Rect) -> Rect {
     [x + w - 46., y + 9., 30., 28.]
 }
-pub fn bindings([x, y, w, _]: Rect) -> Rect {
-    [x + w - 266., y + 8., 204., 30.]
+/// The menus' one title bar button: "Key bindings" or "Restore defaults".
+pub fn extra([x, y, w, _]: Rect) -> Rect {
+    [x + w - 194., y + 9., 140., 28.]
 }
 
 fn fit([x, y, w, h]: Rect, [sw, sh]: [f32; 2]) -> Rect {
@@ -51,7 +53,7 @@ fn fit([x, y, w, h]: Rect, [sw, sh]: [f32; 2]) -> Rect {
     ]
 }
 
-fn target(r: Rect, a: f32, b: f32, picker: bool) -> u8 {
+fn target(r: Rect, a: f32, b: f32, menu: bool) -> u8 {
     let [x, y, w, h] = r;
     if !contains([x - 5., y - 5., w + 10., h + 10.], a, b) {
         return 0;
@@ -66,7 +68,7 @@ fn target(r: Rect, a: f32, b: f32, picker: bool) -> u8 {
     if contains(close(r), a, b) {
         return CLOSE;
     }
-    if picker && contains(bindings(r), a, b) {
+    if menu && contains(extra(r), a, b) {
         return 0;
     }
     MOVE
@@ -179,7 +181,7 @@ impl Console {
             self.windows.menu
         };
         let id = usize::from(self.visible);
-        let hit = target(r, a, b, self.picker.open);
+        let hit = target(r, a, b, !self.visible);
         let release = e.kind == 7 && e.key == 1;
         let hover = self.windows.drag.map_or(hit, |d| d.0);
         if hover != self.hover {
@@ -215,7 +217,7 @@ impl Console {
             let [mw, mh] = if self.visible {
                 [440f32, 220f32]
             } else {
-                [720f32, 480f32]
+                MIN_MENU
             };
             let (mw, mh) = (mw.min(sw), mh.min(sh));
             let (dx, dy) = ((a - ax).round(), (b - ay).round());

@@ -13,6 +13,35 @@ layout(location=3) out vec3 ray;
 layout(location=4) out vec3 geometryNormal;
 layout(location=5) out vec3 worldPos;
 layout(location=6) flat out float directional;
+#ifdef LAMP
+// A lamp card is far wider than its lamp. A depth test per pixel would cut it
+// open along the wall behind it, so the card is drawn over the world and
+// dimmed as a whole by how much of the lamp's middle can be seen.
+layout(set=0,binding=0) uniform sampler2D opaqueRange;
+const int LAMP_POINTS=24;
+const float LAMP_SPREAD=.009; // least radius of the tested spot, in screen heights
+const float LAMP_SPOT=.015;   // and in card widths: a large glow fades more slowly
+const float LAMP_EDGE=.05;    // fade out before the middle leaves the screen
+float lampSeen(vec3 middle,float width){
+ float d=dot(middle,forward.xyz);
+ if(d<=1.)return 0.;
+ vec2 st=.5+vec2(.5,-.5)*vec2(dot(middle,right.xyz)*right.w,dot(middle,up.xyz)*up.w)/d;
+ vec2 border=min(st,1.-st);
+ float inside=smoothstep(0.,LAMP_EDGE,min(border.x,border.y));
+ if(inside==0.)return 0.;
+ vec2 spread=max(LAMP_SPREAD,.5*up.w*LAMP_SPOT*width/d)*vec2(right.w/up.w,1.);
+ // The lamp sits on or just inside its fixture, and the range is a half float.
+ float slack=8.+d*.002;
+ float seen=0.;
+ for(int i=0;i<LAMP_POINTS;i++){
+   float turn=2.3999632*float(i), r=sqrt((float(i)+.5)/float(LAMP_POINTS));
+   float range=textureLod(opaqueRange,st+spread*r*vec2(cos(turn),sin(turn)),0.).r;
+   seen+=smoothstep(d-2.*slack,d-slack,range);
+ }
+ // Its own wall can hide at most half of the spot, however flat the view.
+ return inside*min(1.,2.*seen/float(LAMP_POINTS));
+}
+#endif
 void main(){
  bool sky=lux.x==-1.&&lux.y==-1.;
  ray=sky?position:position-eye.xyz;
@@ -20,8 +49,8 @@ void main(){
  // once, not rebuilt or streamed when the viewer turns.
  if(normal.w>0.){
    vec3 card=right.xyz*(tex.x-.5)*lux.x+up.xyz*(.5-tex.y)*lux.y;
-   // env_lightglow is an angular overlay. Keep its real depth so walls
-   // occlude the lamp; discard a directional glow seen from behind.
+   // env_lightglow is an angular overlay. Discard a directional glow
+   // seen from behind.
    if(normal.w<.75){
      if(dot(normal.xyz,ray)>0.){gl_Position=vec4(0,0,2,1);return;}
      card*=length(ray)*.01;
@@ -33,6 +62,12 @@ void main(){
  float z=sky?d:d-1.;
  if(decal)z-=d*2e-7;
  gl_Position=vec4(dot(ray,right.xyz)*right.w,dot(ray,up.xyz)*up.w,z,d);
- uv=tex; lm=normal.w>0.?vec2(length(position-eye.xyz),0.):lux; vertexLight=light;
+ float seen=1.;
+#ifdef LAMP
+ // A halo keeps its size on screen, so its spot is the least one.
+ seen=lampSeen(position-eye.xyz,normal.w<.75?0.:lux.x);
+ if(seen==0.){gl_Position=vec4(0,0,2,1);return;}
+#endif
+ uv=tex; lm=normal.w>0.?vec2(length(position-eye.xyz),seen):lux; vertexLight=light;
  geometryNormal=normal.xyz; worldPos=position; directional=decal?0.:normal.w;
 }

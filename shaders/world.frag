@@ -131,7 +131,7 @@ void main(){
    vec3 glow=surf_sign_glow(albedo,secondLayer,detail,uv,-scrollRate.xy,params.y,tint.rgb);
    outColour=vec4(haze(glow,length(ray)),1.);return;
  }
- if(kind==10||kind==11){
+ if(kind==10||kind==11||kind==15){
    float fade=1.;
    vec4 texel=texture(albedo,uv);
    if(flags.w==0.){
@@ -143,7 +143,7 @@ void main(){
    float d=lm.x;
    if(kind==11)fade=surf_halo_dim(d,phase.x,phase.y,phase.z);
    else if(phase.w>0.)fade=surf_sprite_dim(d);
-   outColour=vec4(texel.rgb*vertexLight,texel.a*fade*tint.a);return;
+   outColour=vec4(texel.rgb*vertexLight,texel.a*fade*lm.y*tint.a);return;
  }
  float time=params.y;
  vec3 I=unit(ray);

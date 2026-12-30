@@ -3,7 +3,7 @@
 //! movement step, not a server clock, ranked run, evidence or PB submission.
 mod display;
 #[cfg(test)]
-mod display_tests;
+pub(crate) mod display_tests;
 mod region;
 mod zones;
 pub(crate) use display::{Display, Zone};

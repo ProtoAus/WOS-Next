@@ -37,6 +37,8 @@ enum {
   BSP_ALPHA,
   BSP_ADDITIVE,
   BSP_CUTOUT,
+  LAMP,
+  LAMP_ADDITIVE,
   PIPELINES
 };
 enum { SCENE_STRIDE = 44, WORLD_SAMPLERS = 11 };
@@ -147,13 +149,14 @@ static void remember_overlay(const void *ui, Uint32 size) {
 static int pipeline(int id, SDL_GPUShader *vert, SDL_GPUShader *frag,
                     bool write_range) {
   bool ui = id == UI;
-  bool cull = id >= BSP_OPAQUE;
+  bool cull = id >= BSP_OPAQUE && id <= BSP_CUTOUT;
+  bool lamp = id == LAMP || id == LAMP_ADDITIVE;
   int slot = id;
-  id = id == BSP_ALPHA      ? ALPHA
-       : id == BSP_ADDITIVE ? ADDITIVE
-       : id == BSP_CUTOUT   ? CUTOUT
-       : id == BSP_OPAQUE   ? OPAQUE
-                            : id;
+  id = id == BSP_ALPHA || id == LAMP               ? ALPHA
+       : id == BSP_ADDITIVE || id == LAMP_ADDITIVE ? ADDITIVE
+       : id == BSP_CUTOUT                          ? CUTOUT
+       : id == BSP_OPAQUE                          ? OPAQUE
+                                                   : id;
   bool blend = id == ALPHA || id == ADDITIVE || id == WEATHER || id == GLOW ||
                id == MODULATE || ui;
   SDL_GPUVertexBufferDescription bd = {.slot = 0,
@@ -213,7 +216,7 @@ static int pipeline(int id, SDL_GPUShader *vert, SDL_GPUShader *frag,
                            .enable_depth_clip = true},
       .multisample_state = {.sample_count = samples},
       .depth_stencil_state = {.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
-                              .enable_depth_test = !ui,
+                              .enable_depth_test = !ui && !lamp,
                               .enable_depth_write = !blend},
       .target_info = {.color_target_descriptions = targets,
                       .num_color_targets = write_range ? 2 : 1,
@@ -336,21 +339,23 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw) {
   REQUIRE(SDL_GPUTextureSupportsSampleCount(dev, DEPTH, samples));
   REQUIRE(targets(W, H, true) || targets(W, H, false));
   if (!range_map)
-    fprintf(stderr, "water: R16F unavailable; disabling depth fog\n");
-  SDL_GPUShader *sh[9];
+    fprintf(stderr, "R16F unavailable; no water depth fog, lamps use the depth "
+                    "buffer\n");
+  SDL_GPUShader *sh[10];
   for (size_t i = 0; i < COUNT(sh); i++) {
     SDL_GPUShaderCreateInfo spec = {
         .code_size = codes[i].len,
         .code = codes[i].code,
         .entrypoint = "main",
         .format = SDL_GPU_SHADERFORMAT_SPIRV,
-        .stage = i == 1 || i == 3 || i == 4 || i >= 6
+        .stage = i == 1 || i == 3 || i == 4 || (i >= 6 && i != 9)
                      ? SDL_GPU_SHADERSTAGE_FRAGMENT
                      : SDL_GPU_SHADERSTAGE_VERTEX,
-        .num_samplers = i == 1 || i == 4 || i >= 7 ? WORLD_SAMPLERS
-                        : i == 3                   ? 2
-                        : i == 6                   ? 1
-                                                   : 0,
+        .num_samplers = i == 9                       ? 1
+                        : i == 1 || i == 4 || i >= 7 ? WORLD_SAMPLERS
+                        : i == 3                     ? 2
+                        : i == 6                     ? 1
+                                                     : 0,
         .num_uniform_buffers = i == 3 || i == 6 ? 0
                                : i == 5         ? 2
                                                 : 1};
@@ -362,7 +367,8 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw) {
     int j = i == UI ? 2 : i == WEATHER || i == GLOW ? 5 : 0;
     const int frag =
         (i == OPAQUE || i == BSP_OPAQUE || i == SKY_MASK) ? 4 : j + 1;
-    REQUIRE(pipeline(i, sh[j], sh[frag], false));
+    const bool lamp = i == LAMP || i == LAMP_ADDITIVE;
+    REQUIRE(pipeline(i, sh[lamp ? 9 : j], sh[frag], false));
     if (range_map && (i == OPAQUE || i == SKY_MASK || i == WIRE ||
                       i == CUTOUT || i == BSP_OPAQUE || i == BSP_CUTOUT)) {
       REQUIRE(pipeline(i, sh[0], sh[frag == 4 ? 8 : 7], true));
@@ -518,6 +524,10 @@ int gpu_ready(const void *v, SDL_GPUTexture *const *bindings, Uint32 count) {
   memcpy(images, bindings, count * sizeof(*bindings));
   return 1;
 }
+// Lamp halos and glow sprites. Ordinary sprite cards (mode 15) stay in depth.
+static bool is_lamp(const Draw *d) {
+  return !d->sky_layer && d->alpha && (d->mode == 10 || d->mode == 11);
+}
 static void bind_world(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
                        const Frame *f, const Draw *d) {
   if (d->mode == 12) {
@@ -656,8 +666,8 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
       Uint32 prefix = f->opaque_count * sizeof(Uint32);
       if (f->opaque_dirty)
         REQUIRE(upload(cp, INDICES, indices, prefix));
-      REQUIRE(upload(cp, BLENDED, (const Uint8 *)indices + prefix,
-                     isize - prefix));
+      REQUIRE(
+          upload(cp, BLENDED, (const Uint8 *)indices + prefix, isize - prefix));
     }
     REQUIRE(upload(cp, PARTICLES, fx, fsize));
     if (changed) {
@@ -683,54 +693,54 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
   const bool sky = f->count && f->draw[0].sky_layer;
   // Don't store/reload depth and resolve colour twice unless a visible
   // refractive material or UI blur actually samples the opaque scene.
-  bool need_opaque = false, water = false;
+  bool need_opaque = false, water = false, lamps = false;
   for (Uint32 j = 0; j < f->count; ++j) {
     const Draw *d = f->draw + j;
+    lamps |= range_map && is_lamp(d);
     if (!d->sky_layer && d->alpha && (d->mode == 3 || d->mode == 4)) {
       need_opaque = true;
-      if (d->mode == 3) {
-        water = true;
-        break;
-      }
+      water |= d->mode == 3;
     }
   }
   need_opaque |= f->blur != 0;
+  // Lamps read the depth of the finished opaque scene, but not its colour.
+  const bool split = need_opaque || lamps;
   // Swapchain images are write-only. Resolve the last pass straight to
   // the acquired image, except for readback, scaling or an incompatible
   // format. Single-sample multipass scenes still need a readable target.
   bool direct = !shot && w == W && h == H && colour_format == swap_format &&
-                (ms || (!sky && !need_opaque));
+                (ms || (!sky && !split));
   SDL_GPUTexture *target = direct ? swap : resolved;
   if (out) {
-    out->passes = 1 + sky + need_opaque;
+    out->passes = 1 + sky + split;
     out->direct = direct;
     // Record the selected mode, including the fallback, not just mat_vsync.
     out->present_mode = current_mode == SDL_GPU_PRESENTMODE_IMMEDIATE ? 0
                         : current_mode == SDL_GPU_PRESENTMODE_VSYNC   ? 1
-                                                                     : 2;
+                                                                      : 2;
   }
-  for (int layer = sky ? -1 : 0; layer <= (int)need_opaque; layer++) {
+  for (int layer = sky ? -1 : 0; layer <= (int)split; layer++) {
     const bool background = layer < 0, transparent = layer == 1;
-    const bool final = !background && (transparent || !need_opaque);
+    const bool final = !background && (transparent || !split);
+    const bool resolve = ms && !background && (final || need_opaque);
     SDL_GPUColorTargetInfo col = {
         .texture = ms ? ms : target,
         .load_op = transparent || (sky && !background) ? SDL_GPU_LOADOP_LOAD
                                                        : SDL_GPU_LOADOP_CLEAR,
-        .store_op = ms && !background
-                        ? (final ? SDL_GPU_STOREOP_RESOLVE
-                                 : SDL_GPU_STOREOP_RESOLVE_AND_STORE)
-                        : SDL_GPU_STOREOP_STORE,
-        .resolve_texture = ms && !background ? (final ? target : opaque) : NULL,
+        .store_op = resolve ? (final ? SDL_GPU_STOREOP_RESOLVE
+                                     : SDL_GPU_STOREOP_RESOLVE_AND_STORE)
+                            : SDL_GPU_STOREOP_STORE,
+        .resolve_texture = resolve ? (final ? target : opaque) : NULL,
         .clear_color = {.03f, .034f, .055f, 1}};
     SDL_GPUDepthStencilTargetInfo z = {
         .texture = depth,
         .clear_depth = 1,
         .load_op = transparent ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR,
-        .store_op = layer == 0 && need_opaque ? SDL_GPU_STOREOP_STORE
-                                              : SDL_GPU_STOREOP_DONT_CARE,
+        .store_op = layer == 0 && split ? SDL_GPU_STOREOP_STORE
+                                        : SDL_GPU_STOREOP_DONT_CARE,
         .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
         .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE};
-    const bool measure = layer == 0 && water && range_map;
+    const bool measure = layer == 0 && (water || lamps) && range_map;
     SDL_GPUColorTargetInfo targets[] = {
         col,
         {.texture = ms ? range_ms : range_map,
@@ -750,16 +760,18 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
     for (Uint32 j = 0; j < f->count; j++) {
       const Draw *d = f->draw + j;
       if (background != d->sky_layer ||
-          (!background && need_opaque && transparent != (d->alpha != 0)))
+          (!background && split && transparent != (d->alpha != 0)))
         continue;
       int pipeline_id = d->mode == 12  ? (d->alpha == 2 ? GLOW : WEATHER)
                         : d->mode == 8 ? SKY_MASK
                         : ((Uint32)d->surface[0] & (1u << 21)) ? MODULATE
-                        : d->alpha == 2                        ? ADDITIVE
-                        : d->alpha                             ? ALPHA
-                        : f->wire                              ? WIRE
-                        : d->cutoff > 0                        ? CUTOUT
-                                                               : OPAQUE;
+                        : transparent && lamps && is_lamp(d)
+                            ? (d->alpha == 2 ? LAMP_ADDITIVE : LAMP)
+                        : d->alpha == 2 ? ADDITIVE
+                        : d->alpha      ? ALPHA
+                        : f->wire       ? WIRE
+                        : d->cutoff > 0 ? CUTOUT
+                                        : OPAQUE;
       // scene::append_group reserves bit 23 for one-sided BSP faces.
       if (d->mode != 12 && ((Uint32)d->surface[0] & (1u << 23))) {
         switch (pipeline_id) {
@@ -780,6 +792,10 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
       if (pipeline_id != current) {
         current = pipeline_id;
         SDL_BindGPUGraphicsPipeline(pass, list[current]);
+        if (current == LAMP || current == LAMP_ADDITIVE)
+          SDL_BindGPUVertexSamplers(
+              pass, 0, &(SDL_GPUTextureSamplerBinding){range_map, samplers[2]},
+              1);
       }
       bind_world(cmd, pass, f, d);
       int stream_id = d->first < f->opaque_count ? INDICES : BLENDED;

@@ -27,7 +27,7 @@ fn start(x: f32) -> Start {
         target: format!("p{x}"),
     }
 }
-fn fixture() -> Course {
+pub(crate) fn fixture() -> Course {
     Course {
         run: Attempt::default(),
         cap: 3500.,

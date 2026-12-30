@@ -3,9 +3,9 @@
 //! that batch until the selection, capture prompt or visible list changes.
 use super::{
     DIM, GOLD, ICE, INK, Ui, WELL, alpha,
-    window::{HOVER, MINT, SELECTED},
+    window::{BODY, HOVER, ITEM, Look, MINT, SELECTED, SMALL},
 };
-use crate::console::bindings::*;
+use crate::console::{bindings::*, window::TEXT};
 
 fn legend(key: &str) -> String {
     match key {
@@ -26,21 +26,31 @@ fn legend(key: &str) -> String {
     }
 }
 impl Ui {
-    pub(super) fn key_bindings(&mut self, b: &Bindings, hover: u8) {
+    pub(super) fn key_bindings(&mut self, b: &Bindings, hover: u8, look: Look) {
         let l = b.layout;
-        let [x, y, w, h] = l.panel;
-        self.window(l.panel, "Key bindings", hover, 0.985, 15., false);
-        if b.changed {
-            self.align_right(x + w - 68., y + 29., 16., GOLD, "Unsaved changes");
+        let note = if b.changed { "Unsaved changes" } else { "" };
+        self.window(l.panel, "Key bindings", (note, GOLD), hover, look);
+        if b.mode == Mode::Browse {
+            self.button(
+                l.extra,
+                "Restore defaults",
+                if b.hover == Hit::Defaults {
+                    HOVER
+                } else {
+                    WELL
+                },
+                INK,
+            );
         }
         let [left, top, width, _] = l.list;
-        let name = left + 18.;
-        self.title([name, top - 14.], 16., DIM, "Action", false);
+        let name = left + TEXT;
+        self.label(name, top - 9., SMALL, DIM, "Action");
         for (i, label) in ["Primary", "Alternate 1", "Alternate 2"]
             .into_iter()
             .enumerate()
         {
-            self.title([l.col[i] + l.width / 2., top - 14.], 16., DIM, label, true);
+            let x = l.col[i] + l.width / 2.;
+            self.text(x, top - 9., SMALL, DIM, label, false, true);
         }
         let editing = b.mode == Mode::Capture;
         for (idx, &(label, cmd)) in ROWS.iter().enumerate().skip(b.first).take(l.rows) {
@@ -48,33 +58,18 @@ impl Ui {
             let end = (top + (idx + 1 - b.first) as f32 * l.row).round();
             let mid = ((a + end) * 0.5).round();
             if cmd.is_empty() {
-                self.label(name, mid + 6., 16., MINT, label);
-                let start = name + self.width(16., label) + 18.;
-                self.rect(
-                    start,
-                    mid,
-                    left + width - start - 12.,
-                    1.,
-                    0.,
-                    alpha(MINT, 0.19),
-                );
+                self.label(name, mid + 6., SMALL, MINT, label);
+                let start = name + self.width(SMALL, label) + TEXT;
+                let line = left + width - TEXT - start;
+                self.rect(start, mid, line, 1., 0., alpha(MINT, 0.19));
                 continue;
             }
-            let hovered = matches!(b.hover,Hit::Row(i)|Hit::Key(i,_) if i==idx);
-            if b.row == idx || hovered {
-                self.rect(
-                    left,
-                    a + 1.,
-                    width,
-                    end - a - 2.,
-                    7.,
-                    if b.row == idx { SELECTED } else { HOVER },
-                );
-                if b.row == idx {
-                    self.rect(left, a + 9., 3., end - a - 18., 1.5, ICE);
-                }
-            }
-            self.clipped([name, mid + 6.], 18., INK, label, l.col[0] - name - 8.);
+            self.row(
+                [left, a + 1., width, end - a - 2.],
+                b.row == idx,
+                matches!(b.hover, Hit::Row(i) | Hit::Key(i, _) if i == idx),
+            );
+            self.clipped([name, mid + 6.], BODY, INK, label, l.col[0] - name - 8.);
             for (j, left) in l.col.into_iter().enumerate() {
                 let selected = (b.row, b.col) == (idx, j);
                 let key = b.slots[idx][j].as_deref();
@@ -94,11 +89,11 @@ impl Ui {
                 } else {
                     (alpha(WELL, 0.46), alpha(DIM, 0.65))
                 };
-                self.rect(left, a + 5., l.width, end - a - 10., 6., bg);
-                let size = if self.width(17., &label) > l.width - 12. {
-                    14.
+                self.rect(left, a + 3., l.width, end - a - 6., ITEM, bg);
+                let size = if self.width(SMALL, &label) > l.width - 12. {
+                    13.
                 } else {
-                    17.
+                    SMALL
                 };
                 let text = super::text::input_range(&label, 0, size, l.width - 10.);
                 self.text(
@@ -115,33 +110,17 @@ impl Ui {
         if l.rows < ROWS.len() {
             self.scrollbar(l.track, b.thumb(), b.hover == Hit::Scroll);
         }
-        self.footer(l.panel);
         let (tip, colour) = if !b.note.is_empty() {
             (b.note.as_str(), GOLD)
         } else if editing {
-            (
-                "Press a key, mouse button or wheel direction. Esc cancels.",
-                GOLD,
-            )
+            ("Press a key, mouse button or wheel. Esc cancels.", GOLD)
         } else {
             (
-                "Click a key or press Enter to change.   Del clears.   Ctrl+Enter applies.",
+                "Enter changes a key   Del clears it   Ctrl+Enter applies",
                 DIM,
             )
         };
-        self.clipped([left, y + h - 98.], 17., colour, tip, w - 52.);
-        if b.mode == Mode::Browse {
-            self.button(
-                l.defaults,
-                "Restore defaults",
-                if b.hover == Hit::Defaults {
-                    HOVER
-                } else {
-                    WELL
-                },
-                INK,
-            );
-        }
+        self.footer(l.panel, l.cancel[0], colour, tip);
         self.button(
             l.cancel,
             "Cancel",

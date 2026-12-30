@@ -33,11 +33,11 @@ def check(send, game, log, keys, wait, words):
 
     keys(1)
     time.sleep(.16)
-    click(1260, 219)
+    click(1196, 343)
     capture('binds')
-    click(1070, 358)  # forward, alternate
+    click(1052, 435)  # forward, alternate
     keys(37)          # k
-    click(890, 399)   # back, primary
+    click(896, 462)   # back, primary
     keys(37)
     capture('conflict')
     keys(1, 109)      # cancel conflict, page down
@@ -46,7 +46,7 @@ def check(send, game, log, keys, wait, words):
     capture('end')
     keys(102)
     time.sleep(.16)
-    click(1300, 950)  # apply -> picker
+    click(1256, 856)  # apply -> picker
     keys(1, 41)       # game -> console
     time.sleep(.18)
     for code, key, action in [(37, 'k', '+forward'), (17, 'w', '+forward'), (31, 's', '+back')]:

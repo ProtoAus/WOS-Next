@@ -126,7 +126,8 @@ impl Scene {
                         0.
                     };
                     let mode = field(e, "rendermode");
-                    let dim = matches!(mode, "3" | "9") && field(e, "renderfx") != "14";
+                    let front = matches!(mode, "3" | "9");
+                    let dim = front && field(e, "renderfx") != "14";
                     let (source, w, h, start, end) = if is_glow {
                         // The entity is typically just inside a fixture. Move
                         // it to the specified offset before depth testing.
@@ -179,6 +180,7 @@ impl Scene {
                             end.to_bits(),
                             outer.to_bits(),
                             is_glow,
+                            front,
                             dim,
                             add,
                         ))
@@ -190,10 +192,18 @@ impl Scene {
                                 m.frames = 1;
                             }
                             m.surface.phase = [start, end, outer, if dim { 1. } else { 0. }];
-                            self.fx_material(m, if is_glow { 11 } else { 10 }, add)
+                            // Glow sprites and halos are shown in front of the
+                            // world while their lamp is visible (gpu.c, world.vert).
+                            // Other sprites are ordinary cards with real depth.
+                            let mode = match (is_glow, front) {
+                                (true, _) => 11,
+                                (_, true) => 10,
+                                _ => 15,
+                            };
+                            self.fx_material(m, mode, add)
                         });
                     let mut colour = colour(e);
-                    if matches!(mode, "3" | "9") {
+                    if front {
                         // GlowBlend also applies renderamt on the alpha channel.
                         colour = scale(colour, (number(e, "renderamt", 255.) / 255.).clamp(0., 1.));
                     }

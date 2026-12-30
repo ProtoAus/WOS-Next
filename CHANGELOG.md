@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Lamp glows are no longer cut in half by the wall behind them. While a lamp is visible, its whole glow shows in front of the world. It fades out when something covers the lamp or the lamp leaves the screen.
+- The map picker and key bindings are about half the size and show more rows. They share the console's title bar, text box, row and scrollbar style, and follow `scr_conalpha`, `con_radius` and `scr_conblur`.
+- The timer is level with the FPS counter and frame graph. Saved settings that still have the old default height move with it; your own `hud_timer_y` stays. All HUD cards have the same background, corners and margins.
 - All playable maps now use one P3042 Surf mover, including untimed Free play. Acceleration, jumps, ducking, ramp handling and noclip share the same rules. Map collision and trigger support still vary; the six reviewed revisions retain their native collision and practice features. Legacy v18/v24 inputs are diagnostic only: slope contacts, paths and teleports can change.
 - Static prop lighting uses the P3040 lamp model at map load. Builds now require the pinned collision subset; see README.md for the one-time preparation step.
 - Fixed the Linux motion build for checkout and Cargo output paths containing spaces.

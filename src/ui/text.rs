@@ -129,6 +129,9 @@ impl Ui {
             center,
         );
     }
+    pub(super) fn title_width(&self, px: f32, s: &str) -> f32 {
+        self.run_width(27 + px.round().clamp(14., 28.) as usize - 14, s)
+    }
     // Google Sans Code rows cover the mono readouts and window chrome.
     pub(super) fn mono(&mut self, xy: [f32; 2], px: f32, c: Colour, s: &str, right: bool) {
         let row = 27 + px.round().clamp(14., 28.) as usize - 14;
