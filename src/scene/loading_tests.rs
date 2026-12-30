@@ -378,13 +378,17 @@ fn face_culling_is_per_draw_and_honours_nocull() {
             "materials/both.vmt".into(),
             b"LightmappedGeneric { $nocull 1 }".to_vec(),
         ),
+        // A pool has another face for the view from below, in the same place.
+        ("materials/pool.vmt".into(), b"Water { }".to_vec()),
     ]);
     let mut s = Scene::menu();
     let plain = s.lib.get(&files, "plain").unwrap();
     let both = s.lib.get(&files, "both").unwrap();
+    let pool = s.lib.get(&files, "pool").unwrap();
     triangle(&mut s, plain, 0., 0, false);
     triangle(&mut s, plain, 1., 0, true); // a model: the same rule
     triangle(&mut s, both, 2., 0, false);
+    triangle(&mut s, pool, 3., 0, false);
     s.cluster = 0;
     let layers = Layers {
         particles: false,
@@ -396,7 +400,7 @@ fn face_culling_is_per_draw_and_honours_nocull() {
         .iter()
         .map(|d| (d.surface.params[0] as u32 >> 22) & 3)
         .collect();
-    assert_eq!(flags, [2, 1]); // bit 23: cull, bit 22: authored $nocull
+    assert_eq!(flags, [2, 1, 2]); // bit 23: cull, bit 22: authored $nocull
     assert_eq!(s.draws[0].count, 6);
     assert_eq!(
         s.lib.materials[plain].surface.params[0] as u32 & (1 << 23),

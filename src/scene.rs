@@ -934,8 +934,9 @@ impl Scene {
         let g = &self.groups[id];
         let m = self.lib.materials[g.material];
         // World faces and models show one side only, unless $nocull says
-        // otherwise. Decals, water, sky, weather and billboards show both.
-        let cull = matches!(m.mode, 0 | 1 | 2 | 4 | 7 | 13 | 14)
+        // otherwise. Water has its own faces for the view from below. Decals, sky,
+        // weather and billboards show both.
+        let cull = matches!(m.mode, 0 | 1 | 2 | 3 | 4 | 7 | 13 | 14)
             && m.surface.params[0] as u32 & ((1 << 22) | (1 << 21)) == 0;
         let glass = g.keeps_depth(&m);
         let key = (g.material, g.sky_layer, cull, glass);

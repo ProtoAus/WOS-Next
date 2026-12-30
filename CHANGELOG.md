@@ -6,6 +6,8 @@
 - One water level is mirrored at a time, the largest in view. Water hidden behind walls costs nothing.
 - Cubemap reflections now fit the room they were taken in, so they stay in place on floors and walls as you move. The size of each room is measured while the map loads. Cubemaps without a clear room stay as they were. `r_cubeparallax 0` turns this off.
 - The sea in a 3D sky no longer turns white.
+- No more dark patches in water seen from above. A pool has one face for the view from above and one for the view from below; each now shows only on its own side.
+- Models on surf_anubis are as bright as in World of Surf 0.2.22. Lamps that fade slowly with distance were counted as if they faded fast, which left models in some rooms up to 30% too dark.
 - Icicles and other refracting models no longer look inside-out, and no longer vanish behind a glass ramp they hang in front of. They keep depth like solid models and are drawn before everything else that is see-through.
 - Models show only their outside, as in Source, unless their material says `$nocull`.
 - Light beams made of particle ribbons (the end of surf_boreas) have no lines across them from a distance: one picture runs along the whole beam, at the size its author set.

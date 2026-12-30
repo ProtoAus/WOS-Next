@@ -686,7 +686,8 @@ impl Scene {
         } else {
             88
         };
-        let authored = source_lamps(f);
+        // A map without a version entry has lamps with their own falloff too.
+        let authored = source_lamps(f) || (!f.contains_key("@version") && f.contains_key("56"));
         for l in f["15"].chunks_exact(light_size) {
             if let Some(lamp) = Lamp::read(l, authored)? {
                 lights.push(lamp);
