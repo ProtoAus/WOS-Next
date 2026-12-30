@@ -130,7 +130,6 @@ impl Console {
             && match var {
                 "hud_speed" => self.num("hud_speed_show") != 2.,
                 "hud_energy" => self.num("hud_speed_show") != 0.,
-                "hud_crosshair" => self.on("crosshair"),
                 _ => true,
             }
     }
@@ -140,7 +139,9 @@ impl Console {
     /// Whether a part is on; only those have a box.
     pub fn hud_part(&self, part: Part) -> bool {
         let var = match part {
-            Part::Speed => return self.on("cl_drawhud") && self.hud_row(row(part)),
+            Part::Speed => {
+                return self.on("cl_drawhud") && row(part).is_some_and(|i| self.hud_row(i));
+            }
             Part::Budget => "r_budget",
             Part::Pipeline => "r_pipelinehud",
             Part::Frames => "r_frametime",
@@ -230,12 +231,7 @@ impl Console {
     }
     fn reveal(&mut self, var: &str) {
         if self.on(var) && !self.shown(var) {
-            let gate = if var == "hud_crosshair" {
-                "crosshair"
-            } else {
-                "hud_speed_show"
-            };
-            self.put(gate, "1");
+            self.put("hud_speed_show", "1");
         }
     }
     fn flip_row(&mut self, i: usize) {
@@ -288,7 +284,7 @@ impl Console {
     }
     /// Everything this menu can change; settings only the console has stay.
     fn reset_hud(&mut self) {
-        let mut names: BTreeSet<&str> = ["crosshair", "hud_speed_show"].into();
+        let mut names: BTreeSet<&str> = ["hud_speed_show"].into();
         for row in ROWS {
             names.extend(row.switch.iter().map(|(var, _)| *var));
             names.extend(row.options.iter().map(|o| o.var));

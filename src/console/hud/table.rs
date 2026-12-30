@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The list. A few settings each; the rest stays in the console.
+//! The list. A few settings each; the rest stays in the console, and so do
+//! the crosshair, FPS, net graph and frame graphs.
 use crate::ui::place::Part;
 
 /// Values are the text the settings are saved with.
@@ -25,19 +26,17 @@ pub struct Row {
     pub switch: &'static [(&'static str, &'static str)],
     pub options: &'static [Opt],
 }
-/// The row of a part.
-pub fn row(part: Part) -> usize {
-    match part {
+/// The row of a part. The diagnostic cards have none: you can only move them.
+pub fn row(part: Part) -> Option<usize> {
+    Some(match part {
         Part::Timer => 0,
         Part::Speed => 1,
         Part::Strafe => 2,
         Part::Board => 3,
         Part::Boarding => 4,
         Part::Keys | Part::Mouse => 5,
-        Part::Fps => 7,
-        Part::Net => 8,
-        Part::Frames | Part::Budget | Part::Pipeline => 9,
-    }
+        Part::Fps | Part::Net | Part::Frames | Part::Budget | Part::Pipeline => return None,
+    })
 }
 
 const fn opt(name: &'static str, var: &'static str, kind: Kind) -> Opt {
@@ -149,31 +148,6 @@ pub const ROWS: &[Row] = &[
                 )
             },
         ],
-    },
-    Row {
-        name: "Crosshair",
-        switch: &[("hud_crosshair", "1")],
-        options: &[],
-    },
-    Row {
-        name: "FPS",
-        switch: &[("showfps", "1")],
-        options: &[],
-    },
-    Row {
-        name: "Net graph",
-        switch: &[("net_graph", "2")],
-        options: &[],
-    },
-    // The two bigger graphs are for the console; the switch hides them too.
-    Row {
-        name: "Frame graphs",
-        switch: &[
-            ("r_frametime", "1"),
-            ("r_budget", "0"),
-            ("r_pipelinehud", "0"),
-        ],
-        options: &[],
     },
     Row {
         name: "All parts",

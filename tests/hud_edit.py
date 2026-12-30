@@ -9,14 +9,18 @@ import time
 
 CONFIG = Path('cfg/config.cfg')
 # As an older build saves it: a moved timer, nothing about the new settings.
+# FPS, net graph and crosshair have no switch in the editor.
 OLD = '''// WOS Next local settings
 seta hud_keys_size "1.5"
 seta hud_timer_x "0.5"
 seta hud_timer_y "0.3"
+seta cl_showfps "1"
+seta net_graph "2"
+seta crosshair "0"
 '''
 LEFT, RIGHT = 0x110, 0x111
 ESC, F3, F10, H = 1, 61, 68, 35
-ROWS = ['timer', 'speed', 'strafe', 'board', 'ramp', 'input', 'cross', 'fps', 'net', 'frames', 'all']
+ROWS = ['timer', 'speed', 'strafe', 'board', 'ramp', 'input', 'all']
 
 
 def check(send, game, log, keys, words, again):
@@ -85,8 +89,6 @@ def check(send, game, log, keys, words, again):
     picture('picker')
     keys(F3)
     picture('editor')
-    click(*row('net'))
-    click(*row('fps'))
     click(*row('ramp'))
     click(*row('speed', 150))  # opens its settings
     picture('speed')
@@ -141,7 +143,7 @@ def check(send, game, log, keys, words, again):
             if game.poll() is None:
                 game.kill()
     changed = {k for k in got if got[k] != after[k]}
-    expect(after, hud_timer_y='0', hud_net_x='0', hud_net_y='1', net_graph='0', cl_showfps='0',
-           hud_boarding='0', hud_speed_x='0.5', hud_speed_y='0.6269')
+    expect(after, hud_timer_y='0', hud_net_x='0', hud_net_y='1', hud_fps_x='0', net_graph='2',
+           cl_showfps='1', crosshair='0', hud_boarding='0', hud_speed_x='0.5', hud_speed_y='0.6269')
     print('Reset changed:', *sorted(changed))
     print('PASS HUD editor: old settings, switches, drags, snapping, Shift, right-click, sizes, restart, reset')

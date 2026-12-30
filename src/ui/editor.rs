@@ -75,7 +75,7 @@ impl Ui {
             let held = edit.dragged() == Some(part);
             let hot = match edit.hover {
                 Hit::Part(p) => p == part,
-                Hit::Row(k) | Hit::Switch(k) => k == row(part),
+                Hit::Row(k) | Hit::Switch(k) => row(part) == Some(k),
                 _ => false,
             };
             if !live {
@@ -134,7 +134,7 @@ impl Ui {
         self.window(view.rect, "Edit HUD", ("", DIM), close, look);
         let [x, _, w, h] = view.rect;
         let part = match edit.hover {
-            Hit::Part(p) => Some(row(p)),
+            Hit::Part(p) => row(p),
             _ => None,
         };
         for i in 0..view.shown {

@@ -85,7 +85,7 @@ fn a_part_dragged_to_an_edge_or_corner_stays_there_at_every_size() {
                     _ => name,
                 };
                 c.run(&format!("{switch} 1"));
-                assert!(c.hud_part(part) && c.hud_row(row(part)));
+                assert!(c.hud_part(part) && row(part).is_none_or(|i| c.hud_row(i)));
                 let [_, _, w, h] = rect(&c, part);
                 if w > size[0] - 2. * MARGIN || h > size[1] - 2. * MARGIN {
                     continue;
@@ -208,7 +208,7 @@ fn a_click_without_a_drag_changes_nothing() {
 #[test]
 fn a_switch_remembers_what_it_turned_off() {
     let mut c = open([1920., 1200.]);
-    c.run("hud_energy 0; cl_showfps 2; r_budget 3; hud_speed_show 1; net_graph 0; crosshair 0");
+    c.run("hud_energy 0; hud_strafe 0; hud_speed_show 1");
     for (i, row) in ROWS.iter().enumerate() {
         let was = c.hud_row(i);
         let old: Vec<f32> = row.switch.iter().map(|(k, _)| c.num(k)).collect();
@@ -222,13 +222,11 @@ fn a_switch_remembers_what_it_turned_off() {
         }
     }
     // Off through another setting still counts as off, and turns on.
-    c.run("crosshair 0; hud_crosshair 1; hud_speed 1; hud_energy 0; hud_speed_show 2");
-    for name in ["Speed", "Crosshair"] {
-        let i = ROWS.iter().position(|r| r.name == name).unwrap();
-        assert!(!c.hud_row(i));
-        c.flip_row(i);
-        assert!(c.hud_row(i), "{}", ROWS[i].name);
-    }
+    c.run("hud_speed 1; hud_energy 0; hud_speed_show 2");
+    let speed = row(Part::Speed).unwrap();
+    assert!(!c.hud_row(speed));
+    c.flip_row(speed);
+    assert!(c.hud_row(speed));
     assert_eq!(errors(&c), 0);
 }
 
@@ -287,13 +285,15 @@ fn every_option_works_with_real_clicks_and_stays_in_range() {
 fn reset_asks_once_and_leaves_console_only_settings() {
     let mut c = open([1920., 1200.]);
     let fresh = values(&c);
-    c.run("hud_strafe_band 2; fov 110");
+    c.run("hud_strafe_band 2; fov 110; crosshair 0; hud_crosshair 0");
+    // On or off is for the console, also with "Reset all"; places are not.
+    c.run("cl_showfps 2; net_graph 1; r_frametime 1; r_budget 2; r_pipeline 1");
     let kept = values(&c);
     drag(&mut c, Part::Timer, [200., 700.], false);
     for i in 0..ROWS.len() {
         c.flip_row(i);
     }
-    c.run("hud_scale 2; hud_keys_x 0.2; r_budget 2; hud_budget_x 0.5; hud_speed_show 0");
+    c.run("hud_scale 2; hud_keys_x 0.2; hud_fps_x 1; hud_budget_x 0.5; hud_speed_show 0");
     let changed = values(&c);
     let button = middle(c.hud_view().reset());
     click(&mut c, 1, button);
@@ -369,8 +369,8 @@ fn hiding_the_keys_leaves_the_mouse_panel_where_it_is() {
 #[test]
 fn a_part_that_is_off_has_no_box_to_grab() {
     let mut c = open([1920., 1200.]);
-    let input = row(Part::Keys);
-    assert_eq!(input, row(Part::Mouse));
+    let input = row(Part::Keys).unwrap();
+    assert_eq!(row(Part::Mouse), Some(input));
     let spots = [Part::Keys, Part::Mouse].map(|p| middle(rect(&c, p)));
     for (part, [x, y]) in [Part::Keys, Part::Mouse].into_iter().zip(spots) {
         assert_eq!(c.hud_hit(x, y), Hit::Part(part));
@@ -401,4 +401,36 @@ fn the_editor_and_the_leaderboard_replace_each_other() {
     assert!(c.hud.open && !c.board.open);
     c.run("+showscores");
     assert!(c.board.open && !c.hud.open && c.captured());
+}
+
+#[test]
+fn the_diagnostic_cards_and_the_crosshair_have_no_row_but_the_cards_still_move() {
+    let cards = [
+        Part::Fps,
+        Part::Net,
+        Part::Frames,
+        Part::Budget,
+        Part::Pipeline,
+    ];
+    assert!(cards.iter().all(|&p| row(p).is_none()));
+    for var in [
+        "crosshair",
+        "hud_crosshair",
+        "showfps",
+        "net_graph",
+        "r_frametime",
+        "r_budget",
+        "r_pipelinehud",
+    ] {
+        assert!(pairs(VARS).contains_key(var), "{var}");
+        for row in ROWS {
+            assert!(row.switch.iter().all(|(v, _)| *v != var), "{var}");
+            assert!(row.options.iter().all(|o| o.var != var), "{var}");
+        }
+    }
+    let mut c = open([1920., 1200.]);
+    c.run("cl_showfps 1");
+    drag(&mut c, Part::Fps, [700., 500.], true);
+    let [x, y, _, _] = rect(&c, Part::Fps);
+    assert!(near(x, 700.) && near(y, 500.), "{x} {y}");
 }
