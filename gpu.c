@@ -21,7 +21,7 @@ static Uint32 W = 1920, H = 1200;
     }                                                                          \
   } while (0)
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
-enum { STATIC, INDICES, BLENDED, PARTICLES, OVERLAY, BUFFERS };
+enum { STATIC, INDICES, BLENDED, MIRRORED, PARTICLES, OVERLAY, BUFFERS };
 enum {
   OPAQUE,
   ALPHA,
@@ -54,14 +54,27 @@ typedef struct {
   float fps, surface[24];
 } Draw;
 _Static_assert(sizeof(Draw) == 192, "scene::Draw layout");
+// scene::Mirror: the level once more, seen from below the water.
 typedef struct {
-  float view[16], time;
+  float view[20], look[24];
+  const Draw *draw;
+  const Uint32 *index;
+  Uint32 count, indices;
+  int redraw, upload;
+} Mirror;
+_Static_assert(sizeof(Mirror) == 208, "scene::Mirror layout");
+typedef struct {
+  float view[20], time;
   int wire, bright, specular, vsync;
   float atmosphere[24];
   const Draw *draw;
   Uint32 count, atlas, font;
   int blur, queue, ldr_page;
   Uint32 opaque_count, opaque_dirty;
+  Mirror mirror;
+  // scene::rooms::Room for each texture, cubemaps without one are all zero.
+  const float (*rooms)[12];
+  Uint32 room_count;
 } Frame;
 typedef struct {
   SDL_GPUBuffer *buf;
@@ -72,12 +85,18 @@ static SDL_Window *win;
 static SDL_GPUDevice *dev;
 static SDL_GPUTexture *ms, *depth, *opaque, *resolved, *images[8192];
 static SDL_GPUTexture *range_ms, *range_map;
+// Half-size picture of the mirrored view and its depth. Made on first use.
+static struct {
+  SDL_GPUTexture *colour, *range, *depth, *ms, *range_ms;
+  Uint32 w, h;
+  bool failed;
+} mirror;
 static SDL_GPUSampler *samplers[3];
 static SDL_GPUGraphicsPipeline *pipelines[PIPELINES], *capture[PIPELINES];
 static SDL_GPUCommandBuffer *loading;
 static SDL_GPUCopyPass *copies;
 static Stream streams[BUFFERS];
-static Stream staged[BLENDED + 1];
+static Stream staged[MIRRORED + 1];
 static SDL_GPUSampleCount samples;
 static SDL_GPUTextureFormat colour_format, swap_format;
 static int current_vsync = -1;
@@ -117,7 +136,8 @@ static void release_stream(Stream *s) {
 static int stream(Stream *s, int id, Uint32 size) {
   s->size = size;
   s->buf = SDL_CreateGPUBuffer(
-      dev, &(SDL_GPUBufferCreateInfo){.usage = (id == INDICES || id == BLENDED)
+      dev, &(SDL_GPUBufferCreateInfo){.usage = (id == INDICES || id == BLENDED ||
+                                                id == MIRRORED)
                                                    ? SDL_GPU_BUFFERUSAGE_INDEX
                                                    : SDL_GPU_BUFFERUSAGE_VERTEX,
                                       .size = size});
@@ -403,12 +423,13 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw) {
 }
 // Staging never overwrites the live bindings. Rust retains texture owners
 // until the upload commits or the pending copy command has been cancelled.
-int gpu_stage(Uint32 vb, Uint32 ib, Uint32 blended) {
+int gpu_stage(Uint32 vb, Uint32 ib, Uint32 blended, Uint32 mirrored) {
   REQUIRE(!loading && !staged[STATIC].buf && !staged[INDICES].buf &&
           !staged[BLENDED].buf);
   REQUIRE(stream(&staged[STATIC], STATIC, vb) &&
           stream(&staged[INDICES], INDICES, ib) &&
-          stream(&staged[BLENDED], BLENDED, blended));
+          stream(&staged[BLENDED], BLENDED, blended) &&
+          (!mirrored || stream(&staged[MIRRORED], MIRRORED, mirrored)));
   loading = SDL_AcquireGPUCommandBuffer(dev);
   REQUIRE(loading);
   copies = SDL_BeginGPUCopyPass(loading);
@@ -425,6 +446,7 @@ void gpu_abort(void) {
   release_stream(&staged[STATIC]);
   release_stream(&staged[INDICES]);
   release_stream(&staged[BLENDED]);
+  release_stream(&staged[MIRRORED]);
 }
 void gpu_release(SDL_GPUTexture *tex) { SDL_ReleaseGPUTexture(dev, tex); }
 int gpu_texture(SDL_GPUTexture **out, Uint32 w, Uint32 h, Uint32 fmt, Uint32 n,
@@ -515,7 +537,7 @@ int gpu_ready(const void *v, SDL_GPUTexture *const *bindings, Uint32 count) {
   REQUIRE(SDL_ShowWindow(win));
   SDL_ReleaseGPUTransferBuffer(dev, staged[STATIC].upload);
   staged[STATIC].upload = NULL;
-  for (int i = STATIC; i <= BLENDED; i++) {
+  for (int i = STATIC; i <= MIRRORED; i++) {
     release_stream(&streams[i]);
     streams[i] = staged[i];
     staged[i] = (Stream){0};
@@ -549,6 +571,7 @@ static void bind_world(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
   Uint32 base = d->base;
   if (d->sequence > 1)
     base += (Uint32)(f->time * d->fps) % d->sequence;
+  const bool water = d->mode == 3 && mirror.colour && f->mirror.look[3] > 0.f;
   SDL_GPUTextureSamplerBinding binding[] = {
       {images[base], samplers[d->mode == 6 ? 2 : d->point]},
       {images[tex], samplers[0]},
@@ -561,21 +584,24 @@ static void bind_world(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
            ? range_map
            : images[f->atlas + 1],
        samplers[2]},
-      {images[d->second], samplers[0]},
-      {images[d->normal2], samplers[0]},
+      // Nor does it have a second layer. The mirrored picture goes there.
+      {water ? mirror.colour : images[d->second], samplers[water ? 2 : 0]},
+      {water ? mirror.range : images[d->normal2], samplers[water ? 2 : 0]},
       {images[d->blend], samplers[0]},
       {images[d->probe ? d->probe : 2], samplers[2]},
       {images[d->mask], samplers[0]},
       {images[d->detail], samplers[0]}};
   _Static_assert(COUNT(binding) == WORLD_SAMPLERS, "sampler count");
   SDL_BindGPUFragmentSamplers(pass, 0, binding, WORLD_SAMPLERS);
-  float params[56] = {d->mode,      f->time,        f->bright,   d->alpha,
+  float params[80] = {d->mode,      f->time,        f->bright,   d->alpha,
                       f->specular,  d->normal != 1, d->cutoff,   d->base != 0,
                       d->tint[0],   d->tint[1],     d->tint[2],  d->tint[3],
                       d->scroll[0], d->scroll[1],   f->ldr_page, 0};
   memcpy(params + 16, d->surface, sizeof(d->surface));
+  // phase.z: -1 without scene depth, -2 in the 3D sky, which also has no
+  // picture of what is behind the water.
   if (d->mode == 3 && (!range_map || d->sky_layer))
-    params[38] = -1.f; // phase.z: no screen-space depth available
+    params[38] = d->sky_layer ? -2.f : -1.f;
   memcpy(params + 40, f->atmosphere, 8 * sizeof(float));
   memcpy(params + 48, f->atmosphere + (d->sky_layer ? 16 : 8),
          8 * sizeof(float));
@@ -587,8 +613,174 @@ static void bind_world(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
     // Water has neither Phong sun lighting nor a sky-space transform.
     memcpy(params + 40, f->view + 4, 4 * sizeof(float));
     memcpy(params + 44, f->view + 8, 4 * sizeof(float));
+    if (water)
+      memcpy(params + 56, f->mirror.look, sizeof(f->mirror.look));
   }
-  SDL_PushGPUFragmentUniformData(cmd, 0, params, sizeof(params));
+  // The last six vectors belong to water. A cubemap that knows its room uses
+  // the first three of them instead; the rest do not read or send any.
+  Uint32 sent = d->mode == 3 ? 80 : 56;
+  if (d->mode != 3 && !d->sky_layer && d->probe < f->room_count &&
+      f->rooms[d->probe][3] > 0.f) {
+    memcpy(params + 56, f->rooms[d->probe], sizeof(f->rooms[0]));
+    params[15] = 1.f;
+    sent = 68;
+  }
+  SDL_PushGPUFragmentUniformData(cmd, 0, params, sent * sizeof(float));
+}
+// Draws below index `solid` read the first buffer, the others the second.
+typedef struct {
+  const Draw *draw;
+  Uint32 count, solid;
+  SDL_GPUBuffer *first, *second;
+} List;
+// blended: 1 only transparent draws, 0 only opaque ones, -1 both.
+static void draw_list(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
+                      const Frame *f, SDL_GPUGraphicsPipeline **list,
+                      const List *l, bool background, int blended, bool lamps) {
+  const bool transparent = blended == 1;
+  int current = transparent ? ALPHA : (f->wire ? WIRE : OPAQUE);
+  SDL_BindGPUGraphicsPipeline(pass, list[current]);
+  SDL_BindGPUVertexBuffers(
+      pass, 0, &(SDL_GPUBufferBinding){streams[STATIC].buf, 0}, 1);
+  SDL_GPUBuffer *bound = NULL;
+  for (Uint32 j = 0; j < l->count; j++) {
+    const Draw *d = l->draw + j;
+    if (background != d->sky_layer ||
+        (blended >= 0 && transparent != (d->alpha != 0)))
+      continue;
+    int pipeline_id = d->mode == 12  ? (d->alpha == 2 ? GLOW : WEATHER)
+                      : d->mode == 8 ? SKY_MASK
+                      : ((Uint32)d->surface[0] & (1u << 21)) ? MODULATE
+                      : transparent && lamps && is_lamp(d)
+                          ? (d->alpha == 2 ? LAMP_ADDITIVE : LAMP)
+                      : d->alpha == 2 ? ADDITIVE
+                      : d->alpha      ? ALPHA
+                      : f->wire       ? WIRE
+                      : d->cutoff > 0 ? CUTOUT
+                                      : OPAQUE;
+    // scene::append_group reserves bit 23 for one-sided BSP faces.
+    if (d->mode != 12 && ((Uint32)d->surface[0] & (1u << 23))) {
+      switch (pipeline_id) {
+      case OPAQUE:
+        pipeline_id = BSP_OPAQUE;
+        break;
+      case ALPHA:
+        pipeline_id = BSP_ALPHA;
+        break;
+      case ADDITIVE:
+        pipeline_id = BSP_ADDITIVE;
+        break;
+      case CUTOUT:
+        pipeline_id = BSP_CUTOUT;
+        break;
+      }
+    }
+    if (pipeline_id != current) {
+      current = pipeline_id;
+      SDL_BindGPUGraphicsPipeline(pass, list[current]);
+      if (current == LAMP || current == LAMP_ADDITIVE)
+        SDL_BindGPUVertexSamplers(
+            pass, 0, &(SDL_GPUTextureSamplerBinding){range_map, samplers[2]},
+            1);
+    }
+    bind_world(cmd, pass, f, d);
+    const bool solid = d->first < l->solid;
+    SDL_GPUBuffer *indices = solid ? l->first : l->second;
+    if (bound != indices) {
+      bound = indices;
+      SDL_BindGPUIndexBuffer(pass, &(SDL_GPUBufferBinding){indices, 0},
+                             SDL_GPU_INDEXELEMENTSIZE_32BIT);
+    }
+    SDL_DrawGPUIndexedPrimitives(pass, d->count, 1,
+                                 d->first - (solid ? 0 : l->solid), 0, 0);
+  }
+}
+static void release_mirror(void) {
+  SDL_GPUTexture *all[] = {mirror.colour, mirror.range, mirror.depth, mirror.ms,
+                           mirror.range_ms};
+  for (size_t i = 0; i < COUNT(all); i++)
+    if (all[i])
+      SDL_ReleaseGPUTexture(dev, all[i]);
+  memset(&mirror, 0, sizeof(mirror));
+}
+static bool mirror_targets(void) {
+  const Uint32 w = (W + 1) / 2, h = (H + 1) / 2;
+  if (mirror.failed || !range_map || (mirror.w == w && mirror.h == h))
+    return !mirror.failed && range_map;
+  release_mirror();
+  const SDL_GPUTextureUsageFlags color = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+  const SDL_GPUTextureUsageFlags usage = color | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+  mirror.colour =
+      texture(colour_format, w, h, 1, usage, SDL_GPU_SAMPLECOUNT_1);
+  mirror.range = texture(RANGE, w, h, 1, usage, SDL_GPU_SAMPLECOUNT_1);
+  mirror.depth = texture(DEPTH, w, h, 1,
+                         SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, samples);
+  if (ms) {
+    mirror.ms = texture(colour_format, w, h, 1, color, samples);
+    mirror.range_ms = texture(RANGE, w, h, 1, color, samples);
+  }
+  if (!mirror.colour || !mirror.range || !mirror.depth ||
+      (ms && (!mirror.ms || !mirror.range_ms))) {
+    fprintf(stderr, "No memory for water reflections: %s\n", SDL_GetError());
+    release_mirror();
+    mirror.failed = true;
+    return false;
+  }
+  mirror.w = w;
+  mirror.h = h;
+  return true;
+}
+// The level from below the water. Same shaders and pipelines as the main view:
+// only the camera differs, and its near plane, which lies on the water.
+static int draw_mirror(SDL_GPUCommandBuffer *cmd, const Frame *f,
+                       Uint32 *passes) {
+  const Mirror *m = &f->mirror;
+  const float *rect = m->look + 20;
+  // From the first to the last pixel it touches, but never past the picture.
+  SDL_Rect part = {(int)(rect[0] * mirror.w), (int)(rect[1] * mirror.h), 0, 0};
+  part.w = SDL_min((int)SDL_ceilf(rect[2] * mirror.w), (int)mirror.w) - part.x;
+  part.h = SDL_min((int)SDL_ceilf(rect[3] * mirror.h), (int)mirror.h) - part.y;
+  const List list = {m->draw, m->count, m->indices, streams[MIRRORED].buf,
+                     streams[MIRRORED].buf};
+  bool sky = false, glass = false;
+  for (Uint32 i = 0; i < m->count; i++) {
+    sky |= m->draw[i].sky_layer != 0;
+    glass |= !m->draw[i].sky_layer && m->draw[i].alpha;
+  }
+  SDL_PushGPUVertexUniformData(cmd, 0, m->view, sizeof(m->view));
+  for (int layer = sky ? -1 : 0; layer <= (int)glass; layer++) {
+    const bool final = layer == (int)glass;
+    SDL_GPUColorTargetInfo targets[] = {
+        {.texture = ms ? mirror.ms : mirror.colour,
+         .load_op = layer == 1 || (sky && !layer) ? SDL_GPU_LOADOP_LOAD
+                                                  : SDL_GPU_LOADOP_CLEAR,
+         .store_op = ms && final ? SDL_GPU_STOREOP_RESOLVE
+                                 : SDL_GPU_STOREOP_STORE,
+         .resolve_texture = ms && final ? mirror.colour : NULL,
+         .clear_color = {.03f, .034f, .055f, 1}},
+        {.texture = ms ? mirror.range_ms : mirror.range,
+         .load_op = SDL_GPU_LOADOP_CLEAR,
+         .store_op = ms ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE,
+         .resolve_texture = ms ? mirror.range : NULL,
+         .clear_color = {65504.f, 0, 0, 0}}};
+    SDL_GPUDepthStencilTargetInfo z = {
+        .texture = mirror.depth,
+        .clear_depth = 1,
+        .load_op = layer == 1 ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR,
+        .store_op = !layer && glass ? SDL_GPU_STOREOP_STORE
+                                    : SDL_GPU_STOREOP_DONT_CARE,
+        .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
+        .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE};
+    SDL_GPURenderPass *pass =
+        SDL_BeginGPURenderPass(cmd, targets, layer ? 1 : 2, &z);
+    REQUIRE(pass);
+    SDL_SetGPUScissor(pass, &part);
+    draw_list(cmd, pass, f, layer ? pipelines : capture, &list, layer < 0,
+              layer < 0 ? -1 : layer, false);
+    SDL_EndGPURenderPass(pass);
+    ++*passes;
+  }
+  return 1;
 }
 static void blit(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *src,
                  SDL_GPUTexture *dst, Uint32 w, Uint32 h) {
@@ -656,7 +848,8 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
                            memcmp(overlay_shadow, ui, usize) != 0);
   if (out && usize)
     out->ui_record = SDL_GetTicksNS() - ui_start;
-  if ((indices && isize) || fsize || changed) {
+  const bool reflect = f->mirror.redraw && mirror_targets();
+  if ((indices && isize) || fsize || changed || (reflect && f->mirror.upload)) {
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
     REQUIRE(cp);
     if (indices && isize) {
@@ -669,6 +862,9 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
       REQUIRE(
           upload(cp, BLENDED, (const Uint8 *)indices + prefix, isize - prefix));
     }
+    if (reflect && f->mirror.upload)
+      REQUIRE(upload(cp, MIRRORED, f->mirror.index,
+                     f->mirror.indices * sizeof(Uint32)));
     REQUIRE(upload(cp, PARTICLES, fx, fsize));
     if (changed) {
       // A failed submission must never turn a retry into a cache hit.
@@ -687,6 +883,9 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
     out->ui_bytes = changed ? usize : 0;
     out->fx_bytes = fsize;
   }
+  Uint32 mirror_passes = 0;
+  if (reflect)
+    REQUIRE(draw_mirror(cmd, f, &mirror_passes));
   SDL_PushGPUVertexUniformData(cmd, 0, f->view, sizeof(f->view));
   // A 3D sky is an independent scene. Keep its colour samples but clear
   // depth before the play area, including when multisampling is disabled.
@@ -712,7 +911,7 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
                 (ms || (!sky && !split));
   SDL_GPUTexture *target = direct ? swap : resolved;
   if (out) {
-    out->passes = 1 + sky + split;
+    out->passes = 1 + sky + split + mirror_passes;
     out->direct = direct;
     // Record the selected mode, including the fallback, not just mat_vsync.
     out->present_mode = current_mode == SDL_GPU_PRESENTMODE_IMMEDIATE ? 0
@@ -751,63 +950,10 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
     SDL_GPURenderPass *pass =
         SDL_BeginGPURenderPass(cmd, targets, measure ? 2 : 1, &z);
     REQUIRE(pass);
-    SDL_GPUGraphicsPipeline **list = measure ? capture : pipelines;
-    int current = transparent ? ALPHA : (f->wire ? WIRE : OPAQUE);
-    SDL_BindGPUGraphicsPipeline(pass, list[current]);
-    SDL_BindGPUVertexBuffers(
-        pass, 0, &(SDL_GPUBufferBinding){streams[STATIC].buf, 0}, 1);
-    int bound_indices = -1;
-    for (Uint32 j = 0; j < f->count; j++) {
-      const Draw *d = f->draw + j;
-      if (background != d->sky_layer ||
-          (!background && split && transparent != (d->alpha != 0)))
-        continue;
-      int pipeline_id = d->mode == 12  ? (d->alpha == 2 ? GLOW : WEATHER)
-                        : d->mode == 8 ? SKY_MASK
-                        : ((Uint32)d->surface[0] & (1u << 21)) ? MODULATE
-                        : transparent && lamps && is_lamp(d)
-                            ? (d->alpha == 2 ? LAMP_ADDITIVE : LAMP)
-                        : d->alpha == 2 ? ADDITIVE
-                        : d->alpha      ? ALPHA
-                        : f->wire       ? WIRE
-                        : d->cutoff > 0 ? CUTOUT
-                                        : OPAQUE;
-      // scene::append_group reserves bit 23 for one-sided BSP faces.
-      if (d->mode != 12 && ((Uint32)d->surface[0] & (1u << 23))) {
-        switch (pipeline_id) {
-        case OPAQUE:
-          pipeline_id = BSP_OPAQUE;
-          break;
-        case ALPHA:
-          pipeline_id = BSP_ALPHA;
-          break;
-        case ADDITIVE:
-          pipeline_id = BSP_ADDITIVE;
-          break;
-        case CUTOUT:
-          pipeline_id = BSP_CUTOUT;
-          break;
-        }
-      }
-      if (pipeline_id != current) {
-        current = pipeline_id;
-        SDL_BindGPUGraphicsPipeline(pass, list[current]);
-        if (current == LAMP || current == LAMP_ADDITIVE)
-          SDL_BindGPUVertexSamplers(
-              pass, 0, &(SDL_GPUTextureSamplerBinding){range_map, samplers[2]},
-              1);
-      }
-      bind_world(cmd, pass, f, d);
-      int stream_id = d->first < f->opaque_count ? INDICES : BLENDED;
-      if (bound_indices != stream_id) {
-        bound_indices = stream_id;
-        SDL_BindGPUIndexBuffer(
-            pass, &(SDL_GPUBufferBinding){streams[stream_id].buf, 0},
-            SDL_GPU_INDEXELEMENTSIZE_32BIT);
-      }
-      Uint32 first = d->first - (stream_id == BLENDED ? f->opaque_count : 0);
-      SDL_DrawGPUIndexedPrimitives(pass, d->count, 1, first, 0, 0);
-    }
+    draw_list(cmd, pass, f, measure ? capture : pipelines,
+              &(List){f->draw, f->count, f->opaque_count, streams[INDICES].buf,
+                      streams[BLENDED].buf},
+              background, !background && split ? transparent : -1, lamps);
     if (final && fsize) {
       SDL_BindGPUGraphicsPipeline(pass, pipelines[ALPHA]);
       bind_world(cmd, pass, f,
@@ -942,6 +1088,7 @@ void gpu_close(void) {
     for (unsigned i = 0; i < COUNT(targets); i++)
       if (targets[i])
         SDL_ReleaseGPUTexture(dev, targets[i]);
+    release_mirror();
     for (unsigned i = 0; i < COUNT(samplers); i++)
       if (samplers[i])
         SDL_ReleaseGPUSampler(dev, samplers[i]);

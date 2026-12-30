@@ -19,6 +19,11 @@ layout(set=3,binding=0,std140) uniform Material {
  vec4 params, flags, tint, scrollRate;
  vec4 surface, reflection, emission, detailParams, phong, phase;
  vec4 sun, skyToLocal, fog, fogRange;
+ // Water only, see scene::mirror::Look: the camera of the mirrored picture,
+ // its water plane, and the part of the picture that was drawn.
+ // Cubemaps with a room (scrollRate.w) have its corners and centre there.
+ // mirrorEye.w is 2 if water that only asks for a cubemap uses it as well.
+ vec4 mirrorEye, mirrorForward, mirrorRight, mirrorUp, mirrorPlane, mirrorPart;
 };
 layout(location=0) in vec2 uv;
 layout(location=1) in vec2 lm;
@@ -65,8 +70,20 @@ vec3 mappedNormal(vec3 N,vec3 bump){
  float k=inversesqrt(max(1e-16,max(dot(T,T),dot(B,B))));
  return unit(N*bump.z+k*(bump.x*T+bump.y*B));
 }
+// A cubemap is right only where it was taken. Follow the ray to the wall of
+// its room, and look from there. See scene::rooms.
+vec3 roomward(vec3 R){
+ if(scrollRate.w==0.)return R;
+ vec3 low=mirrorEye.xyz, high=mirrorForward.xyz;
+ vec3 p=clamp(worldPos,low,high);
+ vec3 d=mix(R,vec3(1e-6),lessThan(abs(R),vec3(1e-6)));
+ vec3 t=max((low-p)/d,(high-p)/d);
+ vec3 at=p-mirrorRight.xyz+d*min(t.x,min(t.y,t.z));
+ // Surfaces outside the room share the cubemap, but not its walls.
+ return mix(unit(at),R,smoothstep(16.,96.,distance(p,worldPos)));
+}
 vec3 environment(vec3 I,vec3 N,float mask){
- vec3 colour=linearize(texture(probe,reflect(I,N)).rgb)*(has(131072)?.22:1.);
+ vec3 colour=linearize(texture(probe,roomward(reflect(I,N))).rgb)*(has(131072)?.22:1.);
  return surf_cube_colour(colour,reflection.rgb*mask,surface.w,surface.z);
 }
 // Approximate linear compositing on a display-coded swapchain: find the
@@ -113,6 +130,29 @@ vec4 reflectedScene(vec2 screen,float eye,vec3 rayDir){
    stepSize*=1.52;
  }
  return vec4(0.);
+}
+// The scene mirrored in the water, along the reflected ray. The picture may be
+// a few frames old, and ripples bend the ray: follow it to the depth that the
+// picture shows, so that near and far things both stay where they belong.
+vec2 mirrorPlace(vec3 v){
+ vec2 st=.5+vec2(.5,-.5)*vec2(dot(v,mirrorRight.xyz)*mirrorRight.w,dot(v,mirrorUp.xyz)*mirrorUp.w)
+         /max(dot(v,mirrorForward.xyz),1.);
+ return clamp(st,mirrorPart.xy,mirrorPart.zw);
+}
+vec3 mirroredScene(vec3 rayDir){
+ vec3 from=worldPos-mirrorEye.xyz;
+ float start=dot(from,mirrorForward.xyz), slope=max(dot(rayDir,mirrorForward.xyz),.05);
+ vec2 st=mirrorPlace(from);
+ for(int i=0;i<2;i++){
+   // Water reuses these two bindings, it has no second layer.
+   float depth=textureLod(secondNormal,st,0.).r;
+   st=mirrorPlace(from+rayDir*(max(depth-start,0.)/slope));
+ }
+ return textureLod(secondLayer,st,0.).rgb;
+}
+bool hasMirror(vec3 N){
+ return mirrorEye.w>(has(262144)?0.:1.) && abs(dot(N,mirrorPlane.xyz))>.99
+     && abs(dot(worldPos,mirrorPlane.xyz)-mirrorForward.w)<mirrorPlane.w;
 }
 void main(){
  int kind=int(params.x);
@@ -194,16 +234,22 @@ void main(){
    if(below)path=eye;
    vec3 rgb=behind(sampleUV);
    if(detailParams.z>0.)rgb*=emission.rgb;
-   rgb=mix(rgb,phong.rgb,surf_water_murk(path,murky));
+   rgb=mix(rgb,phong.rgb,phase.z<-1.5?1.:surf_water_murk(path,murky));
    if(flags.w!=0.){
      vec4 base=texture(albedo,uv);
      rgb=mix(rgb,base.rgb,base.a);
    }
-   if(flags.x!=0. && !below && (has(4)||has(262144))){
+   bool mirror=hasMirror(N);
+   if(flags.x!=0. && !below && (has(4)||has(262144)||mirror)){
      float fresnel=has(524288)?phong.w:surf_water_mirror(I,worldN);
      vec3 refl=has(4)?display(environment(I,worldN,1.)):phong.rgb;
-     if(has(262144) && phase.z>=0. && fresnel*(1.-fade)>.01){
-       vec3 wave=unit(mix(N,worldN,clamp(phase.y*distort,0.,1.)));
+     vec3 wave=unit(mix(N,worldN,clamp(phase.y*distort,0.,1.)));
+     if(mirror){
+       vec3 bounced=reflect(I,wave);
+       // A steep ripple must not send the ray into the water.
+       bounced=unit(bounced+N*max(0.,.02-dot(bounced,N)));
+       refl=mirroredScene(bounced)*reflection.rgb;
+     }else if(has(262144) && phase.z>=0. && fresnel*(1.-fade)>.01){
        vec4 hit=reflectedScene(screen,eye,reflect(I,wave));
        refl=mix(refl,hit.rgb*reflection.rgb,hit.a*(1.-fade));
      }

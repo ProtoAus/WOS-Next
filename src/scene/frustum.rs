@@ -17,22 +17,13 @@ pub struct Frustum {
     tangent: f32,
     aspect: f32,
     pub(super) width: f32,
+    // Part of the view that counts, -1 to 1: left, bottom, right, top.
+    window: [f32; 4],
     planes: [V; 4],
 }
 impl Frustum {
     pub fn new(eye: V, forward: V, right: V, up: V, tx: f32, aspect: f32, width: f32) -> Self {
-        let side = |axis: V, tan: f32| {
-            scale(
-                add(scale(forward, tan), axis),
-                (1. + tan * tan).sqrt().recip(),
-            )
-        };
-        let planes = [
-            side(right, tx),
-            side(scale(right, -1.), tx),
-            side(up, tx / aspect),
-            side(scale(up, -1.), tx / aspect),
-        ];
+        let window = [-1., -1., 1., 1.];
         Self {
             eye,
             forward,
@@ -41,21 +32,83 @@ impl Frustum {
             tangent: tx,
             aspect,
             width,
-            planes,
+            window,
+            planes: Self::sides(forward, right, up, [tx, tx / aspect], window),
         }
+    }
+    fn sides(forward: V, right: V, up: V, [tx, ty]: [f32; 2], w: [f32; 4]) -> [V; 4] {
+        let side = |axis: V, tan: f32| {
+            scale(
+                add(scale(forward, tan), axis),
+                (1. + tan * tan).sqrt().recip(),
+            )
+        };
+        [
+            side(right, tx * -w[0]),
+            side(scale(right, -1.), tx * w[2]),
+            side(up, ty * -w[1]),
+            side(scale(up, -1.), ty * w[3]),
+        ]
+    }
+    /// Only look at a part of the view.
+    pub(super) fn through(mut self, window: [f32; 4]) -> Self {
+        let size = [self.tangent, self.tangent / self.aspect];
+        self.window = window;
+        self.planes = Self::sides(self.forward, self.right, self.up, size, window);
+        self
+    }
+    /// The same view from the other side of a plane. Mirroring alone would
+    /// turn every triangle inside out; the reversed right axis undoes that and
+    /// leaves the picture flipped left to right.
+    pub(super) fn mirrored(&self, n: V, dist: f32, wider: f32) -> Self {
+        let flip = |v: V| add(v, scale(n, -2. * dot(v, n)));
+        let above = dot(self.eye, n) - dist;
+        Self::new(
+            add(self.eye, scale(n, -2. * above)),
+            flip(self.forward),
+            scale(flip(self.right), -1.),
+            flip(self.up),
+            self.tangent * wider,
+            self.aspect,
+            self.width,
+        )
+    }
+    pub(super) fn aspect(&self) -> f32 {
+        self.aspect
     }
     pub(super) fn axes(&self) -> (V, V, V, V, f32) {
         (self.eye, self.forward, self.right, self.up, self.tangent)
     }
     pub(super) fn covers(&self, other: &Self) -> bool {
+        self.nearly_covers(other, 1.)
+    }
+    /// With only this part of the padding used up.
+    pub(super) fn nearly_covers(&self, other: &Self, part: f32) -> bool {
         let delta = add(self.eye, scale(other.eye, -1.));
-        let cosine = TURN.to_radians().cos();
+        let cosine = (TURN * part).to_radians().cos();
         self.aspect == other.aspect
             && other.tangent <= self.tangent
-            && dot(delta, delta) <= CELL * CELL
+            && (0..2).all(|i| self.window[i] <= other.window[i])
+            && (2..4).all(|i| self.window[i] >= other.window[i])
+            && dot(delta, delta) <= (CELL * part).powi(2)
             && dot(self.forward, other.forward) >= cosine
             && dot(self.right, other.right) >= cosine
             && dot(self.up, other.up) >= cosine
+    }
+    pub(super) fn widened(self, by: f32) -> Self {
+        let [l, b, r, t] = self.window;
+        self.through([
+            (l - by).max(-1.),
+            (b - by).max(-1.),
+            (r + by).min(1.),
+            (t + by).min(1.),
+        ])
+    }
+    /// Large enough for a picture this many pixels wide to show it.
+    pub(super) fn notable(&self, b: &Bound, pixels: f32) -> bool {
+        let p = add(b.centre, scale(self.eye, -1.));
+        let near = (dot(p, p).sqrt() - CELL).max(0.);
+        b.radius * pixels >= near * self.tangent
     }
     pub(super) fn visible(&self, b: &Bound, max_dist: f32) -> bool {
         let p = add(b.centre, scale(self.eye, -1.));
@@ -77,6 +130,9 @@ pub(super) struct Bound {
     radius: f32,
 }
 impl Bound {
+    pub(super) fn above(&self, n: V, dist: f32) -> bool {
+        dot(self.centre, n) + self.radius > dist
+    }
     pub(super) fn from_box(lo: V, hi: V) -> Self {
         let half = scale(add(hi, scale(lo, -1.)), 0.5);
         Self {

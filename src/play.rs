@@ -873,6 +873,10 @@ impl Game {
             world: c.on("r_drawworld"),
             props: c.on("r_drawentities"),
             particles: c.on("r_drawparticles"),
+            flat_cubes: !c.on("r_cubeparallax"),
+            flat_water: !c.on("r_waterreflect"),
+            all_water: c.num("r_waterreflect") >= 2.,
+            water_rate: c.num("r_waterrate"),
         }
     }
 }

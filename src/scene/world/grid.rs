@@ -3,7 +3,7 @@
 //! free-play ground contacts. Never treat the base quad as a flat floor.
 use super::*;
 
-pub(super) fn corner(f: &Files, face: &[u8], k: usize, wide: bool) -> Result<V> {
+pub(in crate::scene) fn corner(f: &Files, face: &[u8], k: usize, wide: bool) -> Result<V> {
     let edge = f["13"].i(4 * (face.u(4)? + k))?;
     let i = 2 * edge.unsigned_abs() as usize + usize::from(edge < 0);
     let vi = if wide {

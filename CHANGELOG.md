@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Water reflects the real scene, including what is off screen or behind you: the level is drawn once more from below the water, at half size and only where water shows. By default that happens up to 144 times a second (`r_waterrate`, 0 for every frame). In between, the last picture is shifted by its own depth as you move. `r_waterreflect` 0 goes back to on-screen reflections, 1 follows the map, 2 mirrors all water and adds the 3D sky's models.
+- One water level is mirrored at a time, the largest in view. Water hidden behind walls costs nothing.
+- Cubemap reflections now fit the room they were taken in, so they stay in place on floors and walls as you move. The size of each room is measured while the map loads. Cubemaps without a clear room stay as they were. `r_cubeparallax 0` turns this off.
+- The sea in a 3D sky no longer turns white.
+
 - Practice saves stay on disk, up to 200 for each map. 1 saves, 2 loads and holds you there until you let go, 4 removes. Z opens the save window at the left edge: 1-8 and 0 belong to it while it is open, and you keep playing. Existing binds on these keys stay as they are.
 - A save keeps position, speed, view, duck, run time, stage and the line flown to it. In the same session a load is exact to the tick; after a restart you get back everything listed here. The world shows the line to the selected save and, fainter, your last try from it (`save_line` 0, 1 or 2).
 - After a load or `rewind` the timer says PRACTICE until you start again from a start zone. `savepos` and `loadpos` use the same list, so slots 1-8 are gone. They no longer need `sv_cheats`.

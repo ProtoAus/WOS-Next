@@ -71,7 +71,9 @@ impl Video {
         let (workers, profile) = loading::config();
         // The picker needs valid buffers even with no visible geometry.
         let [opaque, blended] = scene.index_capacity().map(|n| u32::try_from(n.max(1) * 4));
+        let mirrored = u32::try_from(scene.mirror_capacity() * 4);
         scene.opaque_dirty = true;
+        scene.forget_mirror();
         let textures = &mut scene.lib.textures;
         check(textures.len() < 8192, "too many texture bindings")?;
         let mut keys = vec![None; textures.len()];
@@ -102,7 +104,7 @@ impl Video {
         let mut uploaded = 0;
         let pending = Pending;
         check(
-            unsafe { gpu_stage(size(&scene.vertices), opaque?, blended?) } != 0,
+            unsafe { gpu_stage(size(&scene.vertices), opaque?, blended?, mirrored?) } != 0,
             "vertex/index staging failed",
         )?;
         for (tex, key) in textures.drain(..).zip(keys) {

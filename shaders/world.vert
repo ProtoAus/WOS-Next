@@ -5,7 +5,7 @@ layout(location=1) in vec2 tex;
 layout(location=2) in vec2 lux;
 layout(location=3) in vec3 light;
 layout(location=4) in vec4 normal;
-layout(set=1,binding=0,std140) uniform View {vec4 eye;vec4 forward;vec4 right;vec4 up;};
+layout(set=1,binding=0,std140) uniform View {vec4 eye;vec4 forward;vec4 right;vec4 up;vec4 near;};
 layout(location=0) out vec2 uv;
 layout(location=1) out vec2 lm;
 layout(location=2) out vec3 vertexLight;
@@ -59,7 +59,8 @@ void main(){
  }
  float d=dot(ray,forward.xyz);
  bool decal=normal.w<-.4 && normal.w>-.6;
- float z=sky?d:d-1.;
+ // The near plane: one unit ahead, or the water of a mirrored view.
+ float z=sky?d:dot(ray,near.xyz)+near.w;
  if(decal)z-=d*2e-7;
  gl_Position=vec4(dot(ray,right.xyz)*right.w,dot(ray,up.xyz)*up.w,z,d);
  float seen=1.;

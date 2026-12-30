@@ -6,6 +6,7 @@ mod emitters;
 mod loading_tests;
 mod probes;
 mod props;
+mod rooms;
 pub(crate) use props::platforms;
 pub(crate) use world::terrain;
 mod world;
@@ -83,11 +84,15 @@ fn cross(a: V, b: V) -> V {
 mod atmosphere;
 mod fixtures;
 mod frustum;
+mod mirror;
 mod trails;
+mod tree;
 mod weather;
 mod zones;
 pub(crate) use atmosphere::Atmosphere;
 pub use frustum::Frustum;
+pub use mirror::Mirror;
+pub(crate) use rooms::Room;
 pub(crate) use weather::{particle_materials, prepare_particles};
 struct Group {
     material: usize,
@@ -144,6 +149,9 @@ pub struct Scene {
     zones: zones::Overlay,
     trails: trails::Trails,
     layers: Layers,
+    mirrors: mirror::Mirrors,
+    tree: tree::Tree,
+    pub(crate) rooms: Vec<rooms::Room>,
 }
 fn leaf(f: &Files, p: V) -> Result<usize> {
     let mut n = 0i32;
@@ -557,6 +565,9 @@ impl Scene {
             zones: Default::default(),
             trails: Default::default(),
             layers: Layers::ALL,
+            mirrors: Default::default(),
+            tree: Default::default(),
+            rooms: vec![],
             props_drawn: 0,
             skipped_props: 0,
             displacements: 0,
@@ -577,6 +588,7 @@ impl Scene {
         lib.textures.extend([lm, direction]);
         let mut s = Self::empty(lib, atlas, vis, Atmosphere::read(&ents));
         s.world(f, &ents, &patches)?;
+        s.tree = tree::Tree::read(f)?;
         check(!s.indices.is_empty(), "no drawable level geometry")?;
         if f.contains_key("@version") && !wide(f) && maps::version(f) != 30 {
             s.fixtures(f, &ents)?;
@@ -586,6 +598,7 @@ impl Scene {
         let after_props = Instant::now();
         s.project_sky(f, &ents)?;
         s.reflections(f)?;
+        s.find_rooms(f, workers)?;
         s.emitters(f, &ents)?;
         // Map-wide water_lod_control overrides each material's WaterLOD range.
         if let Some(lod) = ents
@@ -631,6 +644,7 @@ impl Scene {
         });
         let before_bounds = Instant::now();
         s.bounds = frustum::Bound::all(&s, workers)?;
+        s.find_water();
         if profile {
             eprintln!(
                 "load_bounds_ms {:.3}",
@@ -793,6 +807,8 @@ impl Scene {
         self.sprite_count = 0;
         self.transparent.clear();
         let mut last = None;
+        let mut draws = std::mem::take(&mut self.draws);
+        let mut visible = std::mem::take(&mut self.visible);
         for id in 0..self.groups.len() {
             let g = &self.groups[id];
             let bound = &self.bounds[id];
@@ -824,9 +840,11 @@ impl Scene {
             if material.alpha || material.additive {
                 self.transparent.push((id, 0.));
             } else {
-                self.append_group(id, &mut last);
+                self.append_group(id, eye, &mut last, &mut draws, &mut visible);
             }
         }
+        self.draws = draws;
+        self.visible = visible;
         self.opaque_end = (self.visible.len(), self.draws.len());
         self.opaque_dirty = true;
         self.sort_transparent(eye, true);
@@ -874,9 +892,13 @@ impl Scene {
         self.visible.truncate(self.opaque_end.0);
         self.draws.truncate(self.opaque_end.1);
         let mut last = None;
-        for i in 0..self.transparent.len() {
-            self.append_group(self.transparent[i].0, &mut last);
+        let mut draws = std::mem::take(&mut self.draws);
+        let mut visible = std::mem::take(&mut self.visible);
+        for &(id, _) in &self.transparent {
+            self.append_group(id, eye, &mut last, &mut draws, &mut visible);
         }
+        self.draws = draws;
+        self.visible = visible;
         // Rebinding a flipbook frame changes draw descriptors only. The
         // renderer consumes draws every frame; don't resend identical indices.
         rebuild || !ordered
@@ -886,7 +908,14 @@ impl Scene {
         let layer = (distance2.sqrt() * s - b).clamp(min, max.max(min)).round() as u32;
         layer.min(surface.sequence.saturating_sub(1))
     }
-    fn append_group(&mut self, id: usize, last: &mut Option<(usize, bool, bool)>) {
+    fn append_group(
+        &self,
+        id: usize,
+        eye: V,
+        last: &mut Option<(usize, bool, bool)>,
+        draws: &mut Vec<Draw>,
+        visible: &mut Vec<u32>,
+    ) {
         let g = &self.groups[id];
         let m = self.lib.materials[g.material];
         // Only ordinary BSP polygons: keep $nocull, decals, water, sky,
@@ -902,15 +931,15 @@ impl Scene {
             if flipbook {
                 // Select a shared pair of frames from the face's distance.
                 // The ordinary 2D texture table already owns each VTF frame.
-                let v = add(self.bounds[id].centre, scale(self.sorted_eye, -1.));
+                let v = add(self.bounds[id].centre, scale(eye, -1.));
                 base += Self::shield_frame(&surface, dot(v, v));
                 surface.sequence = 1;
             }
             if cull {
                 surface.params[0] = (surface.params[0] as u32 | 1 << 23) as f32;
             }
-            self.draws.push(Draw {
-                first: self.visible.len() as u32,
+            draws.push(Draw {
+                first: visible.len() as u32,
                 count: 0,
                 base,
                 normal: m.normal,
@@ -927,8 +956,7 @@ impl Scene {
             });
             *last = Some(key)
         }
-        self.visible
-            .extend_from_slice(&self.indices[g.start..g.end]);
-        self.draws.last_mut().unwrap().count += (g.end - g.start) as u32;
+        visible.extend_from_slice(&self.indices[g.start..g.end]);
+        draws.last_mut().unwrap().count += (g.end - g.start) as u32;
     }
 }

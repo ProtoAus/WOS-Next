@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::*;
 mod grid;
+pub(super) use grid::corner;
 pub(crate) use grid::terrain;
 #[cfg(test)]
 mod terrain_tests;

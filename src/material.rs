@@ -813,7 +813,7 @@ pub struct Library {
     audit: Option<Box<audit::Report>>,
     images: BTreeMap<(String, bool, bool), (u32, u32)>,
     bytes: usize,
-    probes: BTreeMap<String, u32>,
+    pub(crate) probes: BTreeMap<String, u32>,
 }
 impl Library {
     pub fn new() -> Self {

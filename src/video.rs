@@ -14,7 +14,7 @@ struct Shader {
 }
 #[repr(C)]
 struct Frame {
-    view: [[f32; 4]; 4],
+    view: [[f32; 4]; 5],
     time: f32,
     wire: i32,
     bright: i32,
@@ -30,6 +30,9 @@ struct Frame {
     ldr_page: i32,
     opaque_count: u32,
     opaque_dirty: u32,
+    mirror: Mirror,
+    rooms: *const crate::scene::Room,
+    room_count: u32,
 }
 pub const ATLAS_W: u32 = 2048;
 pub const ATLAS_H: u32 = 4096;
@@ -77,7 +80,7 @@ impl Event {
 pub type Quad = [f32; 16];
 unsafe extern "C" {
     fn gpu_open(codes: *const Shader, validation: i32, aa: i32, vsync: i32, raw: i32) -> i32;
-    fn gpu_stage(vb: u32, ib: u32, blended: u32) -> i32;
+    fn gpu_stage(vb: u32, ib: u32, blended: u32, mirrored: u32) -> i32;
     fn gpu_abort();
     fn gpu_release(image: *mut c_void);
     fn gpu_texture(
@@ -186,6 +189,14 @@ pub struct View {
     pub world: bool,
     pub props: bool,
     pub particles: bool,
+    /// Cubemaps ignore the room they were taken in.
+    pub flat_cubes: bool,
+    /// Water reflects only what is on screen, without a mirrored view.
+    pub flat_water: bool,
+    /// Mirror water that asks for a cubemap only, too.
+    pub all_water: bool,
+    /// Mirrored views per second, 0 for one each frame.
+    pub water_rate: f32,
 }
 impl Video {
     pub fn new(
@@ -326,6 +337,17 @@ impl Video {
         if let Some(start) = visibility {
             self.visibility_ms = start.elapsed().as_secs_f64() * 1000.;
         }
+        // A screenshot never shows an older reflection.
+        let mirror = if v.flat_water || s.indices.is_empty() {
+            Mirror::default()
+        } else {
+            let every = if v.water_rate > 0. && shot.is_none() {
+                1. / v.water_rate
+            } else {
+                0.
+            };
+            s.mirror(&camera, self.size, every, v.all_water)
+        };
         s.effects.clear();
         s.draw_zones(camera);
         s.draw_trails(camera);
@@ -335,6 +357,7 @@ impl Video {
             expand(fwd, 0.),
             expand(right, 1. / tx),
             expand(up, aspect / tx),
+            expand(fwd, -1.),
         ];
         let f = Frame {
             view,
@@ -353,6 +376,13 @@ impl Video {
             ldr_page: self.ldr_page as i32,
             opaque_count: s.opaque_count() as u32,
             opaque_dirty: s.opaque_dirty as u32,
+            mirror,
+            rooms: s.rooms.as_ptr(),
+            room_count: if v.flat_cubes {
+                0
+            } else {
+                s.rooms.len() as u32
+            },
         };
         let shot = shot.map(CString::new).transpose()?;
         self.index_bytes = if self.dirty {
@@ -382,6 +412,9 @@ impl Video {
         check(ok != 0, "render failed")?;
         self.dirty = ok == 2;
         s.opaque_dirty = self.dirty;
+        if self.dirty {
+            s.forget_mirror();
+        }
         Ok(ok == 1)
     }
 }
