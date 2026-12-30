@@ -62,6 +62,9 @@ def probe(sock, game, log, again):
     if os.environ.get('WOS_CRASH_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/crash_keys.py')['check'](send, game, log, words, again)
+    if os.environ.get('WOS_CONSOLE_CHECK') == '1':
+        import runpy
+        return runpy.run_path('tests/console_cost.py')['check'](game, log, keys)
     if os.environ.get('WOS_REUSE_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/reuse.py')['check'](game, log, keys, wait)
@@ -211,6 +214,12 @@ if __name__ == '__main__':
             Path('cfg/config.cfg').write_text(runpy.run_path('tests/hud_edit.py')['OLD'])
             args.remove('--factory')
             args[-1] += '; bind h hud_edit'
+        if os.environ.get('WOS_CONSOLE_CHECK') == '1':
+            import runpy
+            cost = runpy.run_path('tests/console_cost.py')
+            cost['prepare']()
+            args[-1] = cost['SETTINGS']
+            args += ['--frames', '1000000', '--map', 'surf_anubis']
         if os.environ.get('WOS_VALIDATE') == '1':
             args.append('--validate')
 

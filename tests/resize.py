@@ -47,20 +47,21 @@ def check(send, game, log, keys, words):
         assert y + h <= size[1]
 
     keys(1)
-    drag(640, 223, -94, -36)
-    drag(1312, 962, 85, -63)
+    # The menu opens at 600, 320 and is 720 by 560.
+    drag(640, 343, -94, -36)
+    drag(1224, 840, 85, -63)
     menu = capture('moved-map')
-    border(menu, 418, 162, 981, 741)
+    border(menu, 506, 284, 805, 497)
     keys(60)  # F2
     bindings = capture('same-header')
-    border(bindings, 418, 162, 981, 741)
+    border(bindings, 506, 284, 805, 497)
     # Pixel-identical central strip including both edges of the title bar.
     def header(frame):
-        return frame.crop((770, 162, 1000, 221)).tobytes()
+        return frame.crop((740, 284, 890, 328)).tobytes()
     assert header(menu) == header(bindings)
-    drag(460, 183, -95, -52)
+    drag(546, 305, -95, -52)
     keys(1)
-    border(capture('returned-map'), 323, 110, 981, 741)
+    border(capture('returned-map'), 411, 232, 805, 497)
     keys(1, 41)
     drag(1458, 750, 47, 35)
     border(capture('odd-console'), 460, 152, 1047, 635)
