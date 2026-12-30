@@ -33,6 +33,7 @@ struct Frame {
     mirror: Mirror,
     rooms: *const crate::scene::Room,
     room_count: u32,
+    paths: *const crate::scene::Path,
 }
 pub const ATLAS_W: u32 = 2048;
 pub const ATLAS_H: u32 = 4096;
@@ -227,6 +228,8 @@ impl Video {
             spv!("capture.frag"),
             spv!("capture_solid.frag"),
             spv!("lamp.vert"),
+            spv!("line.vert"),
+            spv!("line.frag"),
         ];
         let mut gpu = Self {
             glyphs: vec![Glyph::default(); GLYPHS],
@@ -359,6 +362,7 @@ impl Video {
             expand(up, aspect / tx),
             expand(fwd, -1.),
         ];
+        let paths = s.paths();
         let f = Frame {
             view,
             time: v.t,
@@ -383,6 +387,7 @@ impl Video {
             } else {
                 s.rooms.len() as u32
             },
+            paths: paths.as_ptr(),
         };
         let shot = shot.map(CString::new).transpose()?;
         self.index_bytes = if self.dirty {
@@ -411,6 +416,9 @@ impl Video {
         };
         check(ok != 0, "render failed")?;
         self.dirty = ok == 2;
+        if !self.dirty {
+            s.paths_sent();
+        }
         s.opaque_dirty = self.dirty;
         if self.dirty {
             s.forget_mirror();

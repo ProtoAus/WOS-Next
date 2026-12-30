@@ -86,6 +86,8 @@ fn main() {
         "ui.frag",
         "particles.vert",
         "particles.frag",
+        "line.vert",
+        "line.frag",
     ] {
         run(Command::new("glslc").args([
             "-O",

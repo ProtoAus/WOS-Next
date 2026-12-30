@@ -41,6 +41,7 @@ enum {
   FRONT_GLASS,
   LAMP,
   LAMP_ADDITIVE,
+  LINE,
   PIPELINES
 };
 enum { SCENE_STRIDE = 44, WORLD_SAMPLERS = 11 };
@@ -65,6 +66,18 @@ typedef struct {
   int redraw, upload;
 } Mirror;
 _Static_assert(sizeof(Mirror) == 208, "scene::Mirror layout");
+// scene::trails::Path: a line that stays on the card.
+typedef struct {
+  // New ones, and how many are there already. With none, it is another line.
+  const float (*points)[4];
+  Uint32 first, count;
+  // The segments in view: each the point it starts from.
+  const Uint32 *picks;
+  Uint32 picked, fresh;
+  float colour[4], look[4], width, spare;
+} Path;
+_Static_assert(sizeof(Path) == 72, "scene::trails::Path layout");
+enum { PATHS = 3 };
 typedef struct {
   float view[20], time;
   int wire, bright, specular, vsync;
@@ -77,6 +90,7 @@ typedef struct {
   // scene::rooms::Room for each texture, cubemaps without one are all zero.
   const float (*rooms)[12];
   Uint32 room_count;
+  const Path *paths;
 } Frame;
 typedef struct {
   SDL_GPUBuffer *buf;
@@ -98,6 +112,15 @@ static SDL_GPUGraphicsPipeline *pipelines[PIPELINES], *capture[PIPELINES];
 static SDL_GPUCommandBuffer *loading;
 static SDL_GPUCopyPass *copies;
 static Stream streams[BUFFERS];
+typedef struct {
+  SDL_GPUBuffer *buf;
+  Uint32 size;
+} Kept;
+static struct {
+  Kept points, picks;
+} paths[PATHS];
+static SDL_GPUTransferBuffer *courier;
+enum { COURIER = 256u << 10 };
 static Stream staged[MIRRORED + 1];
 static SDL_GPUSampleCount samples;
 static SDL_GPUTextureFormat colour_format, swap_format;
@@ -162,6 +185,72 @@ static int upload(SDL_GPUCopyPass *pass, int id, const void *data,
       &(SDL_GPUBufferRegion){.buffer = s->buf, .size = bytes}, true);
   return 1;
 }
+// Write from `at` on, and keep what is before it. At 0 all of it is new, and a
+// picture still being drawn goes on using the old contents.
+static int keep(SDL_GPUCopyPass *pass, Kept *k, SDL_GPUBufferUsageFlags usage,
+                const void *data, Uint32 at, Uint32 bytes) {
+  if (at + bytes > k->size) {
+    Uint32 size = SDL_max(at + bytes, SDL_max(2 * k->size, COURIER));
+    SDL_GPUBuffer *next = SDL_CreateGPUBuffer(
+        dev, &(SDL_GPUBufferCreateInfo){.usage = usage, .size = size});
+    REQUIRE(next);
+    if (at)
+      SDL_CopyGPUBufferToBuffer(pass, &(SDL_GPUBufferLocation){k->buf, 0},
+                                &(SDL_GPUBufferLocation){next, 0}, at, false);
+    if (k->buf)
+      SDL_ReleaseGPUBuffer(dev, k->buf);
+    *k = (Kept){next, size};
+  }
+  if (!courier)
+    REQUIRE(courier = transfer(COURIER, false));
+  for (Uint32 done = 0, n; done < bytes; done += n) {
+    n = SDL_min(bytes - done, COURIER);
+    void *ptr = SDL_MapGPUTransferBuffer(dev, courier, true);
+    REQUIRE(ptr);
+    memcpy(ptr, (const Uint8 *)data + done, n);
+    SDL_UnmapGPUTransferBuffer(dev, courier);
+    SDL_UploadToGPUBuffer(
+        pass, &(SDL_GPUTransferBufferLocation){.transfer_buffer = courier},
+        &(SDL_GPUBufferRegion){k->buf, at + done, n}, !(at + done));
+  }
+  return 1;
+}
+static int keep_paths(SDL_GPUCopyPass *pass, const Path *list, Uint32 *bytes) {
+  for (int i = 0; i < PATHS; i++) {
+    const Path *p = list + i;
+    const Uint32 points = p->count * sizeof(*p->points);
+    const Uint32 picks = p->fresh ? p->picked * sizeof(*p->picks) : 0;
+    if (points)
+      REQUIRE(keep(pass, &paths[i].points,
+                   SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, p->points,
+                   p->first * sizeof(*p->points), points));
+    if (picks)
+      REQUIRE(keep(pass, &paths[i].picks, SDL_GPU_BUFFERUSAGE_VERTEX, p->picks,
+                   0, picks));
+    *bytes += points + picks;
+  }
+  return 1;
+}
+static void draw_paths(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
+                       const Path *list) {
+  bool bound = false;
+  for (int i = 0; i < PATHS; i++) {
+    const Path *p = list + i;
+    if (!p->picked)
+      continue;
+    if (!bound)
+      SDL_BindGPUGraphicsPipeline(pass, pipelines[LINE]);
+    bound = true;
+    float look[12] = {[8] = W, H, p->width};
+    memcpy(look, p->colour, sizeof(p->colour));
+    memcpy(look + 4, p->look, sizeof(p->look));
+    SDL_PushGPUVertexUniformData(cmd, 1, look, sizeof(look));
+    SDL_BindGPUVertexStorageBuffers(pass, 0, &paths[i].points.buf, 1);
+    SDL_BindGPUVertexBuffers(
+        pass, 0, &(SDL_GPUBufferBinding){paths[i].picks.buf, 0}, 1);
+    SDL_DrawGPUPrimitives(pass, 4, p->picked, 0, 0);
+  }
+}
 static void remember_overlay(const void *ui, Uint32 size) {
   if (size <= sizeof(overlay_shadow)) {
     memcpy(overlay_shadow, ui, size);
@@ -170,12 +259,12 @@ static void remember_overlay(const void *ui, Uint32 size) {
 }
 static int pipeline(int id, SDL_GPUShader *vert, SDL_GPUShader *frag,
                     bool write_range) {
-  bool ui = id == UI;
+  bool ui = id == UI, line = id == LINE;
   bool cull = (id >= FRONT_OPAQUE && id <= FRONT_CUTOUT) || id == FRONT_GLASS;
   bool lamp = id == LAMP || id == LAMP_ADDITIVE;
   bool glass = id == GLASS || id == FRONT_GLASS;
   int slot = id;
-  id = id == FRONT_ALPHA || id == LAMP || glass      ? ALPHA
+  id = id == FRONT_ALPHA || id == LAMP || glass || line ? ALPHA
        : id == FRONT_ADDITIVE || id == LAMP_ADDITIVE ? ADDITIVE
        : id == FRONT_CUTOUT                          ? CUTOUT
        : id == FRONT_OPAQUE                          ? OPAQUE
@@ -183,9 +272,11 @@ static int pipeline(int id, SDL_GPUShader *vert, SDL_GPUShader *frag,
   bool blend = id == ALPHA || id == ADDITIVE || id == WEATHER || id == GLOW ||
                id == MODULATE || ui;
   SDL_GPUVertexBufferDescription bd = {.slot = 0,
-                                       .pitch = ui ? 64 : SCENE_STRIDE,
+                                       .pitch = line ? 4
+                                                : ui ? 64
+                                                     : SCENE_STRIDE,
                                        .input_rate =
-                                           ui ? SDL_GPU_VERTEXINPUTRATE_INSTANCE
+                                           ui || line ? SDL_GPU_VERTEXINPUTRATE_INSTANCE
                                               : SDL_GPU_VERTEXINPUTRATE_VERTEX};
 #define ATTR(n, t, o)                                                          \
   {.location = n, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT##t, .offset = o}
@@ -199,6 +290,8 @@ static int pipeline(int id, SDL_GPUShader *vert, SDL_GPUShader *frag,
        .offset = 40}};
   SDL_GPUVertexAttribute ui_attribs[] = {ATTR(0, 4, 0), ATTR(1, 4, 16),
                                          ATTR(2, 4, 32), ATTR(3, 4, 48)};
+  SDL_GPUVertexAttribute line_attribs[] = {
+      {.location = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_UINT}};
   SDL_GPUColorTargetDescription target = {
       .format = colour_format,
       .blend_state = {.enable_blend = blend,
@@ -225,11 +318,14 @@ static int pipeline(int id, SDL_GPUShader *vert, SDL_GPUShader *frag,
       .fragment_shader = frag,
       .vertex_input_state = {.vertex_buffer_descriptions = &bd,
                              .num_vertex_buffers = 1,
-                             .vertex_attributes =
-                                 ui ? ui_attribs : scene_attribs,
+                             .vertex_attributes = line ? line_attribs
+                                                  : ui ? ui_attribs
+                                                       : scene_attribs,
                              .num_vertex_attributes =
-                                 ui ? COUNT(ui_attribs) : COUNT(scene_attribs)},
-      .primitive_type = ui ? SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP
+                                 line ? COUNT(line_attribs)
+                                 : ui ? COUNT(ui_attribs)
+                                      : COUNT(scene_attribs)},
+      .primitive_type = ui || line ? SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP
                            : SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
       .rasterizer_state = {.fill_mode = id == WIRE ? SDL_GPU_FILLMODE_LINE
                                                    : SDL_GPU_FILLMODE_FILL,
@@ -364,30 +460,33 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw) {
   if (!range_map)
     fprintf(stderr, "R16F unavailable; no water depth fog, lamps use the depth "
                     "buffer\n");
-  SDL_GPUShader *sh[10];
+  // 10 and 11 are the lines.
+  SDL_GPUShader *sh[12];
   for (size_t i = 0; i < COUNT(sh); i++) {
     SDL_GPUShaderCreateInfo spec = {
         .code_size = codes[i].len,
         .code = codes[i].code,
         .entrypoint = "main",
         .format = SDL_GPU_SHADERFORMAT_SPIRV,
-        .stage = i == 1 || i == 3 || i == 4 || (i >= 6 && i != 9)
+        .stage = i == 1 || i == 3 || i == 4 || (i >= 6 && i != 9 && i != 10)
                      ? SDL_GPU_SHADERSTAGE_FRAGMENT
                      : SDL_GPU_SHADERSTAGE_VERTEX,
-        .num_samplers = i == 9                       ? 1
+        .num_storage_buffers = i == 10,
+        .num_samplers = i >= 10                      ? 0
+                        : i == 9                     ? 1
                         : i == 1 || i == 4 || i >= 7 ? WORLD_SAMPLERS
                         : i == 3                     ? 2
                         : i == 6                     ? 1
                                                      : 0,
-        .num_uniform_buffers = i == 3 || i == 6 ? 0
-                               : i == 5         ? 2
-                                                : 1};
+        .num_uniform_buffers = i == 3 || i == 6 || i == 11 ? 0
+                               : i == 5 || i == 10         ? 2
+                                                           : 1};
     sh[i] = SDL_CreateGPUShader(dev, &spec);
     REQUIRE(sh[i]);
   }
   int pipeline_count = PIPELINES;
   for (int i = 0; i < PIPELINES; i++) {
-    int j = i == UI ? 2 : i == WEATHER || i == GLOW ? 5 : 0;
+    int j = i == UI ? 2 : i == WEATHER || i == GLOW ? 5 : i == LINE ? 10 : 0;
     const int frag =
         (i == OPAQUE || i == FRONT_OPAQUE || i == SKY_MASK) ? 4 : j + 1;
     const bool lamp = i == LAMP || i == LAMP_ADDITIVE;
@@ -857,7 +956,12 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
   if (out && usize)
     out->ui_record = SDL_GetTicksNS() - ui_start;
   const bool reflect = f->mirror.redraw && mirror_targets();
-  if ((indices && isize) || fsize || changed || (reflect && f->mirror.upload)) {
+  bool lines = false;
+  Uint32 path_bytes = 0;
+  for (int i = 0; i < PATHS; i++)
+    lines |= f->paths[i].count || (f->paths[i].fresh && f->paths[i].picked);
+  if ((indices && isize) || fsize || changed || lines ||
+      (reflect && f->mirror.upload)) {
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
     REQUIRE(cp);
     if (indices && isize) {
@@ -874,6 +978,7 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
       REQUIRE(upload(cp, MIRRORED, f->mirror.index,
                      f->mirror.indices * sizeof(Uint32)));
     REQUIRE(upload(cp, PARTICLES, fx, fsize));
+    REQUIRE(keep_paths(cp, f->paths, &path_bytes));
     if (changed) {
       // A failed submission must never turn a retry into a cache hit.
       overlay_bytes = 0;
@@ -889,7 +994,7 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
   if (out) {
     out->upload = copied - acquired;
     out->ui_bytes = changed ? usize : 0;
-    out->fx_bytes = fsize;
+    out->fx_bytes = fsize + path_bytes;
   }
   Uint32 mirror_passes = 0;
   if (reflect)
@@ -970,6 +1075,8 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
           pass, 0, &(SDL_GPUBufferBinding){streams[PARTICLES].buf, 0}, 1);
       SDL_DrawGPUPrimitives(pass, fsize / SCENE_STRIDE, 1, 0, 0);
     }
+    if (final)
+      draw_paths(cmd, pass, f->paths);
     if (final && usize) {
       if (out)
         ui_start = SDL_GetTicksNS();
@@ -1090,6 +1197,16 @@ void gpu_close(void) {
     retire(false, NULL);
     for (unsigned i = 0; i < BUFFERS; i++)
       release_stream(&streams[i]);
+    for (int i = 0; i < PATHS; i++) {
+      if (paths[i].points.buf)
+        SDL_ReleaseGPUBuffer(dev, paths[i].points.buf);
+      if (paths[i].picks.buf)
+        SDL_ReleaseGPUBuffer(dev, paths[i].picks.buf);
+    }
+    memset(paths, 0, sizeof(paths));
+    if (courier)
+      SDL_ReleaseGPUTransferBuffer(dev, courier);
+    courier = NULL;
     // images[] contains borrowed references, owned and released by Video.
     SDL_GPUTexture *targets[] = {ms,       depth,    opaque,
                                  resolved, range_ms, range_map};

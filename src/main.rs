@@ -812,13 +812,18 @@ fn run() -> Result<()> {
             c.num("cl_maxfps")
         };
         let mut sleep = 0.;
-        if cap >= 1. {
-            let target = Duration::from_secs_f32(1. / cap);
-            if let Some(left) = target.checked_sub(now.elapsed()) {
-                let delay = measured.then(Instant::now);
-                std::thread::sleep(left);
-                sleep = telemetry::since(delay);
-            }
+        let target = if cap >= 1. {
+            Duration::from_secs_f32(1. / cap)
+        } else {
+            Duration::ZERO
+        };
+        if let Some(w) = &mut g.watch {
+            w.frame_took(target, now.elapsed());
+        }
+        if let Some(left) = target.checked_sub(now.elapsed()) {
+            let delay = measured.then(Instant::now);
+            std::thread::sleep(left);
+            sleep = telemetry::since(delay);
         }
         if let Some(driver) = gpu.metrics {
             let input = ui_start.unwrap().duration_since(now).as_secs_f64() * 1000. - sim;

@@ -86,6 +86,7 @@ mod fixtures;
 mod frustum;
 mod mirror;
 mod trails;
+pub use trails::Path;
 mod tree;
 mod weather;
 mod zones;

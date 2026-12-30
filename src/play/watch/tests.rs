@@ -457,3 +457,16 @@ fn the_view_glides_between_samples_and_jumps_only_where_the_player_did() {
     let kept = w.0.len() - n;
     assert!((500..1300).contains(&kept), "{kept}");
 }
+
+#[test]
+fn preparing_uses_what_a_frame_limit_leaves() {
+    let ms = |x: f64| Duration::from_secs_f64(x / 1000.);
+    // No limit: a quarter of the frame, but never a crawl or a jolt.
+    assert_eq!(super::share(ms(0.7), ms(0.)), ms(1.));
+    assert_eq!(super::share(ms(12.), ms(0.)), ms(3.));
+    assert_eq!(super::share(ms(100.), ms(0.)), ms(8.));
+    // A limit of 90 or 60 frames would sleep most of it.
+    assert_eq!(super::share(ms(11.), ms(10.)), ms(7.5));
+    assert_eq!(super::share(ms(16.), ms(16.)), ms(12.));
+    assert_eq!(super::share(ms(100.), ms(96.)), ms(25.));
+}

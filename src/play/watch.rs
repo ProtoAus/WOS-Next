@@ -25,6 +25,12 @@ const LEAD: u32 = 100;
 /// quarter of each frame's time, within these.
 const SLICE: Duration = Duration::from_millis(25);
 const SHARE: [Duration; 2] = [Duration::from_millis(1), Duration::from_millis(8)];
+/// How long to prepare for in a frame that shows something. `idle`: what a frame
+/// limit would sleep away otherwise.
+fn share(elapsed: Duration, idle: Duration) -> Duration {
+    let share = (elapsed / 4).clamp(SHARE[0], SHARE[1]);
+    share.max(idle * 3 / 4).min(SLICE)
+}
 /// So many ticks the flying has to be ahead: the view between two of them needs
 /// the mouse after them.
 const AHEAD: f64 = 8.;
@@ -148,6 +154,9 @@ pub struct Watch {
     posed: Option<f64>,
     /// The flying has used the game since then.
     flown: bool,
+    /// What preparing took in the last frame, and what a frame has to spare.
+    took: Duration,
+    idle: Duration,
     angles: [f32; 2],
     turn: f32,
     normal: Option<V>,
@@ -239,6 +248,12 @@ impl Watch {
             turn,
             jump,
         });
+    }
+
+    /// At the end of a frame: how long one may take by the frame limit (zero
+    /// without one), and how long this one did.
+    pub fn frame_took(&mut self, limit: Duration, frame: Duration) {
+        self.idle = limit.saturating_sub(frame.saturating_sub(self.took));
     }
 
     /// Fly on for so long, or until the moment to show is there.
@@ -423,6 +438,8 @@ impl Game {
             shown: None,
             posed: None,
             flown: false,
+            took: Duration::ZERO,
+            idle: Duration::ZERO,
             angles: [0.; 2],
             turn: 0.,
             normal: None,
@@ -567,13 +584,15 @@ impl Game {
         let mut w = self.watch.take()?;
         if w.loader.is_some() {
             let most = if w.ready() {
-                (elapsed / 4).clamp(SHARE[0], SHARE[1])
+                share(elapsed, w.idle)
             } else {
                 SLICE
             };
             // Teleports of the flying are not those of the picture.
             let epoch = self.strafe_epoch;
+            let began = Instant::now();
             let done = w.load(self, most);
+            w.took = began.elapsed();
             self.strafe_epoch = epoch;
             if let Err(e) = done {
                 self.back(w.live);
