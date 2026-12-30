@@ -2,8 +2,12 @@
 //! In-memory, map-local rewind and exact saves. No file format or external
 //! snapshot input: saves.rs keeps a pose on disk, never this state. The ring
 //! is reserved while loading; a live tick only overwrites one slot.
-use super::{Board, Cmd, Game, Player, V};
-use crate::{course::Attempt, pack::Result, telemetry::STEP};
+use super::{Board, Cmd, Game, Player, V, record::Mark};
+use crate::{
+    course::{Attempt, Kind},
+    pack::Result,
+    telemetry::STEP,
+};
 use std::{ffi::c_void, ptr::NonNull};
 
 const CAPACITY: usize = 10_000_u128.div_ceil(STEP.as_millis()) as usize;
@@ -52,17 +56,26 @@ impl Local {
         }
     }
 
-    pub(super) fn restore(self, g: &mut Game) {
+    /// `kind`: what a run can still be worth from here.
+    pub(super) fn restore(self, g: &mut Game, kind: Kind) {
         g.prev = g.player; // never interpolate across a placement
+        self.apply(g);
+        g.hud_revision = g.hud_revision.wrapping_add(1);
+        if let Some(course) = &mut g.course {
+            course.at_best(kind);
+            course.write_label(&mut g.course_label);
+        }
+        g.reset_strafe();
+    }
+
+    /// The values alone, for one moment among many of a replay.
+    pub(super) fn apply(&self, g: &mut Game) {
         g.cmd = self.cmd;
         g.ticks = self.ticks;
         g.free_jumped = self.free_jumped;
-        g.hud_revision = g.hud_revision.wrapping_add(1);
         g.noclip = self.noclip;
         if let (Some(course), Some(attempt)) = (&mut g.course, self.attempt) {
             course.restore(attempt);
-            course.practice();
-            course.write_label(&mut g.course_label);
         }
         g.board = self.board;
         g.jump_z = self.jump_z;
@@ -70,7 +83,6 @@ impl Local {
         g.leave = self.leave;
         g.last_contact = self.last_contact;
         g.valid_ride = self.valid_ride;
-        g.reset_strafe();
         g.ramp = self.ramp;
     }
 }
@@ -116,6 +128,8 @@ impl Drop for Slot {
 
 pub(super) struct History {
     slots: Vec<Slot>,
+    // Where the recording was at each of them.
+    marks: Vec<Option<Mark>>,
     next: usize,
     available: usize,
 }
@@ -134,6 +148,7 @@ impl Game {
             slots.push(Slot::reserve(&self.player)?);
         }
         self.history = Some(History {
+            marks: vec![None; slots.len()],
             slots,
             next: 0,
             available: 0,
@@ -151,6 +166,7 @@ impl Game {
         let local = Local::from_game(self);
         if let Some(h) = &mut self.history {
             if h.slots[h.next].capture(&self.player, local) {
+                h.marks[h.next] = self.record.mark();
                 h.next = (h.next + 1) % CAPACITY;
                 h.available = (h.available + 1).min(CAPACITY);
             } else {
@@ -175,12 +191,14 @@ impl Game {
         let count = ((seconds / STEP.as_secs_f64()).round() as usize).clamp(1, h.available);
         let index = (h.next + CAPACITY - count) % CAPACITY;
         let saved = h.slots[index].load(&mut self.player)?;
+        let mark = h.marks[index];
         // Discard the abandoned future but preserve older history.
         h.next = index;
         h.available -= count;
-        saved.restore(self);
+        saved.restore(self, Kind::Segmented);
         self.line_rewound(count as u32);
-        self.record.stop();
+        self.record.rewound(mark);
+        self.record_resumed();
         Ok(format!(
             "Rewound {:.3} s",
             count as f64 * STEP.as_secs_f64()

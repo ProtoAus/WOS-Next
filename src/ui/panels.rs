@@ -423,14 +423,14 @@ impl Ui {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         telemetry::{Driver, Mode, Work},
         video::GLYPHS,
     };
 
-    fn preview() -> Ui {
+    pub(in crate::ui) fn preview() -> Ui {
         Ui::new(vec![
             Glyph {
                 w: 8.,
@@ -464,7 +464,7 @@ mod tests {
         ] {
             c.run(cmd);
             ui.draw(&c, &g, &scene, 180., 0., true);
-            ui.foreground(&c, 0., &t);
+            ui.foreground(&c, &g, 0., &t);
             let counter = ui.verts.iter().find(|q| q[12] == 1. && q[3] == FPS_HEIGHT);
             assert_eq!(counter.map(|q| [q[0], q[1]]), fps.then_some([X, X]));
             let panel = |h| ui.verts.iter().find(|q| q[2] == W && q[3] == h).unwrap();

@@ -242,6 +242,7 @@ fn teleport_skips_gates_and_alternate_volumes_count_once() {
 
 /// A course of one straight walk: from around one place to another, with a
 /// second stage in between. For tests that need a real finish on a real map.
+/// The stage starts at a destination with a "2" behind the name.
 pub(crate) fn walk(from: [f32; 3], to: f32, target: &str) -> Course {
     let around = |x: f32| {
         let (y, z) = (from[1], from[2]);
@@ -257,15 +258,18 @@ pub(crate) fn walk(from: [f32; 3], to: f32, target: &str) -> Course {
         )
         .unwrap()
     };
-    let begin = |x: f32| Start {
+    let begin = |x: f32, name: String| Start {
         region: around(x),
-        target: target.into(),
+        target: name,
     };
     Course {
         run: Attempt::default(),
         cap: 3500.,
         tracks: vec![Track {
-            starts: vec![begin(from[0]), begin((from[0] + to) * 0.5)],
+            starts: vec![
+                begin(from[0], target.into()),
+                begin((from[0] + to) * 0.5, format!("{target}2")),
+            ],
             checkpoints: vec![],
             ends: vec![around(to)],
         }],

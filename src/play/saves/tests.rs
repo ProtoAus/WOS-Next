@@ -2,7 +2,7 @@
 use super::{Game, LIMIT, Line, file, line::POINTS};
 use crate::{
     console::Console,
-    course::{Attempt, display_tests::fixture},
+    course::{Attempt, Kind, display_tests::fixture},
     play::{MAP, MOVER, Player, Spawn},
     video::Event,
 };
@@ -132,8 +132,8 @@ fn timer_line_round_trips_and_checks_its_numbers() {
     ] {
         assert_eq!(Attempt::parse(ok).unwrap().text(), ok);
         assert!(
-            Attempt::parse(ok).unwrap().practice(),
-            "a file never counts"
+            Attempt::parse(ok).unwrap().kinds()[0] == Kind::Practice,
+            "a file without a kind never counts"
         );
     }
     for bad in [
@@ -268,7 +268,7 @@ fn list_survives_a_restart_and_stops_at_its_limit() {
 }
 
 #[test]
-fn a_load_never_counts_until_a_real_start() {
+fn a_load_makes_a_segmented_run_until_a_real_start() {
     let dir = Folder::new("practice");
     let mut g = game(&dir);
     let at = |x: f32, ground: i32, speed: f32| Player {
@@ -280,25 +280,25 @@ fn a_load_never_counts_until_a_real_start() {
     let step = |g: &mut Game, a: Player, b: Player| {
         g.course.as_mut().unwrap().tick(&a, &b, 0.015);
     };
-    let practice = |g: &Game| g.course.as_ref().unwrap().attempt().practice();
+    let kind = |g: &Game| g.course.as_ref().unwrap().attempt().kinds()[0];
     step(&mut g, at(-100., 0, 900.), at(0., 0, 900.));
     step(&mut g, at(0., 0, 900.), at(100., 0, 900.));
     g.player = at(100., 0, 900.);
     run(&mut g, "sl_save").unwrap();
-    assert!(!practice(&g), "saving alone keeps the run");
+    assert_eq!(kind(&g), Kind::Clean, "saving alone keeps the run");
     run(&mut g, "sl_load").unwrap();
-    assert!(practice(&g));
-    assert_eq!(g.course.as_ref().unwrap().display(0.).status, "PRACTICE");
+    assert_eq!(kind(&g), Kind::Segmented);
+    assert_eq!(g.course.as_ref().unwrap().display(0.).status, "SEGMENTED");
     // Flying through a start zone with the saved speed is not a start.
     step(&mut g, at(100., 0, 900.), at(0., 0, 900.));
     step(&mut g, at(0., 0, 900.), at(0., 1, 900.));
     step(&mut g, at(0., 0, 200.), at(0., 0, 200.));
-    assert!(practice(&g));
+    assert_eq!(kind(&g), Kind::Segmented);
     // Standing there at walking speed is.
     g.course.as_mut().unwrap().reset();
-    g.course.as_mut().unwrap().practice();
+    g.course.as_mut().unwrap().at_best(Kind::Practice);
     step(&mut g, at(-100., 1, 200.), at(0., 1, 200.));
-    assert!(!practice(&g));
+    assert_eq!(kind(&g), Kind::Clean);
 }
 
 #[test]

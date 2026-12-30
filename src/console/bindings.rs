@@ -30,6 +30,7 @@ pub const ROWS: &[(&str, &str)] = &[
     ("Remove save", "sl_del"),
     ("Save window", "save_menu"),
     ("DISPLAY", ""),
+    ("Leaderboard", "+showscores"),
     ("Toggle zone outlines", "toggle zone_draw"),
     ("Cycle FPS display", "toggle cl_showfps 0 1 2"),
     ("Screenshot", "screenshot"),
@@ -415,6 +416,7 @@ impl Console {
     }
     pub(super) fn open_bindings(&mut self) {
         self.release();
+        self.board.close();
         self.bindings = Bindings {
             open: true,
             revision: self.bindings.revision.wrapping_add(1),

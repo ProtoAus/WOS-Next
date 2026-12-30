@@ -84,7 +84,7 @@ impl Audio {
     }
 
     pub fn submit(&mut self, c: &Console) {
-        let silent = c.captured() || unsafe { SDL_GetKeyboardFocus().is_null() };
+        let silent = c.captured() || c.watch.open || unsafe { SDL_GetKeyboardFocus().is_null() };
         let gain = if silent {
             0
         } else {

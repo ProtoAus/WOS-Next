@@ -1,69 +1,146 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The input recorder. A run that nobody recorded can never be checked later,
-//! so each run that counts keeps every mouse movement and bound key with its
-//! time and device, next to what the movement got from them. Files stay on
-//! this computer. Nothing typed into the console or a menu is ever recorded.
-mod check;
-mod file;
+//! The input recorder. A run that nobody recorded can never be checked later
+//! or watched, so each one keeps every mouse movement and bound key with its
+//! time and device, next to what the movement got from them. Loading a save or
+//! rewinding takes the recording back to that moment and goes on from there.
+//! Files stay on this computer. Nothing typed into the console or a menu is
+//! ever recorded.
+pub mod check;
+mod data;
+pub mod file;
 #[cfg(test)]
-mod tests;
+pub(in crate::play) mod tests;
+mod writer;
 
-use super::{Cmd, Game, Player, look_settings, saves::file::Head, turn};
-use crate::{console::Console, pack::*, video::Event};
-use file::{Carried, Item, Run, rules};
+use super::{
+    Cmd, Game, Player, look_settings,
+    saves::file::{Carried, Head},
+    turn,
+};
+use crate::{
+    console::Console,
+    course::{Attempt, Kind},
+    pack::*,
+    video::Event,
+};
+use file::{Item, Run, Split, Time, Trace, rules};
 use std::{
     path::{Path, PathBuf},
-    thread::JoinHandle,
     time::{SystemTime, UNIX_EPOCH},
 };
+pub use writer::Job;
 
 unsafe extern "C" {
     fn motion_carried(out: *mut f32) -> i32;
     fn motion_start(p: *const Player, carried: *const f32) -> i32;
 }
 
-/// Input from before the clock starts: up to ten seconds in the start zone.
+/// Input from before the clock starts: up to ten seconds in the start zone. A
+/// rewind goes back no further either.
 const LEAD: u32 = 667;
 const MARK: u32 = 64;
 
 #[derive(Default)]
 pub struct Recorder {
     map: String,
-    map_bytes: u64,
-    dir: Option<PathBuf>,
+    pub map_bytes: u64,
+    pub dir: Option<PathBuf>,
     /// The clock of the event or tick being handled, in SDL's nanoseconds.
     pub now: u64,
     tape: Option<Tape>,
+    // Ended within the last ten seconds, and the tick of that: a rewind may
+    // lead back into one of them.
+    old: Vec<(u64, Tape)>,
+    made: u64,
+    player: String,
+    before: Attempt,
     finished: bool,
     // System number and name, asked once per map: a name costs a call.
     known: Vec<(bool, u32, String)>,
-    writer: Writer,
+    pub writer: writer::Writer,
+    #[cfg(test)]
+    pub last_kept: Option<Run>,
 }
 
-struct Tape {
-    run: Run,
-    // As the reader will have them, so only surprises are written.
+/// As the reader will have it, so only surprises are written.
+#[derive(Clone, Copy, Default)]
+struct State {
     view: Player,
     look: Option<[f32; 3]>,
     moves: Option<([f32; 3], u8)>,
     rules: Option<[f32; 9]>,
     from: Option<u8>,
+    trace: Trace,
+    /// Bytes up to the end of the last stage.
+    split: usize,
+    /// A finished run is in it. The next one gets its own.
+    done: bool,
+}
+
+/// A recording under way. A save has one of these as well: all up to there.
+#[derive(Clone)]
+pub struct Tape {
+    id: u64,
+    pub run: Run,
+    state: State,
     last: u64,
+    // Keeps count but no input: recording is off, or could not begin.
+    mute: bool,
+    // Stage times that are in a file by now, or that another tape looks after.
+    kept: usize,
+}
+
+/// A moment on a tape, for the rewind.
+#[derive(Clone, Copy)]
+pub struct Mark {
+    id: u64,
+    len: usize,
+    ticks: u32,
+    splits: usize,
+    cuts: usize,
+    clean: u32,
+    state: State,
+    gap: u64,
 }
 
 /// The map a recording was made on.
 pub fn map(path: &Path) -> Result<String> {
-    Ok(Run::read(path)?.map)
+    Ok(Run::head(path)?.0.map)
 }
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |t| t.as_secs())
 }
+/// What the mover keeps between ticks, and whether that is all there is to it.
+pub fn carried() -> (Carried, bool) {
+    let mut out = Carried::default();
+    let whole = unsafe { motion_carried(out.as_mut_ptr()) } != 0;
+    (out, whole)
+}
+
+/// Give the mover back what carried() read. False if it makes no sense.
+pub fn start(p: &Player, carried: &Carried) -> bool {
+    unsafe { motion_start(p, carried.as_ptr()) != 0 }
+}
 
 impl Tape {
+    /// The recording beside a save, if it is the one that was made with it.
+    pub fn read(path: &Path, wanted: (usize, u32)) -> Option<Self> {
+        let run = Run::read(path).ok()?;
+        ((run.data.len(), run.ticks) == wanted).then(|| Self {
+            id: 0,
+            state: State::default(),
+            last: 0,
+            mute: wanted.0 == 0,
+            kept: run.splits.len(),
+            run,
+        })
+    }
     fn put(&mut self, item: Item) {
-        item.put(&mut self.run.data);
+        if !self.mute {
+            item.put(self.run.data.tail());
+        }
     }
     /// Microseconds since the last stamp. A late event may go back a little.
     fn stamp(&mut self, at: u64) -> i64 {
@@ -73,46 +150,195 @@ impl Tape {
     }
     fn mark(&mut self, at: u64, p: &Player) {
         let us = self.stamp(at);
-        self.put(Item::Mark(us, p.pos));
+        self.put(Item::Mark(us, p.pos, Some(p.vel)));
     }
-}
-
-#[derive(Default)]
-struct Writer(Option<JoinHandle<()>>);
-impl Writer {
-    fn wait(&mut self) {
-        if let Some(w) = self.0.take() {
-            let _ = w.join();
+    fn silence(&mut self) {
+        self.mute = true;
+        self.run.data = data::Data::default();
+    }
+    /// How many parts the run, or only its current stage, was flown in.
+    fn parts(&self, kind: Kind, stage: bool) -> u32 {
+        let r = &self.run;
+        let from = if stage { r.clean } else { 0 };
+        let cuts = r.cuts.iter().filter(|&&c| c >= from).count() as u32;
+        let earlier = if from == 0 { r.earlier } else { 0 };
+        match kind {
+            Kind::Clean => 1,
+            _ => 1 + (cuts + earlier).max(1),
         }
     }
-}
-impl Drop for Writer {
-    fn drop(&mut self) {
-        // Quitting right after the finish must not lose the run.
-        self.wait();
+    /// Back at a save or an earlier moment.
+    fn cut(&mut self, at: u64, item: Item) {
+        self.run.cuts.push(self.run.ticks);
+        self.last = at;
+        self.put(item);
     }
 }
 
 impl Recorder {
     pub fn open(&mut self, map: &str, disk: bool) {
-        *self = Self {
-            map: map.to_owned(),
-            map_bytes: crate::maps::find(map)
-                .and_then(|(_, path)| Ok(std::fs::metadata(path)?.len()))
-                .unwrap_or(0),
-            dir: disk.then(|| Path::new("runs").join(map)),
-            ..Self::default()
-        };
+        self.stop(0);
+        self.old.clear();
+        self.known.clear();
+        self.map = map.to_owned();
+        self.map_bytes = crate::maps::find(map)
+            .and_then(|(_, path)| Ok(std::fs::metadata(path)?.len()))
+            .unwrap_or(0);
+        self.dir = disk.then(|| Path::new("runs").join(map));
     }
 
-    /// The player was put somewhere, or came back from a save.
-    pub fn stop(&mut self) {
-        self.tape = None;
+    fn new_tape(&mut self, start: Head, mute: bool) -> Tape {
+        self.made += 1;
+        Tape {
+            id: self.made,
+            run: Run {
+                map: self.map.clone(),
+                motion: file::MOTION.into(),
+                start: Head {
+                    created: now(),
+                    map_bytes: self.map_bytes,
+                    ..start
+                },
+                ..Run::default()
+            },
+            state: State {
+                view: start.player,
+                trace: Trace::at(start.player.pos),
+                ..State::default()
+            },
+            last: self.now,
+            mute,
+            kept: 0,
+        }
+    }
+
+    fn keep(&mut self, run: Run) {
+        #[cfg(test)]
+        {
+            self.last_kept = Some(run.clone());
+        }
+        self.writer.send(Job::Keep(run, self.dir.clone()));
+    }
+
+    /// Stages completed in a run that goes nowhere from here still count.
+    fn leave(&mut self) {
+        let Some(t) = &mut self.tape else { return };
+        let Some(last) = t.run.splits.last().filter(|_| t.run.splits.len() > t.kept) else {
+            return;
+        };
+        let ticks = last.tick;
+        let mut run = t.run.clone();
+        run.player.clone_from(&self.player);
+        run.data.truncate(t.state.split.min(run.data.len()));
+        run.ticks = ticks;
+        run.cuts.retain(|&c| c <= ticks);
+        t.kept = t.run.splits.len();
+        self.keep(run);
+    }
+
+    /// The player was put somewhere else, or what follows has no time.
+    pub fn stop(&mut self, tick: u64) {
+        self.leave();
         self.finished = false;
+        if let Some(t) = self.tape.take() {
+            self.old.push((tick, t));
+        }
+    }
+
+    pub fn mark(&self) -> Option<Mark> {
+        let t = self.tape.as_ref()?;
+        Some(Mark {
+            id: t.id,
+            len: t.run.data.len(),
+            ticks: t.run.ticks,
+            splits: t.run.splits.len(),
+            cuts: t.run.cuts.len(),
+            clean: t.run.clean,
+            state: t.state,
+            gap: self.now - t.last.min(self.now),
+        })
+    }
+
+    /// Time went back to that moment. The part after it is gone.
+    pub fn rewound(&mut self, mark: Option<Mark>) {
+        let here = |t: &Tape| mark.is_some_and(|m| m.id == t.id);
+        let lost = |t: &Tape| !here(t) || mark.is_some_and(|m| m.splits < t.run.splits.len());
+        if self.tape.as_ref().is_some_and(lost) {
+            self.leave();
+        }
+        if !self.tape.as_ref().is_some_and(here) {
+            let i = self.old.iter().position(|(_, t)| here(t));
+            self.tape = i.map(|i| self.old.swap_remove(i).1);
+        }
+        let Some((t, m)) = self.tape.as_mut().zip(mark) else {
+            return;
+        };
+        self.old.retain(|(_, t)| t.id < m.id);
+        if !t.mute {
+            t.run.data.truncate(m.len);
+        }
+        t.run.ticks = m.ticks;
+        t.run.splits.truncate(m.splits);
+        t.run.cuts.truncate(m.cuts);
+        t.run.clean = m.clean;
+        t.kept = t.kept.min(m.splits);
+        t.state = m.state;
+        t.cut(self.now - m.gap.min(self.now), Item::Cut);
+    }
+
+    /// Everything up to here, for a save. Cheap: both share it.
+    pub fn copy(&mut self, p: &Player) -> Option<Tape> {
+        let at = self.now;
+        let tape = self.tape.as_mut()?;
+        tape.run.data.seal();
+        let mut copy = tape.clone();
+        copy.mark(at, p);
+        copy.run.data.seal();
+        copy.kept = copy.run.splits.len();
+        Some(copy)
+    }
+
+    /// Go on from a save's copy. `place`: how to get there from its end.
+    pub fn resume(&mut self, tape: Option<Tape>, place: Item, p: &Player) {
+        self.leave();
+        self.old.clear();
+        self.made += 1;
+        self.tape = tape.map(|t| Tape { id: self.made, ..t });
+        if let Some(t) = &mut self.tape {
+            if place != Item::Cut {
+                // Nothing of the reader's state is known here: all anew.
+                t.state = State {
+                    view: *p,
+                    trace: Trace::at(p.pos),
+                    ..State::default()
+                };
+            }
+            t.cut(self.now, place);
+        }
+    }
+
+    /// How long ago the last input was, to go on from later.
+    pub fn pause(&self) -> u64 {
+        let last = self.tape.as_ref().map_or(self.now, |t| t.last);
+        self.now.saturating_sub(last)
+    }
+    pub fn go_on(&mut self, since: u64) {
+        if let Some(t) = &mut self.tape {
+            t.cut(self.now.saturating_sub(since), Item::Cut);
+        }
+    }
+
+    /// Time stands still while a save is held.
+    pub fn hold(&mut self) {
+        if let Some(t) = &mut self.tape {
+            t.last = self.now;
+        }
     }
 
     fn device(&mut self, keyboard: bool, id: u32) {
-        let Some(tape) = &mut self.tape else { return };
+        let Some(tape) = self.tape.as_mut().filter(|t| !t.mute) else {
+            return;
+        };
         let name = match self.known.iter().find(|k| (k.0, k.1) == (keyboard, id)) {
             Some((.., name)) => name,
             None => {
@@ -129,45 +355,37 @@ impl Recorder {
             list.len() - 1
         });
         let i = i.min(255) as u8;
-        if tape.from != Some(i) {
-            tape.from = Some(i);
+        if tape.state.from != Some(i) {
+            tape.state.from = Some(i);
             tape.put(Item::From(i));
         }
     }
 
-    /// A copy up to here. The recording itself goes on.
-    fn cut(&self, end: Option<crate::course::Attempt>, p: &Player) -> Option<Run> {
-        let tape = self.tape.as_ref()?;
-        let mut run = tape.run.clone();
-        let us = (self.now / 1000) as i64 - (tape.last / 1000) as i64;
-        Item::Mark(us, p.pos).put(&mut run.data);
-        run.end = end;
-        Some(run)
+    #[cfg(test)]
+    pub fn kept_now(&self, p: &Player) -> Option<Run> {
+        self.so_far(p)
     }
-
-    fn write(&mut self, end: Option<crate::course::Attempt>, p: &Player) -> Result<String> {
-        let dir = self
-            .dir
-            .clone()
-            .ok_or("recordings are off in this session")?;
-        let run = self.cut(end, p).ok_or("no recorded try yet")?;
-        let name = file::name(&run, now());
-        let text = format!("Input recorded: {}", dir.join(&name).display());
-        self.writer.wait();
-        self.writer.0 = Some(std::thread::spawn(move || {
-            if let Err(e) = run.write(&dir, &name) {
-                eprintln!("run recording {name}: {e}");
-            }
-        }));
-        Ok(text)
+    /// A copy up to here. The recording itself goes on.
+    fn so_far(&self, p: &Player) -> Option<Run> {
+        let mut tape = self.tape.clone()?;
+        tape.mark(self.now, p);
+        tape.run.player.clone_from(&self.player);
+        Some(tape.run)
     }
 }
 
 impl Game {
     /// Before an input event acts. Never called while a menu has the keys.
     pub fn record_input(&mut self, e: &Event, c: &Console) {
-        if self.record.tape.is_none() {
+        if self.watching() || self.record.tape.as_ref().is_none_or(|t| t.mute) {
             return;
+        }
+        if self.saves.held() {
+            // The view does not turn either.
+            self.record.hold();
+            if e.kind == 5 {
+                return;
+            }
         }
         let at = if e.timestamp == 0 {
             self.record.now
@@ -194,13 +412,13 @@ impl Game {
         };
         if e.kind == 5 {
             let look = look_settings(c);
-            if tape.look != Some(look) {
-                tape.look = Some(look);
+            if tape.state.look != Some(look) {
+                tape.state.look = Some(look);
                 tape.put(Item::Look(look));
             }
-            turn(&mut tape.view, [e.dx, e.dy], look);
+            turn(&mut tape.state.view, [e.dx, e.dy], look);
         }
-        let us = tape.stamp(at);
+        let us = if self.saves.held() { 0 } else { tape.stamp(at) };
         let mut key = |kind: u8, down: bool| {
             let code = e.key as u32;
             if !tape.run.keys.iter().any(|k| (k.0, k.1) == (kind, code)) {
@@ -226,52 +444,63 @@ impl Game {
 
     /// The command and view this tick is about to use.
     pub(super) fn record_tick(&mut self, cmd: &Cmd, c: &Console) {
-        if !c.on("run_record") || self.noclip {
-            self.record.tape = None;
-            return;
-        }
-        let waiting = self.course.as_ref().is_some_and(|c| c.waiting());
+        let tick = self.ticks;
         let r = &mut self.record;
+        r.old.retain(|(t, _)| tick < t + u64::from(LEAD));
+        let Some(course) = self.course.as_ref().filter(|_| !self.noclip) else {
+            r.stop(tick);
+            return;
+        };
+        let a = course.attempt();
+        r.before = a;
+        if r.player != c.player() {
+            r.player = c.player().to_owned();
+        }
         // Before each start: the state to begin from, anew after a failed try
         // and whenever the wait gets long. Later tries never pile up.
-        let stale = r
-            .tape
-            .as_ref()
-            .is_none_or(|t| self.warped || t.run.ticks >= LEAD);
-        if waiting && stale {
-            let mut carried = Carried::default();
-            if unsafe { motion_carried(carried.as_mut_ptr()) } != 0 {
-                r.tape = Some(Tape {
-                    run: Run {
-                        map: r.map.clone(),
-                        motion: file::MOTION.into(),
-                        start: Head {
-                            created: now(),
-                            map_bytes: r.map_bytes,
-                            player: self.player,
-                            attempt: self.course.as_ref().map(|c| c.attempt()),
-                            ..Head::default()
-                        },
-                        carried,
-                        ..Run::default()
-                    },
-                    view: self.player,
-                    look: None,
-                    moves: None,
-                    rules: None,
-                    from: None,
-                    last: r.now,
-                });
+        let [kind, stage] = a.kinds();
+        let next = a.handed_over();
+        let kind = if next { stage } else { kind };
+        if kind == Kind::Practice {
+            r.stop(tick);
+            return;
+        }
+        let wanted = c.on("run_record");
+        let parts = r.tape.as_ref().map_or(1, |t| t.parts(kind, next));
+        let stale = r.tape.as_ref().is_none_or(|t| {
+            let again = t.run.ticks >= LEAD || t.state.done || t.mute && wanted;
+            let clean = kind == Kind::Clean && !(t.run.cuts.is_empty() && t.run.earlier == 0);
+            again || clean || self.warped && course.armed()
+        });
+        if (course.armed() || next) && stale {
+            let (carried, whole) = carried();
+            let start = Head {
+                player: self.player,
+                attempt: Some(a),
+                carried: Some(carried),
+                ..Head::default()
+            };
+            // Not now: a door or a push of the map is still under way.
+            let mute = !wanted || !whole;
+            if !mute || r.tape.is_none() {
+                r.stop(tick);
+                let mut tape = r.new_tape(start, mute);
+                tape.run.earlier = parts - 1;
+                r.tape = Some(tape);
             }
         }
         let Some(tape) = &mut r.tape else { return };
+        if !wanted && !tape.mute {
+            tape.silence();
+        }
         if tape.run.data.len() > file::LONGEST - 1024 {
-            r.tape = None;
+            r.leave();
+            r.tape.as_mut().unwrap().silence();
             return;
         }
         let p = &self.player;
         let bits = |p: &Player| [p.pitch.to_bits(), p.yaw.to_bits()];
-        if bits(&tape.view) != bits(p) {
+        if bits(&tape.state.view) != bits(p) {
             tape.put(Item::View([p.pitch, p.yaw]));
         }
         let moves = (
@@ -281,46 +510,136 @@ impl Game {
                 .enumerate()
                 .fold(0, |bits, (i, &on)| bits | u8::from(on != 0) << i),
         );
-        if tape.moves != Some(moves) {
-            tape.moves = Some(moves);
+        if tape.state.moves != Some(moves) {
+            tape.state.moves = Some(moves);
             tape.put(Item::Moves(moves.0, moves.1));
         }
-        if tape.rules != Some(rules(cmd)) {
-            tape.rules = Some(rules(cmd));
+        if tape.state.rules != Some(rules(cmd)) {
+            tape.state.rules = Some(rules(cmd));
             tape.put(Item::Rules(rules(cmd)));
         }
         tape.put(Item::Tick);
     }
 
-    /// After the tick: where it led, and whether that was the finish.
-    pub(super) fn record_result(&mut self, c: &mut Console) {
+    /// After the tick: where it led, and whether that was a finish.
+    pub(super) fn record_result(&mut self) {
         let p = self.player;
+        let tick = self.ticks;
         let r = &mut self.record;
-        if let Some(tape) = &mut r.tape {
-            tape.run.ticks += 1;
-            tape.view = p;
-            if tape.run.ticks.is_multiple_of(MARK) {
-                tape.mark(r.now, &p);
+        if let Some(t) = &mut r.tape {
+            t.run.ticks += 1;
+            t.state.view = p;
+            let path = t.state.trace.write(p.pos);
+            t.put(path);
+            if t.run.ticks.is_multiple_of(MARK) {
+                t.mark(r.now, &p);
             }
         }
-        let Some(course) = &self.course else { return };
+        let Some(course) = self.course.as_ref().filter(|_| !self.noclip) else {
+            return;
+        };
+        let a = course.attempt();
+        let at = now();
+        if let Some(t) = &mut r.tape {
+            let [_, kind] = r.before.kinds();
+            if let Some((stage, seconds)) = a.stage_done(&r.before)
+                && kind != Kind::Practice
+            {
+                let time = Time {
+                    leg: (0, stage),
+                    kind,
+                    segments: t.parts(kind, true),
+                    seconds,
+                    at,
+                };
+                let tick = t.run.ticks;
+                t.run.splits.push(Split { time, tick });
+                t.state.split = t.run.data.len();
+            }
+            if a.kinds()[1] == Kind::Clean {
+                t.run.clean = t.run.ticks;
+            }
+        }
         let finished = course.finished();
-        if finished && !std::mem::replace(&mut r.finished, finished) && r.tape.is_some() {
-            match r.write(Some(course.attempt()), &p) {
-                Ok(text) => c.log(&text),
-                Err(_) if r.dir.is_none() => {}
-                Err(e) => c.log(&format!("error: {e}")),
-            }
-            // A stage goes on into the next one. The course is over.
-            if course.attempt().over() {
-                r.tape = None;
-            }
+        if !finished || std::mem::replace(&mut r.finished, finished) {
+            r.finished = finished;
+            return;
         }
-        r.finished = finished;
+        if r.tape.is_none() {
+            let start = Head {
+                player: p,
+                attempt: Some(a),
+                carried: Some(Carried::default()),
+                ..Head::default()
+            };
+            r.tape = Some(r.new_tape(start, true));
+        }
+        let mut run = r.so_far(&p).unwrap();
+        let t = r.tape.as_mut().unwrap();
+        let [kind, _] = a.kinds();
+        run.end = Some(a);
+        run.time = a.clock().map(|seconds| Time {
+            leg: file::leg(&a),
+            kind,
+            segments: t.parts(kind, false),
+            seconds,
+            at,
+        });
+        t.kept = t.run.splits.len();
+        t.state.done = true;
+        r.keep(run);
+        // A stage goes on into the next one. The course is over.
+        if a.over() {
+            r.stop(tick);
+            r.finished = true;
+        }
     }
 
     pub(super) fn record_keep(&mut self) -> Result<String> {
-        let p = self.player;
-        self.record.write(None, &p)
+        let r = &mut self.record;
+        check(r.dir.is_some(), "recordings are off in this session")?;
+        let run = r.so_far(&self.player);
+        let run = run.filter(|r| r.data.len() > 0);
+        let run = run.ok_or("no recorded try yet")?;
+        r.keep(run);
+        Ok("Keeping the input of this try".into())
+    }
+
+    /// After a load or a rewind the clock may stand at a finish already seen.
+    pub(super) fn record_resumed(&mut self) {
+        let Some(course) = &self.course else { return };
+        self.record.finished = course.finished();
+        let a = course.attempt();
+        let going = a.running() && a.kinds()[0] != Kind::Practice;
+        if going && self.record.tape.is_none() {
+            // Nothing to watch later, but the time still counts.
+            let start = Head {
+                player: self.player,
+                attempt: Some(a),
+                carried: Some(Carried::default()),
+                ..Head::default()
+            };
+            let mut tape = self.record.new_tape(start, true);
+            tape.run.earlier = 1;
+            self.record.tape = Some(tape);
+        }
+    }
+
+    /// A stage of a full run again from its start: the clock runs on.
+    pub(super) fn record_retry(&mut self) {
+        let going = self.course.as_ref().is_some_and(|c| {
+            let a = c.attempt();
+            a.running() && a.kinds()[0] != Kind::Practice
+        });
+        let tick = self.ticks;
+        let r = &mut self.record;
+        match &mut r.tape {
+            Some(t) if going => {
+                t.state.view = self.player;
+                t.state.trace = Trace::at(self.player.pos);
+                t.put(Item::place(&self.player, carried().0, false));
+            }
+            _ => r.stop(tick),
+        }
     }
 }

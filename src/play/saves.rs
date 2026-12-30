@@ -10,9 +10,10 @@ mod tests;
 use super::{
     Game, Player,
     history::{Local, Slot},
+    record::{self, Job, Tape, file::Item},
     surf,
 };
-use crate::{console::Console, pack::*};
+use crate::{console::Console, course::Kind, pack::*};
 pub use line::Line;
 use std::{
     fs,
@@ -41,6 +42,8 @@ pub struct Save {
     id: u32,
     pub head: file::Head,
     exact: Option<(Exact, Local)>,
+    // None: read it from its file when this save is loaded.
+    tape: Option<Tape>,
     // None: read it from the file when it is wanted.
     line: Option<Line>,
     on_disk: bool,
@@ -79,6 +82,13 @@ struct Base {
 impl Saves {
     fn path(dir: &Path, id: u32) -> PathBuf {
         dir.join(format!("{id:04}.save"))
+    }
+    fn tape_path(dir: &Path, id: u32) -> PathBuf {
+        dir.join(format!("{id:04}.run"))
+    }
+    /// Held at a save.
+    pub(super) fn held(&self) -> bool {
+        self.parked
     }
     fn touch(&mut self) {
         self.revision = self.revision.wrapping_add(1);
@@ -144,6 +154,7 @@ impl Saves {
                     id,
                     head,
                     exact: None,
+                    tape: None,
                     line: None,
                     on_disk: true,
                     last_try: Line::default(),
@@ -213,7 +224,9 @@ impl Saves {
         Ok(())
     }
 
-    fn forget(&mut self, i: usize) -> Result<()> {
+    fn forget(&mut self, i: usize) -> Result<Option<PathBuf>> {
+        let tape = self.dir.as_ref();
+        let tape = tape.map(|dir| Self::tape_path(dir, self.list[i].id));
         if let Some(dir) = &self.dir {
             match fs::remove_file(Self::path(dir, self.list[i].id)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -226,7 +239,7 @@ impl Saves {
         }
         self.cursor = self.cursor.min(self.list.len().saturating_sub(1));
         self.touch();
-        Ok(())
+        Ok(tape)
     }
 }
 
@@ -260,6 +273,9 @@ impl Game {
     /// Held at a save: time stands still and so does the view.
     pub(super) fn parked(&mut self, c: &Console) -> bool {
         self.saves.parked &= c.down("+sl_hold");
+        if self.saves.parked {
+            self.record.hold();
+        }
         self.saves.parked
     }
 
@@ -316,6 +332,9 @@ impl Game {
         let local = Local::from_game(self);
         // Without it a load still gives back the pose from the file.
         let exact = self.capture(local).ok().map(|state| (state, local));
+        let tape = self.record.copy(&self.player);
+        let s = &self.saves;
+        let on_course = self.surf.is_none() && self.course.is_some();
         let head = file::Head {
             created: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -325,6 +344,8 @@ impl Game {
             noclip: self.noclip,
             attempt: self.course.as_ref().map(|c| c.attempt()),
             ticks: s.trail.ticks,
+            carried: on_course.then(|| record::carried().0),
+            tape: tape.as_ref().map(|t| (t.run.data.len(), t.run.ticks)),
             ..Default::default()
         };
         let s = &mut self.saves;
@@ -344,11 +365,17 @@ impl Game {
                     file::write(&path, &s.map, &head, &line)
                 })
                 .err();
+            let path = Saves::tape_path(dir, id);
+            self.record.writer.send(match &tape {
+                Some(t) if failed.is_none() => Job::Save(t.run.clone(), path),
+                _ => Job::Remove(path),
+            });
         }
         let save = Save {
             id,
             head,
             exact,
+            tape,
             line: Some(line),
             on_disk: s.dir.is_some() && failed.is_none(),
             last_try: Line::default(),
@@ -383,9 +410,17 @@ impl Game {
         let i = self.saves.cursor;
         self.saves.select(i)?;
         self.saves.end_try();
-        self.record.stop();
         let line = self.saves.line().clone();
         let mut note = "";
+        let mut tape = self.saves.list[i].tape.clone();
+        if tape.is_none()
+            && let Some(wanted) = self.saves.list[i].head.tape
+            && let Some(dir) = &self.saves.dir
+        {
+            // It may still be on its way to the disk.
+            tape = Tape::read(&Saves::tape_path(dir, self.saves.list[i].id), wanted);
+            self.saves.list[i].tape.clone_from(&tape);
+        }
         let save = &self.saves.list[i];
         let head = save.head;
         // A slot of an earlier map activation refuses; the pose still works.
@@ -402,13 +437,19 @@ impl Game {
             Some(*local)
         });
         if let Some(local) = exact {
-            local.restore(self);
+            local.restore(self, Kind::Segmented);
+            self.record.resume(tape, Item::Cut, &self.player);
         } else {
-            self.pose(&head);
+            let kept = self.pose(&head, Kind::Segmented);
+            // Without the mover's own values nobody could play this again.
+            let tape = tape.filter(|_| kept);
+            let place = Item::place(&self.player, head.carried.unwrap_or_default(), true);
+            self.record.resume(tape, place, &self.player);
             if head.map_bytes != self.saves.map_bytes {
                 note = "   (made on another version of this map)";
             }
         }
+        self.record_resumed();
         self.clear_rewind();
         let s = &mut self.saves;
         s.base = Some(Base {
@@ -428,8 +469,9 @@ impl Game {
         ))
     }
 
-    /// Position, speed, view, posture and clock, with a fresh mover.
-    pub(super) fn pose(&mut self, h: &file::Head) {
+    /// Position, speed, view, posture and clock. False: with a fresh mover, as
+    /// the head has nothing better.
+    pub(super) fn pose(&mut self, h: &file::Head, kind: Kind) -> bool {
         self.player = Player {
             teleports: self.player.teleports,
             ..h.player
@@ -438,6 +480,8 @@ impl Game {
             Some(world) => world.pose(&self.player),
             None => unsafe { motion_pose(&self.player) },
         }
+        let kept = h.carried.filter(|_| self.surf.is_none());
+        let kept = kept.is_some_and(|v| record::start(&self.player, &v));
         self.prev = self.player;
         self.noclip = h.noclip;
         self.free_jumped = true;
@@ -448,11 +492,20 @@ impl Game {
             if let Some(a) = h.attempt.filter(|a| course.fits(a)) {
                 course.restore(a);
             }
-            course.practice();
+            course.at_best(kind);
             course.write_label(&mut self.course_label);
         }
         self.reset_strafe();
         self.reset_readouts(None);
+        kept
+    }
+
+    fn forget(&mut self, i: usize) -> Result<()> {
+        // After any write of it that is still under way.
+        if let Some(tape) = self.saves.forget(i)? {
+            self.record.writer.send(Job::Remove(tape));
+        }
+        Ok(())
     }
 
     /// Every sl_ command, savepos and loadpos.
@@ -488,7 +541,7 @@ impl Game {
             "sl_del" => {
                 let i = chosen.unwrap_or(i);
                 self.saves.select(i)?;
-                self.saves.forget(i)?;
+                self.forget(i)?;
                 return Ok(format!("Removed #{}", i + 1));
             }
             "sl_delall" => {
@@ -500,7 +553,7 @@ impl Game {
                     ));
                 }
                 while !self.saves.list.is_empty() {
-                    self.saves.forget(self.saves.list.len() - 1)?;
+                    self.forget(self.saves.list.len() - 1)?;
                 }
                 return Ok(format!("Deleted {n} saves"));
             }
@@ -522,6 +575,15 @@ impl Saves {
     pub(crate) fn live(&mut self) {
         self.live = true;
     }
+    pub(crate) fn open_in(&mut self, map: &str, root: &Path) {
+        self.open(map, Some(root));
+    }
+    /// Only the files are left, as after a new start.
+    pub(crate) fn forget_memory(&mut self) {
+        for s in &mut self.list {
+            (s.exact, s.tape) = (None, None);
+        }
+    }
     /// A list to look at, for tests of the window.
     pub(crate) fn sample(&mut self, n: usize, cursor: usize) {
         self.live = true;
@@ -537,6 +599,7 @@ impl Saves {
                     ..file::Head::default()
                 },
                 exact: None,
+                tape: None,
                 line: Some(Line::default()),
                 on_disk: false,
                 last_try: Line::default(),

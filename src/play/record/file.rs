@@ -1,25 +1,31 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! One recorded run: text lines first, then what happened, in order. Enough to
 //! play the run again and to see which device sent what, and when.
+use super::data::Data;
 use crate::{
-    course::Attempt,
+    course::{Attempt, Kind},
     pack::*,
-    play::{Cmd, saves::file::Head},
+    play::{
+        Cmd, Player,
+        saves::file::{Carried, Head},
+    },
     scene::V,
 };
-use std::{fmt::Write as _, fs, io::Write as _, path::Path};
+use std::{
+    fmt::Write as _,
+    fs,
+    io::{Read, Write as _},
+    path::Path,
+};
 
-const MAGIC: &str = "WOS-NEXT-RUN 1";
+const MAGIC: &str = "WOS-NEXT-RUN 2";
+/// Without the player's name, the result and the items after FocusLost.
+const FIRST: &str = "WOS-NEXT-RUN 1";
 /// Over an hour with an ordinary mouse. Longer is not a run.
 pub const LONGEST: usize = 64 << 20;
 const TEXT: usize = 64 << 10;
-/// Newest recordings to keep of one map.
-const KEEP: usize = 100;
 /// The movement's sources, from build.rs. Another version may fly differently.
 pub const MOTION: &str = env!("MOTION_ID");
-
-/// What the mover carries between ticks besides the pose, see motion_start.
-pub type Carried = [f32; 14];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Item {
@@ -40,8 +46,81 @@ pub enum Item {
     Wheel(i64, f32),
     Axis(i64, u8, f32),
     FocusLost(i64),
-    /// The clock and the feet, every so many ticks, to compare with.
-    Mark(i64, V),
+    /// The clock, the feet and the speed, every so many ticks, to compare with.
+    Mark(i64, V, Option<V>),
+    /// Where the tick led, as the difference to what Trace expects. Should the
+    /// movement ever change, an old run can still be shown.
+    Path([i32; 3]),
+    /// Back at a save or a rewound moment, exactly as it was then.
+    Cut,
+    /// Put here by a save from an earlier session (cut), or by a retry of the
+    /// same stage that costs time. Position, speed, view, eye; then the mover.
+    Place {
+        cut: bool,
+        grounded: bool,
+        ducked: bool,
+        pose: [f32; 9],
+        carried: Carried,
+    },
+}
+
+/// The feet in steps of 1/32 unit. Each tick is expected to repeat the last
+/// one's motion, so what remains to be written is tiny.
+#[derive(Clone, Copy, Default)]
+pub struct Trace([[i32; 3]; 2]);
+impl Trace {
+    pub fn at(pos: V) -> Self {
+        Self([steps(pos); 2])
+    }
+    fn expected(&self) -> [i32; 3] {
+        let [a, b] = self.0;
+        std::array::from_fn(|i| b[i].wrapping_mul(2).wrapping_sub(a[i]))
+    }
+    pub fn write(&mut self, pos: V) -> Item {
+        let (next, guess) = (steps(pos), self.expected());
+        self.0 = [self.0[1], next];
+        Item::Path(std::array::from_fn(|i| next[i].wrapping_sub(guess[i])))
+    }
+    pub fn read(&mut self, off: [i32; 3]) -> V {
+        let guess = self.expected();
+        let next = std::array::from_fn(|i| guess[i].wrapping_add(off[i]));
+        self.0 = [self.0[1], next];
+        next.map(|n| n as f32 / 32.)
+    }
+}
+fn steps(pos: V) -> [i32; 3] {
+    pos.map(|x| (x * 32.).round() as i32)
+}
+/// Whether a position is the one that was written.
+pub fn same(a: V, b: V) -> bool {
+    steps(a) == steps(b)
+}
+
+impl Item {
+    pub fn place(p: &Player, carried: Carried, cut: bool) -> Self {
+        let ([x, y, z], [u, v, w]) = (p.pos, p.vel);
+        Self::Place {
+            cut,
+            grounded: p.grounded != 0,
+            ducked: p.ducked != 0,
+            pose: [x, y, z, u, v, w, p.pitch, p.yaw, p.eye],
+            carried,
+        }
+    }
+}
+/// The player a Place item describes.
+pub fn placed(grounded: bool, ducked: bool, pose: [f32; 9]) -> Player {
+    let [x, y, z, u, v, w, pitch, yaw, eye] = pose;
+    Player {
+        pos: [x, y, z],
+        vel: [u, v, w],
+        pitch,
+        yaw,
+        eye,
+        grounded: grounded.into(),
+        ducked: ducked.into(),
+        ..Player::default()
+    }
 }
 
 pub fn rules(c: &Cmd) -> [f32; 9] {
@@ -98,7 +177,14 @@ impl Item {
                 floats(out, &v);
             }
             Self::From(i) => out.extend([5, i]),
-            // Whole counts, as nearly every mouse sends, take a byte each.
+            // A fast mouse sends a count or two at a time: two bytes in all.
+            Self::Mouse(us, d)
+                if us >= 0 && d.iter().all(|&x| whole(x) && (-4. ..4.).contains(&x)) =>
+            {
+                out.push(128 | (d[0] as i32 + 4) as u8 * 8 | (d[1] as i32 + 4) as u8);
+                varint(out, us as u64);
+            }
+            // Whole counts take a byte each.
             Self::Mouse(us, d) if d.iter().all(|x| whole(*x)) => {
                 timed(out, 6, us);
                 d.iter().for_each(|&x| varint(out, zigzag(x as i64)));
@@ -122,9 +208,27 @@ impl Item {
                 floats(out, &[value]);
             }
             Self::FocusLost(us) => timed(out, 11, us),
-            Self::Mark(us, pos) => {
-                timed(out, 12, us);
+            Self::Mark(us, pos, vel) => {
+                timed(out, if vel.is_some() { 13 } else { 12 }, us);
                 floats(out, &pos);
+                floats(out, vel.as_ref().map_or(&[], |v| v));
+            }
+            Self::Path(off) => {
+                out.push(16);
+                off.iter().for_each(|&x| varint(out, zigzag(x.into())));
+            }
+            Self::Cut => out.push(14),
+            Self::Place {
+                cut,
+                grounded,
+                ducked,
+                pose,
+                carried,
+            } => {
+                let bits = [cut, grounded, ducked].map(u8::from);
+                out.extend([15, bits[0] | bits[1] << 1 | bits[2] << 2]);
+                floats(out, &pose);
+                floats(out, &carried);
             }
         }
     }
@@ -189,57 +293,160 @@ impl Reader<'_> {
             9 => Item::Wheel(self.signed()?, self.floats::<1>()?[0]),
             10 => Item::Axis(self.signed()?, self.byte()?, self.floats::<1>()?[0]),
             11 => Item::FocusLost(self.signed()?),
-            12 => Item::Mark(self.signed()?, self.floats()?),
+            12 => Item::Mark(self.signed()?, self.floats()?, None),
+            13 => Item::Mark(self.signed()?, self.floats()?, Some(self.floats()?)),
+            14 => Item::Cut,
+            15 => {
+                let bits = self.byte().filter(|b| *b < 8)?;
+                Item::Place {
+                    cut: bits & 1 != 0,
+                    grounded: bits & 2 != 0,
+                    ducked: bits & 4 != 0,
+                    pose: self.floats()?,
+                    carried: self.floats()?,
+                }
+            }
+            16 => {
+                let mut off = [0; 3];
+                for x in &mut off {
+                    *x = self.signed()?.try_into().ok()?;
+                }
+                Item::Path(off)
+            }
+            b @ 128..192 => {
+                let us = self.int()?.try_into().ok()?;
+                Item::Mouse(us, [b >> 3 & 7, b & 7].map(|n| f32::from(n) - 4.))
+            }
             _ => return None,
         })
     }
+}
+
+/// One line on the leaderboard.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Time {
+    /// Track and stage; stage 0 is the whole track.
+    pub leg: (usize, usize),
+    pub kind: Kind,
+    /// Parts it was flown in: loads and rewinds, plus one.
+    pub segments: u32,
+    pub seconds: f64,
+    /// When, in Unix time.
+    pub at: u64,
+}
+
+impl Time {
+    fn text(&self) -> String {
+        let (track, stage) = self.leg;
+        let (kind, n) = (self.kind as u8, self.segments);
+        format!("{track} {stage} {kind} {n} {} {}", self.seconds, self.at)
+    }
+    fn parse(s: &str) -> Option<Self> {
+        let f = s.split(' ').collect::<Vec<_>>();
+        let [track, stage, kind, segments, seconds, at] = f[..] else {
+            return None;
+        };
+        Some(Self {
+            leg: (track.parse().ok()?, stage.parse().ok()?),
+            kind: match kind {
+                "0" => Kind::Clean,
+                "1" => Kind::Segmented,
+                _ => return None,
+            },
+            segments: segments.parse().ok()?,
+            seconds: seconds.parse().ok().filter(|s| (0. ..1e7).contains(s))?,
+            at: at.parse().ok()?,
+        })
+    }
+}
+
+/// One stage on the way through the course: a time of that stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Split {
+    pub time: Time,
+    /// Recorded ticks up to its end.
+    pub tick: u32,
 }
 
 #[derive(Clone, Default)]
 pub struct Run {
     pub map: String,
     pub motion: String,
+    pub player: String,
     pub start: Head,
-    pub carried: Carried,
-    /// The timer when this was written. None of an unfinished try.
+    /// None of an unfinished try.
+    pub time: Option<Time>,
+    pub splits: Vec<Split>,
+    /// Ticks after which a save was loaded or time rewound, and how often that
+    /// happened before the recording began.
+    pub cuts: Vec<u32>,
+    pub earlier: u32,
+    /// The last tick on which the current stage was still clean.
+    pub clean: u32,
+    /// The timer when this was written.
     pub end: Option<Attempt>,
     pub ticks: u32,
     /// Kind, number and model: "mouse 7 Some Model".
     pub devices: Vec<String>,
     /// Kind, code and command of each bound key that was used.
     pub keys: Vec<(u8, u32, String)>,
-    pub data: Vec<u8>,
+    pub data: Data,
 }
 
+/// Where a reader is: chunk and byte.
+pub type Spot = (usize, usize);
+
 impl Run {
-    pub fn items(&self) -> Result<Vec<Item>> {
-        let mut r = Reader(&self.data);
-        let mut out = vec![];
-        while !r.0.is_empty() {
-            out.push(r.item().ok_or("damaged recording")?);
+    /// The next item and where the one after it is. None at the end.
+    pub fn next(&self, spot: &mut Spot) -> Result<Option<Item>> {
+        while let Some(chunk) = self.data.chunk(spot.0) {
+            let mut r = Reader(&chunk[spot.1..]);
+            if r.0.is_empty() {
+                *spot = (spot.0 + 1, 0);
+                continue;
+            }
+            let item = r.item().ok_or("damaged recording")?;
+            spot.1 = chunk.len() - r.0.len();
+            return Ok(Some(item));
         }
-        Ok(out)
+        Ok(None)
+    }
+
+    #[cfg(test)]
+    pub fn items(&self) -> Result<Vec<Item>> {
+        let mut spot = Spot::default();
+        std::iter::from_fn(|| self.next(&mut spot).transpose()).collect()
     }
 
     /// `connected`: the mice this system lists, whoever moved.
     pub fn text(&self, connected: &[String]) -> String {
         let mut t = format!(
-            "{MAGIC}\nmap {} {}\ngame {} {} {}\n{}",
+            "{MAGIC}\nmap {} {}\ngame {} {} {}\nplayer {}\n",
             self.map,
             self.start.map_bytes,
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             self.motion,
-            self.start.text(),
+            plain(&self.player),
         );
-        t.push_str("carried");
-        for x in self.carried {
-            write!(t, " {x}").unwrap();
+        if let Some(time) = &self.time {
+            writeln!(t, "time {}", time.text()).unwrap();
         }
+        for s in &self.splits {
+            writeln!(t, "split {} {}", s.tick, s.time.text()).unwrap();
+        }
+        if !self.cuts.is_empty() || self.earlier != 0 {
+            write!(t, "cuts {} {}", self.clean, self.earlier).unwrap();
+            for c in &self.cuts {
+                write!(t, " {c}").unwrap();
+            }
+            t.push('\n');
+        }
+        t.push_str(&self.start.text());
         if let Some(end) = &self.end {
-            write!(t, "\nend {}", end.text()).unwrap();
+            writeln!(t, "end {}", end.text()).unwrap();
         }
-        write!(t, "\nticks {}\n", self.ticks).unwrap();
+        writeln!(t, "ticks {}", self.ticks).unwrap();
         for d in &self.devices {
             writeln!(t, "device {}", plain(d)).unwrap();
         }
@@ -262,23 +469,60 @@ impl Run {
         Self::parse(&fs::read(path)?)
     }
 
-    pub fn parse(mut bytes: &[u8]) -> Result<Self> {
+    /// Everything but the input, and how much of that there is: for a list.
+    pub fn head(path: &Path) -> Result<(Self, usize)> {
+        let mut file = fs::File::open(path)?;
+        let info = file.metadata()?;
+        check(info.is_file(), "not a run recording")?;
+        let mut bytes = Vec::with_capacity(4096);
+        for size in [4096, TEXT as u64] {
+            Read::by_ref(&mut file)
+                .take(size - bytes.len() as u64)
+                .read_to_end(&mut bytes)?;
+            if let Some(n) = bytes.windows(6).position(|w| w == b"\ndata ")
+                && bytes[n + 1..].contains(&b'\n')
+            {
+                break;
+            }
+        }
+        let (run, used, data) = Self::lines(&bytes)?;
+        check(
+            info.len() == (used + data) as u64,
+            "cut or changed recording",
+        )?;
+        Ok((run, data))
+    }
+
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        let (mut run, used, data) = Self::lines(bytes)?;
+        check(bytes.len() == used + data, "cut or changed recording")?;
+        run.data = bytes[used..].to_vec().into();
+        Ok(run)
+    }
+
+    /// The text part, its length and the length of the data after it.
+    fn lines(bytes: &[u8]) -> Result<(Self, usize, usize)> {
         let mut run = Self::default();
-        let mut seen = 0;
-        let mut first = true;
+        let mut mapped = false;
+        let mut version = None;
+        let mut at = 0;
         loop {
-            let n = bytes
+            let rest = &bytes[at..];
+            let n = rest
                 .iter()
-                .take(TEXT)
+                .take(TEXT.saturating_sub(at))
                 .position(|&b| b == b'\n')
                 .ok_or("unfinished recording")?;
-            let line = std::str::from_utf8(&bytes[..n])?;
-            bytes = &bytes[n + 1..];
-            if first {
-                check(line == MAGIC, "unknown recording version")?;
-                first = false;
+            let line = std::str::from_utf8(&rest[..n])?;
+            at += n + 1;
+            let Some(version) = version else {
+                check(
+                    line == MAGIC || line == FIRST,
+                    "recording of another game version",
+                )?;
+                version = Some(line);
                 continue;
-            }
+            };
             let (k, v) = line.split_once(' ').ok_or("bad recording line")?;
             let bad = || format!("bad {k} in recording");
             match k {
@@ -286,17 +530,22 @@ impl Run {
                     let (map, size) = v.split_once(' ').ok_or_else(bad)?;
                     run.map = map.into();
                     run.start.map_bytes = size.parse()?;
-                    seen |= 1;
+                    mapped = true;
                 }
                 "game" => run.motion = v.rsplit(' ').next().unwrap_or("").into(),
-                "carried" => {
-                    let v = v
-                        .split(' ')
-                        .map(str::parse)
-                        .collect::<std::result::Result<Vec<f32>, _>>()?;
-                    run.carried = v.try_into().map_err(|_| bad())?;
-                    check(run.carried.iter().all(|x| x.abs() <= 1e6), &bad())?;
-                    seen |= 2;
+                "player" => run.player = v.into(),
+                "time" => run.time = Some(Time::parse(v).ok_or_else(bad)?),
+                "split" if run.splits.len() < 256 => {
+                    let (tick, time) = v.split_once(' ').ok_or_else(bad)?;
+                    let time = Time::parse(time).ok_or_else(bad)?;
+                    let tick = tick.parse()?;
+                    run.splits.push(Split { time, tick });
+                }
+                "cuts" => {
+                    let mut n = v.split(' ').map(str::parse);
+                    run.clean = n.next().ok_or_else(bad)??;
+                    run.earlier = n.next().ok_or_else(bad)??;
+                    run.cuts = n.collect::<std::result::Result<_, _>>()?;
                 }
                 "end" => run.end = Some(Attempt::parse(v).ok_or_else(bad)?),
                 "ticks" => run.ticks = v.parse()?,
@@ -310,33 +559,53 @@ impl Run {
                         .push((kind.parse()?, code.parse()?, command.into()));
                 }
                 "data" => {
-                    check(v.parse() == Ok(bytes.len()), "cut or changed recording")?;
-                    check(seen == 3 && run.start.whole(), "incomplete recording")?;
-                    run.data = bytes.into();
-                    return Ok(run);
+                    let data = v.parse::<usize>()?;
+                    check(data <= LONGEST, &bad())?;
+                    let whole = mapped && run.start.whole() && run.start.carried.is_some();
+                    check(whole, "incomplete recording")?;
+                    if version == FIRST {
+                        let clean = |a: Attempt| a.of([Kind::Clean; 2]);
+                        run.start.attempt = run.start.attempt.map(clean);
+                        run.time = run.end.and_then(|a| {
+                            Some(Time {
+                                leg: leg(&a),
+                                kind: Kind::Clean,
+                                segments: 1,
+                                seconds: a.clock()?,
+                                at: run.start.created + u64::from(run.ticks) * 15 / 1000,
+                            })
+                        });
+                    }
+                    return Ok((run, at, data));
                 }
-                _ => {
-                    run.start.line(k, v)?; // or a later version's extra
-                }
+                _ => run.start.line(k, v)?, // or a later version's extra
             }
         }
     }
 
-    /// Off the game's thread: finishing a run must not cost a frame.
-    pub fn write(&self, dir: &Path, name: &str) -> Result<()> {
-        fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!("{name}.tmp"));
+    pub fn write(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("tmp");
         let done = fs::File::create(&tmp)
             .and_then(|mut f| {
                 f.write_all(self.text(&connected_mice()).as_bytes())?;
-                f.write_all(&self.data)
+                self.data.chunks().try_for_each(|c| f.write_all(c))
             })
-            .and_then(|()| fs::rename(&tmp, dir.join(name)));
+            .and_then(|()| fs::rename(&tmp, path));
         if done.is_err() {
             let _ = fs::remove_file(&tmp);
         }
-        done?;
-        prune(dir)
+        Ok(done?)
+    }
+}
+
+/// What a finished attempt was a run of.
+pub fn leg(a: &Attempt) -> (usize, usize) {
+    match a.leg() {
+        (0, stage) if a.single() => (0, stage),
+        (track, _) => (track, 0),
     }
 }
 
@@ -348,36 +617,24 @@ fn plain(s: &str) -> String {
         .collect()
 }
 
-pub fn name(run: &Run, created: u64) -> String {
-    let (track, stage) = run.start.attempt.map_or((0, 1), |a| a.leg());
-    let leg = match (track, run.end.is_some_and(|a| a.single())) {
-        (0, false) => "main".into(),
-        (0, true) => format!("stage{}", run.end.map_or(stage, |a| a.leg().1)),
-        _ => format!("bonus{track}"),
-    };
-    match run.end.and_then(|a| a.clock()) {
-        Some(t) => format!("{created}-{leg}-{t:.3}.run"),
-        None => format!("{created}-{leg}-unfinished.run"),
+/// Without ".run". `at` is now, in Unix time.
+pub fn name(run: &Run, at: u64) -> String {
+    match run.time {
+        Some(r) => {
+            let leg = match r.leg {
+                (0, 0) => "main".into(),
+                (0, stage) => format!("stage{stage}"),
+                (track, _) => format!("bonus{track}"),
+            };
+            let kind = if r.kind == Kind::Clean {
+                ""
+            } else {
+                "-segmented"
+            };
+            format!("{at}-{leg}-{:.3}{kind}", r.seconds)
+        }
+        None => format!("{at}-unfinished"),
     }
-}
-
-/// Oldest first. Only files with a name this module gives.
-fn prune(dir: &Path) -> Result<()> {
-    let mut ours = fs::read_dir(dir)?
-        .filter_map(|e| {
-            let name = e.ok()?.file_name().into_string().ok()?;
-            let (created, rest) = name.split_once('-')?;
-            let known = ["main-", "stage", "bonus"]
-                .iter()
-                .any(|p| rest.starts_with(p));
-            (known && rest.ends_with(".run")).then_some((created.parse::<u64>().ok()?, name))
-        })
-        .collect::<Vec<_>>();
-    ours.sort();
-    for (_, name) in ours.iter().rev().skip(KEEP) {
-        fs::remove_file(dir.join(name))?;
-    }
-    Ok(())
 }
 
 /// Model and maker number of the mice Linux lists. Wayland names no models to

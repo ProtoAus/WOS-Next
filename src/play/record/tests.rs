@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::file::{Item, Run, name};
+use super::file::{Item, Run, Split, Time, name};
 use crate::{
     console::Console,
-    course::{Attempt, Course, display_tests::walk},
+    course::{Attempt, Course, Kind, display_tests::walk},
     input::Input,
-    play::{Game, MAP, MOVER, saves::file::Head},
+    play::{Game, MAP, MOVER, Player, saves::file::Head},
     video::Event,
 };
 use std::fs;
 
-const ALL: [Item; 17] = [
+const ALL: [Item; 24] = [
     Item::Tick,
     Item::Moves([450., -450., 0.], 5),
     Item::Rules([0.015, 800., 150., 5., 4., 75., 260., 3500., 4.]),
@@ -26,7 +26,20 @@ const ALL: [Item; 17] = [
     Item::Axis(16_000, 3, -32768.),
     Item::Key(9, 2, 1, true),
     Item::FocusLost(1),
-    Item::Mark(960_000, [-3216.5, 0.1, 1e-7]),
+    Item::Mark(960_000, [-3216.5, 0.1, 1e-7], None),
+    Item::Mark(-1, [0.3, 0.1, 1e-7], Some([1800.25, -0.1, 3.])),
+    Item::Mouse(125, [-4., 3.]),
+    Item::Mouse(125, [4., 0.]),
+    Item::Mouse(-1, [1., 0.]),
+    Item::Path([0, -70_000, i32::MIN]),
+    Item::Cut,
+    Item::Place {
+        cut: true,
+        grounded: false,
+        ducked: true,
+        pose: [1., 2., 3., 4., 5., 6., 7., 8., 47.],
+        carried: [0.25; 14],
+    },
 ];
 
 fn sample() -> Run {
@@ -37,16 +50,36 @@ fn sample() -> Run {
             created: 1_798_600_000,
             map_bytes: 77,
             attempt: Attempt::parse("armed 0 0 0 0 0 0 held 0 - -"),
+            carried: Some([1., 0., 0., 0., 2., 0., 0., 0., 0., 0., 32767., 0., 0., 0.]),
             ..Head::default()
         },
-        carried: [1., 0., 0., 0., 2., 0., 0., 0., 0., 0., 32767., 0., 0., 0.],
+        player: "Some One".into(),
+        time: Some(Time {
+            leg: (0, 0),
+            kind: Kind::Segmented,
+            segments: 4,
+            seconds: 48.93,
+            at: 1_798_600_100,
+        }),
+        splits: vec![Split {
+            time: Time {
+                leg: (0, 1),
+                seconds: 12.5,
+                segments: 1,
+                ..Time::default()
+            },
+            tick: 900,
+        }],
+        cuts: vec![1000, 1000, 2400],
+        earlier: 0,
+        clean: 700,
         end: Attempt::parse("finished 0 2 0 1 48.93 0 timing 40.5 12.25 -"),
         ticks: 3262,
         devices: vec!["mouse 7 A\nB".into(), "keyboard 3 unknown".into()],
         keys: vec![(0, 26, "+forward".into()), (1, 1, "+left".into())],
         ..Run::default()
     };
-    ALL.iter().for_each(|i| i.put(&mut run.data));
+    ALL.iter().for_each(|i| i.put(run.data.tail()));
     run
 }
 
@@ -55,7 +88,7 @@ fn recording_keeps_everything_and_refuses_damage() {
     let run = sample();
     let mut file = run.text(&["mouse 33e4:3617 C".into()]).into_bytes();
     let text = file.len();
-    file.extend(&run.data);
+    file.extend(run.data.since(0));
     let back = Run::parse(&file).unwrap();
     assert_eq!(back.items().unwrap(), ALL);
     // NaN-free comparison above treats -0 as 0: check its bits as well.
@@ -63,11 +96,14 @@ fn recording_keeps_everything_and_refuses_damage() {
         panic!()
     };
     assert!(x.is_sign_negative());
-    assert_eq!((back.carried, back.ticks), (run.carried, run.ticks));
+    assert_eq!(back.start.carried, run.start.carried);
+    assert_eq!((back.ticks, back.time), (run.ticks, run.time));
+    assert_eq!((&back.player, &back.splits), (&run.player, &run.splits));
+    assert_eq!((&back.cuts, back.clean), (&run.cuts, run.clean));
     assert_eq!(back.end.unwrap().text(), run.end.unwrap().text());
     assert_eq!(back.devices, ["mouse 7 A B", "keyboard 3 unknown"]);
     assert_eq!(back.keys, run.keys);
-    assert_eq!(name(&run, 5), "5-main-48.930.run");
+    assert_eq!(name(&run, 5), "5-main-48.930-segmented");
     for n in (0..file.len()).step_by(3) {
         assert!(Run::parse(&file[..n]).is_err(), "{n} bytes");
     }
@@ -84,12 +120,42 @@ fn recording_keeps_everything_and_refuses_damage() {
 }
 
 #[test]
+fn a_recording_of_the_first_version_still_counts() {
+    let mut run = sample();
+    run.data = Default::default();
+    ALL[..17].iter().for_each(|i| i.put(run.data.tail()));
+    let new = run.text(&[]);
+    let old = new
+        .lines()
+        .filter(|l| {
+            let word = l.split(' ').next().unwrap();
+            !["player", "time", "split", "cuts", "kind"].contains(&word)
+        })
+        .map(|l| l.replace("WOS-NEXT-RUN 2", "WOS-NEXT-RUN 1") + "\n")
+        .collect::<String>();
+    let mut file = old.into_bytes();
+    file.extend(run.data.since(0));
+    let back = Run::parse(&file).unwrap();
+    let time = back.time.unwrap();
+    assert_eq!((time.leg, time.kind), ((0, 0), Kind::Clean));
+    assert_eq!((time.seconds, time.at), (48.93, 1_798_600_048));
+    assert_eq!(back.start.attempt.unwrap().kinds(), [Kind::Clean; 2]);
+    assert_eq!(back.items().unwrap(), ALL[..17]);
+}
+
+#[test]
 fn an_ordinary_mouse_costs_a_few_bytes_a_count() {
     let mut data = vec![];
     for i in 0..1000 {
-        Item::Mouse(1000, [(i % 9) as f32 - 4., 2.]).put(&mut data);
+        Item::Mouse(1000, [(i % 9) as f32 - 5., 5.]).put(&mut data);
     }
     assert_eq!(data.len(), 5000);
+    // 8000 a second, a count or two each.
+    data.clear();
+    for i in 0..1000 {
+        Item::Mouse(125, [(i % 3) as f32 - 1., (i % 2) as f32]).put(&mut data);
+    }
+    assert_eq!(data.len(), 2000);
 }
 
 #[test]
@@ -97,15 +163,7 @@ fn nothing_from_a_menu_the_console_or_an_unbound_key_is_recorded() {
     let mut g = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
     let mut c = Console::new("surf_test", false);
     c.run("bind h \"echo my secret\"");
-    g.record.tape = Some(super::Tape {
-        run: Run::default(),
-        view: g.player,
-        look: None,
-        moves: None,
-        rules: None,
-        from: None,
-        last: 0,
-    });
+    g.record.tape = Some(g.record.new_tape(Head::default(), false));
     let mut q = Input::new(0);
     let mut at = 0;
     let mut send = |g: &mut Game, c: &mut Console, kind: i32, key: &str, code: i32| {
@@ -137,51 +195,72 @@ fn nothing_from_a_menu_the_console_or_an_unbound_key_is_recorded() {
 }
 
 /// A thousand mouse counts a second, keys at odd moments, uneven frames.
-fn play(g: &mut Game, c: &mut Console, seconds: f64) {
-    let mut q = Input::new(0);
-    let (mut at, mut n) = (0, 0u64);
-    let end = (seconds * 1e9) as u64;
-    let mut keys = vec![
-        (5_000_000, 2, "W", 26),
-        (610_000_000, 2, "D", 7),
-        (900_300_000, 2, "Space", 44),
-        (961_700_000, 3, "Space", 44),
-        (1_000_000_000, 2, "Q", 20),
-        (1_090_000_000, 3, "Q", 20),
-        (1_100_000_000, 2, "E", 8),
-        (1_190_000_000, 3, "E", 8),
-        (1_200_000_000, 3, "D", 7),
-        (1_300_100_000, 2, "A", 4),
-        (1_500_000_000, 3, "A", 4),
-    ]
-    .into_iter()
-    .peekable();
-    while at < end && !g.quit {
-        let frame = at + 1_000_000 + n % 7 * 900_000;
-        let mut events = vec![];
-        while at < frame {
-            at += 1_000_123;
-            n += 1;
-            while let Some((t, kind, key, code)) = keys.next_if(|k| k.0 <= at) {
-                let mut e = Event::sample(t, kind, key);
-                (e.key, e.device) = (code, 3);
+pub(in crate::play) struct Hand {
+    q: Input,
+    pub at: u64,
+    n: u64,
+    /// After each tick, until a finish.
+    pub seen: Vec<Player>,
+}
+impl Hand {
+    pub fn new(at: u64) -> Self {
+        Self {
+            q: Input::new(at),
+            at,
+            n: 0,
+            seen: vec![],
+        }
+    }
+    pub fn play(&mut self, g: &mut Game, c: &mut Console, seconds: f64) {
+        let start = self.at;
+        let end = start + (seconds * 1e9) as u64;
+        let mut keys = vec![
+            (5_000_000, 2, "W", 26),
+            (610_000_000, 2, "D", 7),
+            (900_300_000, 2, "Space", 44),
+            (961_700_000, 3, "Space", 44),
+            (1_000_000_000, 2, "Q", 20),
+            (1_090_000_000, 3, "Q", 20),
+            (1_100_000_000, 2, "E", 8),
+            (1_190_000_000, 3, "E", 8),
+            (1_200_000_000, 3, "D", 7),
+            (1_300_100_000, 2, "A", 4),
+            (1_500_000_000, 3, "A", 4),
+        ]
+        .into_iter()
+        .peekable();
+        while self.at < end && !g.quit {
+            let frame = self.at + 1_000_000 + self.n % 7 * 900_000;
+            let mut events = vec![];
+            while self.at < frame {
+                self.at += 1_000_123;
+                self.n += 1;
+                while let Some((t, kind, key, code)) = keys.next_if(|k| start + k.0 <= self.at) {
+                    let mut e = Event::sample(start + t, kind, key);
+                    (e.key, e.device) = (code, 3);
+                    events.push(e);
+                }
+                let mut e = Event::sample(self.at, 5, "");
+                e.device = 7 + u32::from(self.n > 1500);
+                let wave = (self.n as f32 * 0.013).sin();
+                (e.dx, e.dy) = (
+                    (wave * 6.).round(),
+                    if self.n % 3 == 0 { 0.251 * wave } else { 0. },
+                );
                 events.push(e);
             }
-            let mut e = Event::sample(at, 5, "");
-            e.device = 7 + u32::from(n > 1500);
-            let wave = (n as f32 * 0.013).sin();
-            (e.dx, e.dy) = (
-                (wave * 6.).round(),
-                if n % 3 == 0 { 0.251 * wave } else { 0. },
-            );
-            events.push(e);
+            let mut events = events.into_iter();
+            self.q.poll(|| events.next());
+            let seen = &mut self.seen;
+            self.q.frame(self.at, c, g, false, |g, c| {
+                let done = g.course.as_ref().is_some_and(Course::finished);
+                g.tick(c);
+                if !done {
+                    seen.push(g.player);
+                }
+                true
+            });
         }
-        let mut events = events.into_iter();
-        q.poll(|| events.next());
-        q.frame(at, c, g, false, |g, c| {
-            g.tick(c);
-            true
-        });
     }
 }
 
@@ -189,7 +268,7 @@ fn course(g: &Game) -> Course {
     let from = g.player.pos;
     walk(from, from[0] + 420., "hall")
 }
-fn game() -> Game {
+pub(in crate::play) fn game() -> Game {
     let mut g = Game::new(MAP, None).unwrap();
     let mut c = Console::new("surf_anubis", false);
     // The spawn drops into a long hall. Lay the course along its floor.
@@ -197,20 +276,48 @@ fn game() -> Game {
         g.tick(&mut c);
     }
     assert_eq!(g.player.grounded, 1);
-    g.points = vec![("hall".into(), g.player.pos, [0.; 3])];
+    let half = crate::scene::add(g.player.pos, [210., 0., 0.]);
+    g.points = vec![
+        ("hall".into(), g.player.pos, [0.; 3]),
+        ("hall2".into(), half, [0.; 3]),
+    ];
     g.course = Some(course(&g));
     g
+}
+/// Everything recorded so far, oldest first.
+fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect::<Vec<_>>();
+    files.sort_by_key(|p| fs::metadata(p).unwrap().modified().unwrap());
+    files
+}
+struct Folder(std::path::PathBuf);
+impl Folder {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("wosnext-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 #[test]
 #[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
 fn practice_recorded_runs_play_again_exactly() {
     let _guard = MOVER.lock().unwrap();
-    let dir = std::env::temp_dir().join(format!("wosnext-runs-{}", std::process::id()));
+    let dir = Folder::new("runs");
     let mut g = game();
     let mut c = Console::new("surf_anubis", false);
+    c.run("name \"Some One\"");
     g.record.map = "surf_anubis".into();
-    g.record.dir = Some(dir.clone());
+    g.record.dir = Some(dir.0.clone());
     g.restart();
     // Longer than the lead: the wait must not pile up.
     let mut q = Input::new(0);
@@ -218,21 +325,27 @@ fn practice_recorded_runs_play_again_exactly() {
     for _ in 0..1500 {
         g.tick(&mut c);
     }
-    play(&mut g, &mut c, 3.5);
+    Hand::new(0).play(&mut g, &mut c, 3.5);
     let label = g.course_label.clone();
     assert!(label.contains("finished"), "{label} at {:?}", g.player.pos);
     assert!(g.record.tape.is_none(), "the course is over");
     drop(g); // waits for the file
-    let files = fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect::<Vec<_>>();
-    assert_eq!(files.len(), 1, "{files:?}");
-    let path = &files[0];
+    let found = files(&dir.0);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let path = &found[0];
     let run = Run::read(path).unwrap();
     assert!(run.ticks < 667 + 400, "{} ticks", run.ticks);
     assert_eq!(run.devices.len(), 3, "{:?}", run.devices);
     assert!(run.keys.iter().any(|k| k.2 == "+jump"));
+    assert_eq!(run.player, "Some One");
+    let time = run.time.unwrap();
+    assert_eq!((time.leg, time.kind), ((0, 0), Kind::Clean));
+    let stages = run.splits.iter().map(|s| s.time).collect::<Vec<_>>();
+    assert_eq!(stages.len(), 2);
+    assert_eq!([stages[0].leg, stages[1].leg], [(0, 1), (0, 2)]);
+    assert!(stages.iter().all(|s| s.kind == Kind::Clean));
+    assert!(stages[0].seconds + stages[1].seconds <= time.seconds + 1e-6);
+    assert_eq!(run.splits[1].tick, run.ticks);
     let items = run.items().unwrap();
     let views = items.iter().filter(|i| matches!(i, Item::View(_))).count();
     assert!(
@@ -246,45 +359,187 @@ fn practice_recorded_runs_play_again_exactly() {
     // One mouse count more, or another sensitivity: not the same run.
     for change in [0, 1] {
         let mut bad = run.clone();
-        bad.data.clear();
+        bad.data = Default::default();
         for (i, item) in items.iter().enumerate() {
             let item = match *item {
-                Item::Mouse(us, [x, y]) if change == 0 && i == items.len() / 2 => {
+                Item::Mouse(us, [x, y]) if change == 0 && i > items.len() / 2 => {
                     Item::Mouse(us, [x + 9., y])
                 }
                 Item::Look([_, a, b]) if change == 1 => Item::Look([0.51, a, b]),
                 item => item,
             };
-            item.put(&mut bad.data);
+            item.put(bad.data.tail());
         }
-        let error = g.replay_run(&bad).unwrap_err().to_string();
+        let error = g.replay_run(bad).unwrap_err().to_string();
         assert!(error.contains("not the same run at tick"), "{error}");
     }
-    // A run from a save is practice and leaves nothing behind.
-    g.record.dir = Some(dir.clone());
-    g.saves.live();
-    g.restart();
-    play(&mut g, &mut c, 0.8);
-    c.run("sl_save;sl_load");
-    g.actions(&mut c);
-    play(&mut g, &mut c, 3.5);
-    assert!(
-        g.course_label.contains("finished from a save"),
-        "{}",
-        g.course_label
-    );
-    drop(g);
-    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-    fs::remove_dir_all(&dir).unwrap();
+    // Nor with a better time or stage time written in.
+    let mut bad = run.clone();
+    bad.time.as_mut().unwrap().seconds -= 0.3;
+    assert!(g.replay_run(bad).is_err());
+    let mut bad = run.clone();
+    bad.splits[0].time.seconds -= 0.3;
+    assert!(g.replay_run(bad).is_err());
 }
 
-/// Every start of every course: boosters, stages, teleports back, water.
+#[test]
+#[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
+fn practice_segmented_runs_play_again_exactly() {
+    let _guard = MOVER.lock().unwrap();
+    let dir = Folder::new("segments");
+    let saves = Folder::new("segment-saves");
+    let mut c = Console::new("surf_anubis", false);
+    let start = |c: &mut Console| {
+        let mut g = game();
+        g.record.map = "surf_anubis".into();
+        g.record.dir = Some(dir.0.clone());
+        g.saves.open_in("surf_anubis", &saves.0);
+        g.enable_history().unwrap();
+        g.restart();
+        c.run("-forward");
+        g
+    };
+    let run = |g: &mut Game, c: &mut Console, line: &str| {
+        c.run(line);
+        g.actions(c);
+        assert!(
+            !c.lines.back().unwrap().starts_with("error"),
+            "{:?}",
+            c.lines.back()
+        );
+    };
+    // One: save, fly on, go back to it, then rewind twice as well.
+    let mut g = start(&mut c);
+    let mut hand = Hand::new(0);
+    hand.play(&mut g, &mut c, 1.0);
+    run(&mut g, &mut c, "sl_save");
+    hand.play(&mut g, &mut c, 0.4);
+    run(&mut g, &mut c, "sl_load");
+    hand.play(&mut g, &mut c, 0.5);
+    run(&mut g, &mut c, "rewind 0.2");
+    hand.play(&mut g, &mut c, 0.3);
+    let cuts = |g: &Game| g.record.tape.as_ref().unwrap().run.cuts.len();
+    assert_eq!(cuts(&g), 2);
+    // To before the first rewind: that one never happened.
+    run(&mut g, &mut c, "rewind 0.35");
+    assert_eq!(cuts(&g), 2);
+    hand.play(&mut g, &mut c, 0.2);
+    run(&mut g, &mut c, "rewind 0.1");
+    assert_eq!(cuts(&g), 3);
+    hand.play(&mut g, &mut c, 3.);
+    let label = &g.course_label;
+    assert!(label.contains("finished segmented"), "{label}");
+    drop(g);
+    // Two: the same save after a new start of the game.
+    let mut g = start(&mut c);
+    let mut hand = Hand::new(77_000_000);
+    run(&mut g, &mut c, "sl_load");
+    assert_eq!(cuts(&g), 1);
+    hand.play(&mut g, &mut c, 0.3);
+    run(&mut g, &mut c, "sl_save");
+    // A retry of the second stage costs time, and the run goes on.
+    for _ in 0..300 {
+        if g.course.as_ref().unwrap().attempt().leg().1 == 2 {
+            break;
+        }
+        hand.play(&mut g, &mut c, 0.02);
+    }
+    let old = g.course.as_ref().unwrap().attempt();
+    assert_eq!((old.leg().1, old.running()), (2, true));
+    run(&mut g, &mut c, "restart");
+    let now = g.course.as_ref().unwrap().attempt();
+    assert_eq!(now.clock(), old.clock());
+    hand.play(&mut g, &mut c, 4.);
+    let label = &g.course_label;
+    assert!(label.contains("finished segmented"), "{label}");
+    drop(g);
+    // The first stage was flown once in one go before the load: that counts.
+    let found = files(&dir.0);
+    let (found, parts): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .partition(|f| f.to_str().unwrap().contains("-main-"));
+    assert_eq!((found.len(), parts.len()), (2, 1), "{found:?} {parts:?}");
+    let stage = Run::read(&parts[0]).unwrap().splits[0].time;
+    assert_eq!((stage.leg, stage.kind), ((0, 1), Kind::Clean));
+    let mut g = game();
+    g.check_run(&parts[0]).unwrap();
+    for (path, segments) in found.iter().zip([4, 2]) {
+        let run = Run::read(path).unwrap();
+        let time = run.time.unwrap();
+        assert_eq!((time.kind, time.segments), (Kind::Segmented, segments));
+        let said = g.check_run(path).unwrap();
+        assert!(said.contains(&format!("in {segments} segments")), "{said}");
+        eprintln!("{said}");
+    }
+    // The second stage of the second run began from a stand: a clean one.
+    let second = Run::read(&found[1]).unwrap().splits[1].time;
+    assert_eq!((second.leg, second.kind), ((0, 2), Kind::Clean));
+    // In the first run it was the one with the loads, all after stage one.
+    let [first, second] = Run::read(&found[0]).unwrap().splits[..] else {
+        panic!()
+    };
+    assert_eq!((first.time.kind, first.time.segments), (Kind::Clean, 1));
+    assert_eq!(
+        (second.time.kind, second.time.segments),
+        (Kind::Segmented, 4)
+    );
+    // A save whose recording is gone still loads, and its time still counts.
+    fs::remove_file(saves.0.join("surf_anubis/0001.run")).unwrap();
+    drop(g);
+    let mut g = start(&mut c);
+    run(&mut g, &mut c, "sl_load 1");
+    Hand::new(0).play(&mut g, &mut c, 4.);
+    assert!(g.course_label.contains("finished segmented"));
+    drop(g);
+    let found = files(&dir.0);
+    let last = Run::read(found.last().unwrap()).unwrap();
+    assert_eq!((last.data.len(), last.time.unwrap().segments), (0, 2));
+}
+
+#[test]
+#[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
+fn practice_stages_of_a_run_that_never_finished_count() {
+    let _guard = MOVER.lock().unwrap();
+    let dir = Folder::new("stages");
+    let mut c = Console::new("surf_anubis", false);
+    let mut g = game();
+    g.record.map = "surf_anubis".into();
+    g.record.dir = Some(dir.0.clone());
+    g.restart();
+    let mut hand = Hand::new(0);
+    for _ in 0..300 {
+        if g.course.as_ref().unwrap().attempt().leg().1 == 2 {
+            break;
+        }
+        hand.play(&mut g, &mut c, 0.02);
+    }
+    hand.play(&mut g, &mut c, 0.1);
+    c.run("main");
+    g.actions(&mut c);
+    // Other rules: neither a time nor a recording.
+    c.run("sv_airaccelerate 1000");
+    hand.play(&mut g, &mut c, 4.);
+    assert!(g.course_label.contains("finished without a time"));
+    c.run("sv_airaccelerate 150; noclip; noclip");
+    g.actions(&mut c);
+    assert!(g.record.tape.is_none());
+    drop(g);
+    let found = files(&dir.0);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let run = Run::read(&found[0]).unwrap();
+    assert_eq!((run.time, run.splits.len()), (None, 1));
+    assert_eq!(run.splits[0].tick, run.ticks);
+    let said = game().check_run(&found[0]).unwrap();
+    assert!(said.contains("unfinished"), "{said}");
+}
+
+/// Every start of every course: boosters, stages, teleports back, water, and
+/// going back to saves in between.
 #[test]
 #[ignore = "requires the local reviewed maps and exclusive mover access"]
 fn practice_recorded_tries_match_on_every_course() {
     use crate::maps;
-    const KEYS: [(&str, i32); 7] = [
-        ("W", 26),
+    const KEYS: [(&str, i32); 6] = [
         ("W", 26),
         ("A", 4),
         ("D", 7),
@@ -300,7 +555,8 @@ fn practice_recorded_tries_match_on_every_course() {
         seed ^= seed << 17;
         seed % n
     };
-    let (mut tries, mut back) = (0, 0);
+    let (mut tries, mut back, mut cuts, mut stored) = (0, 0, 0, 0);
+    let dir = Folder::new("every-course");
     for level in ["anubis", "boreas", "demise", "tensor2", "garden", "null"] {
         let level = &format!("surf_{level}");
         let files = maps::open(level).unwrap();
@@ -308,6 +564,8 @@ fn practice_recorded_tries_match_on_every_course() {
         let mut g = Game::new(path.to_str().unwrap(), None).unwrap();
         g.points = maps::viewpoints(&files).unwrap();
         g.course = Some(Course::load(level).unwrap());
+        g.saves.open_in(level, &dir.0);
+        g.enable_history().unwrap();
         let starts = (1..30).map(|s| (0, s)).chain((1..12).map(|b| (b, 1)));
         for (track, stage) in starts {
             if g.place(track, stage, true).is_err() {
@@ -317,7 +575,7 @@ fn practice_recorded_tries_match_on_every_course() {
             let mut q = Input::new(0);
             let (mut at, mut turn) = (0, 0.);
             let mut held = vec![];
-            for _ in 0..1200 {
+            for frame in 0..1200 {
                 let mut events = vec![];
                 for _ in 0..12 {
                     at += 1_000_000;
@@ -325,9 +583,11 @@ fn practice_recorded_tries_match_on_every_course() {
                     (e.dx, e.dy) = (turn, random(3) as f32 - 1.);
                     events.push(e);
                 }
-                if random(12) == 0 {
-                    turn = random(41) as f32 * 0.5 - 10.;
-                    let (key, code) = KEYS[random(7) as usize];
+                if frame == 0 || random(12) == 0 {
+                    turn = random(21) as f32 * 0.5 - 5.;
+                    // Off at once, and rarely stopping.
+                    let which = if frame == 0 { 0 } else { random(24).min(5) };
+                    let (key, code) = KEYS[which as usize % 6];
                     let down = !held.contains(&key);
                     if down {
                         held.push(key);
@@ -344,15 +604,77 @@ fn practice_recorded_tries_match_on_every_course() {
                     g.tick(c);
                     true
                 });
+                if g.record.tape.is_none() || frame % 150 != 149 {
+                    continue;
+                }
+                match frame / 150 % 4 {
+                    0 => c.run("sl_save"),
+                    1 => c.run("rewind 0.7"),
+                    2 => {
+                        // As if the game had been started again.
+                        g.saves.forget_memory();
+                        g.record.writer.finish();
+                        stored += 1;
+                        c.run("sl_load");
+                    }
+                    _ => c.run("sl_load"),
+                }
+                g.actions(&mut c);
+                let said = c.lines.back().unwrap();
+                assert!(!said.starts_with("error"), "{said}");
             }
-            let run = g.record.cut(None, &g.player).expect("no recording");
+            let run = g.record.so_far(&g.player).expect("no recording");
             back += g.player.teleports.min(1);
+            cuts += run.cuts.len();
             let place = format!("{level} {track}/{stage}: {}", g.course_label);
-            let said = g.replay_run(&run);
-            assert!(said.is_ok(), "{place}, {} ticks: {said:?}", run.ticks);
+            let ticks = run.ticks;
+            let said = g.replay_run(run);
+            assert!(said.is_ok(), "{place}, {ticks} ticks: {said:?}");
             tries += 1;
         }
     }
-    eprintln!("{tries} tries equal, {back} with teleports");
-    assert!(tries > 30 && back > 10);
+    eprintln!("{tries} tries equal, {back} with teleports, {cuts} loads, {stored} from disk");
+    assert!(tries > 30 && back > 10 && cuts > 40 && stored > 60);
+}
+
+#[test]
+fn a_rewind_leads_back_into_the_recording_it_came_from() {
+    let mut r = super::Recorder::default();
+    let p = Player::default();
+    let mut tape = r.new_tape(Head::default(), false);
+    let fly = |t: &mut super::Tape, n: u32| {
+        for _ in 0..n {
+            t.put(Item::Tick);
+            t.run.ticks += 1;
+        }
+    };
+    fly(&mut tape, 40);
+    r.tape = Some(tape);
+    r.now = 5_000_000;
+    let early = r.mark();
+    fly(r.tape.as_mut().unwrap(), 20);
+    let save = r.copy(&p).unwrap();
+    // The run ends, the next one has its own recording.
+    r.stop(60);
+    let next = r.new_tape(Head::default(), false);
+    r.tape = Some(next);
+    fly(r.tape.as_mut().unwrap(), 5);
+    let late = r.mark();
+    fly(r.tape.as_mut().unwrap(), 5);
+    r.rewound(late);
+    let t = r.tape.as_ref().unwrap();
+    assert_eq!((t.id, t.run.ticks, &t.run.cuts[..]), (2, 5, &[5][..]));
+    r.rewound(early);
+    let t = r.tape.as_ref().unwrap();
+    assert_eq!((t.id, t.run.ticks, &t.run.cuts[..]), (1, 40, &[40][..]));
+    assert_eq!(t.run.items().unwrap().len(), 41);
+    assert!(r.old.is_empty(), "the later one never happened");
+    // Going on from the save leaves the save itself alone.
+    r.resume(Some(save.clone()), Item::Cut, &p);
+    fly(r.tape.as_mut().unwrap(), 3);
+    assert_eq!(r.tape.as_ref().unwrap().run.ticks, 63);
+    assert_eq!((save.run.ticks, save.run.cuts.len()), (60, 0));
+    assert_eq!(save.run.items().unwrap().len(), 61);
+    r.rewound(None);
+    assert!(r.tape.is_none());
 }

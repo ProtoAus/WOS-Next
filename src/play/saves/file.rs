@@ -2,7 +2,12 @@
 //! One save, one file: a few text lines, then the line's points as raw floats.
 //! A pose, never mover memory. It has to survive restarts and new versions.
 use super::{Line, line::POINTS};
-use crate::{course::Attempt, pack::*, play::Player, scene::V};
+use crate::{
+    course::{Attempt, Kind},
+    pack::*,
+    play::Player,
+    scene::V,
+};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -12,6 +17,8 @@ use std::{
 const MAGIC: &str = "WOS-NEXT-SAVE 1";
 const HEAD: u64 = 4096;
 const BREAKS: usize = 4096;
+
+pub type Carried = [f32; 14];
 
 /// What the list shows and a load needs. The line stays in the file.
 #[derive(Clone, Copy, Default)]
@@ -23,6 +30,10 @@ pub struct Head {
     pub noclip: bool,
     pub attempt: Option<Attempt>,
     pub ticks: u32,
+    /// What the mover carries between ticks besides the pose, see bridge.h.
+    pub carried: Option<Carried>,
+    /// Bytes and ticks of the recording up to here, in a file beside this one.
+    pub tape: Option<(usize, u32)>,
     pub(in crate::play) seen: u8,
 }
 
@@ -59,7 +70,15 @@ impl Head {
             flags[2],
         );
         if let Some(run) = &self.attempt {
+            let kinds = run.kinds().map(|k| k as u8);
             out.push_str(&format!("run {}\n", run.text()));
+            out.push_str(&format!("kind {} {}\n", kinds[0], kinds[1]));
+        }
+        if let Some(v) = &self.carried {
+            out.push_str(&format!("carried {}\n", row(v)));
+        }
+        if let Some((bytes, ticks)) = self.tape {
+            out.push_str(&format!("tape {bytes} {ticks}\n"));
         }
         out
     }
@@ -92,6 +111,25 @@ impl Head {
                 self.seen |= 8;
             }
             "run" => self.attempt = Some(Attempt::parse(v).ok_or_else(bad)?),
+            "kind" => {
+                let kind = |s: Option<&str>| match s {
+                    Some("0") => Some(Kind::Clean),
+                    Some("1") => Some(Kind::Segmented),
+                    Some("2") => Some(Kind::Practice),
+                    _ => None,
+                };
+                let mut words = v.split(' ');
+                let kinds = [kind(words.next()), kind(words.next())];
+                let [Some(run), Some(stage)] = kinds else {
+                    return Err(bad().into());
+                };
+                self.attempt = self.attempt.map(|a| a.of([run, stage]));
+            }
+            "carried" => self.carried = Some(floats(v, 1e6).ok_or_else(bad)?),
+            "tape" => {
+                let (bytes, ticks) = v.split_once(' ').ok_or_else(bad)?;
+                self.tape = Some((bytes.parse()?, ticks.parse()?));
+            }
             _ => {}
         }
         Ok(())

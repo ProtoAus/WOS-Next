@@ -30,21 +30,20 @@ impl Default for Pad {
     }
 }
 impl Ui {
-    pub fn mouse_input(&mut self, c: &Console, t: f32, motion: [f32; 2]) {
+    /// `motion`: degrees of yaw and pitch the hand turned, right and down.
+    pub fn mouse_input(&mut self, c: &Console, g: &Game, t: f32, motion: [f32; 2]) {
         let pad = &mut self.pad;
         let life = c.num("hud_mouse_trail");
         while pad.strokes.front().is_some_and(|s| t - s.time >= life) {
             pad.strokes.pop_front();
         }
-        if c.captured() || !c.on("hud_mouse") {
+        let taken = c.captured() && !g.watching();
+        if taken || !c.on("hud_mouse") {
             pad.pending = [0.; 2];
             return;
         }
-        let scale = c.num("sensitivity") / c.num("hud_mouse_span");
-        let d = [
-            motion[0] * c.num("m_yaw").abs() * scale,
-            motion[1] * c.num("m_pitch").abs() * scale * 1.6,
-        ];
+        let span = c.num("hud_mouse_span");
+        let d = [motion[0] / span, motion[1] / span * 1.6];
         for (i, v) in d.into_iter().enumerate() {
             pad.dot[i] = (pad.dot[i] + v).rem_euclid(1.);
             pad.pending[i] += v;
@@ -56,7 +55,7 @@ impl Ui {
         if pad.pending == [0.; 2] {
             return;
         }
-        let strafe = c.down("+moveright") && !c.down("+moveleft");
+        let strafe = g.down(c, "+moveright") && !g.down(c, "+moveleft");
         if pad
             .strokes
             .back()
@@ -96,7 +95,9 @@ impl Ui {
         // Only the idle wells are backgrounds; highlights remain visible at zero.
         let idle = [0., 0., 0., 0.39 * self.hud_bg_alpha];
         if c.on("hud_keys") {
-            let state = |key| if c.down(key) { DOWN } else { idle };
+            let left = x - bar - gap;
+            self.pads[0] = [left, y, x + 3. * step + bar - left, height];
+            let state = |key| if g.down(c, key) { DOWN } else { idle };
             let r = (k * 0.14).ceil();
             self.rect(x + step, y, k, k, r, state("+forward"));
             for (i, key) in ["+moveleft", "+back", "+moveright"].into_iter().enumerate() {
@@ -109,10 +110,10 @@ impl Ui {
                     bar,
                     k,
                     bar * 0.5,
-                    if c.down(key) { TURN } else { idle },
+                    if g.down(c, key) { TURN } else { idle },
                 );
             }
-            let crouch = if !g.noclip && !c.down("+duck") && g.player.ducked != 0 {
+            let crouch = if !g.noclip && !g.down(c, "+duck") && g.player.ducked != 0 {
                 FORCED
             } else {
                 state("+duck")
@@ -124,7 +125,7 @@ impl Ui {
                 step + k,
                 k,
                 r,
-                if c.wheel || g.cmd.jump != 0 && !c.captured() {
+                if c.wheel || g.cmd.jump != 0 && (g.watching() || !c.captured()) {
                     DOWN
                 } else {
                     state("+jump")
@@ -149,6 +150,7 @@ impl Ui {
         }
         px = px.round().clamp(0., sw - w);
         py = py.round().clamp(0., sh - h);
+        self.pads[1] = [px, py, w, h];
         let edge = [0.75, 0.75, 0.75, 0.5];
         self.rect(px + 1., py + 1., w - 2., h - 2., 0., idle);
         for j in [0., h - 1.] {
@@ -173,7 +175,11 @@ impl Ui {
                 self.pad.dot,
                 self.pad.pending,
                 unit * m,
-                if c.down("+moveright") { STRAFE } else { TURN },
+                if g.down(c, "+moveright") {
+                    STRAFE
+                } else {
+                    TURN
+                },
             );
         }
         let r = (3. * unit * m).round().max(2.) * 0.5;

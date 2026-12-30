@@ -31,7 +31,7 @@ pub fn init(args: &mut [String]) -> Result<()> {
         for i in 1..args.len() {
             if matches!(
                 args[i - 1].as_str(),
-                "--trace" | "--replay" | "--views" | "--drops"
+                "--trace" | "--replay" | "--check-run" | "--views" | "--drops"
             ) || (args[i - 1] == "--import"
                 && (args[i].contains('/')
                     || (args[i].to_ascii_lowercase().ends_with(".bsp")

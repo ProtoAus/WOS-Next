@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pub mod bindings;
+pub mod board;
 mod log;
 pub mod picker;
 mod suggestions;
+pub mod watch;
 pub mod window;
 use crate::{pack::*, video::Event};
 use std::{
@@ -11,9 +13,9 @@ use std::{
     path::Path,
 };
 use suggestions::Suggestions;
-const COMMANDS: &str = "kill exit unbindall key_listboundkeys alias differences host_writeconfig mounts mapmenu keybinds bindslot maps map spots spot stage bonus main course restart noclip quit toggleconsole clear echo help find cvarlist cmdlist bind unbind bindlist exec writeconfig toggle incrementvar set seta screenshot getpos setpos setang viewpos savepos loadpos rewind save_menu sl_save sl_load sl_goto sl_next sl_prev sl_first sl_last sl_del sl_delall run_keep perf +sl_hold +forward +back +moveleft +moveright +jump +duck +speed +left +right +moveup +movedown";
-const VARS: &str = "developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 vid_vsync 0 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 r_cubeparallax 1 r_waterreflect 1 r_waterrate 144 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0 hud_timer_split 4 save_line 1 run_record 1 zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0";
-const BINDS: &str = "w +forward s +back a +moveleft d +moveright space +jump ctrl +duck shift +speed q +left e +right mouse1 +left mouse2 +right mwheelup +jump mwheeldown +jump v noclip r restart z save_menu 1 sl_save 2 +sl_hold 4 sl_del f9 screenshot f10 quit ` toggleconsole";
+const COMMANDS: &str = "kill exit unbindall key_listboundkeys alias differences host_writeconfig mounts mapmenu keybinds bindslot maps map spots spot stage bonus main course restart noclip quit toggleconsole clear echo help find cvarlist cmdlist bind unbind bindlist exec writeconfig toggle incrementvar set seta screenshot getpos setpos setang viewpos savepos loadpos rewind save_menu sl_save sl_load sl_goto sl_next sl_prev sl_first sl_last sl_del sl_delall run_keep perf +showscores +sl_hold +forward +back +moveleft +moveright +jump +duck +speed +left +right +moveup +movedown";
+const VARS: &str = "developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 vid_vsync 0 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 r_cubeparallax 1 r_waterreflect 1 r_waterrate 144 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0 hud_timer_split 4 save_line 1 run_record 1 run_line 1 name Player zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0";
+const BINDS: &str = "w +forward s +back a +moveleft d +moveright space +jump ctrl +duck shift +speed q +left e +right mouse1 +left mouse2 +right mwheelup +jump mwheeldown +jump v noclip r restart tab +showscores z save_menu 1 sl_save 2 +sl_hold 4 sl_del f9 screenshot f10 quit ` toggleconsole";
 const SOURCE: &[(&str, &str)] = &[
     ("cl_maxfps", "fps_max"),
     ("vid_vsync", "mat_vsync"),
@@ -125,6 +127,9 @@ fn description(k: &str) -> &'static str {
         "run_record" => {
             "Keep your input with each finished run in runs/ on this computer: mouse, bound keys, view. Nothing is sent."
         }
+        "+showscores" => "Leaderboard of this map. Hold it, or tap to keep it open.",
+        "name" => "Your name beside your times.",
+        "run_line" => "Green line of a watched run: 1 while watching, 2 stays afterwards, 0 off.",
         "run_keep" => "Write the recording of the current try now, finished or not.",
         "rewind" => "Rewind local practice [seconds up to 10, default 3].",
         "alias" => "Define a command alias: alias name \"command; command\".",
@@ -232,11 +237,15 @@ pub struct Console {
     pub hud_revision: u64,
     aliases: BTreeMap<String, String>,
     archived: BTreeSet<String>,
+    // Defaults of what decides how a player moves. Asked every tick.
+    standard: BTreeMap<String, f32>,
     pub selection: Option<usize>,
     selecting: bool,
     pub binds: BTreeMap<String, String>,
     bind_columns: BTreeMap<String, usize>,
     pub bindings: bindings::Bindings,
+    pub board: board::Board,
+    pub watch: watch::Bar,
     // Physical press order, including alternates. Key-up removes only its owner.
     held: Vec<(Button, &'static str)>,
     pub actions: VecDeque<String>,
@@ -372,6 +381,11 @@ impl Console {
                 .into_iter()
                 .map(|(k, v)| (k, Value::new(v)))
                 .collect(),
+            standard: pairs(VARS)
+                .into_iter()
+                .filter(|(k, _)| k.starts_with("sv_") || k == "host_timescale")
+                .map(|(k, v)| (k, v.parse().unwrap_or(0.)))
+                .collect(),
             log,
             persist_history,
             binds: pairs(BINDS),
@@ -389,6 +403,8 @@ impl Console {
         c.release();
         c.visible = false;
         c.bindings = bindings::Bindings::default();
+        c.board.leave_level();
+        c.watch = watch::Bar::default();
         let preview = c.picker.preview;
         c.picker = picker::Picker::default();
         c.picker.preview = preview;
@@ -459,8 +475,20 @@ impl Console {
     pub fn on(&self, k: &str) -> bool {
         self.num(k) != 0.
     }
+    /// The name beside a time, from the variable "name".
+    pub fn player(&self) -> &str {
+        self.vars.get("name").map_or("Player", |v| &v.text)
+    }
+    /// Whether a setting of the movement is as every run has it.
+    pub fn standard(&self, k: &str) -> bool {
+        self.standard.get(k).is_none_or(|n| *n == self.num(k))
+    }
     pub fn captured(&self) -> bool {
-        self.visible || self.picker.open || self.bindings.open
+        self.windowed() || self.watch.open && !self.watch.look
+    }
+    /// A window with a pointer is open, not just the viewer's bar.
+    pub fn windowed(&self) -> bool {
+        self.visible || self.picker.open || self.bindings.open || self.board.pinned
     }
     pub fn down(&self, k: &str) -> bool {
         let opposite = match k {
@@ -510,7 +538,8 @@ impl Console {
         let limits = match k {
             "fov" => " [40..150]",
             "cl_maxfps" => " [0..2000]",
-            "showfps" | "r_pipelinehud" | "save_line" => " [0,1,2]",
+            "showfps" | "r_pipelinehud" | "save_line" | "run_line" => " [0,1,2]",
+            "name" => " [1..24 letters]",
             "r_budget" | "net_graph" => " [0,1,2,3]",
             "sv_cheats"
             | "cl_idrive"
@@ -575,7 +604,11 @@ impl Console {
             return Ok(());
         }
         let defaults = pairs(VARS);
-        if defaults.contains_key(k) {
+        if k == "name" {
+            let fits = (1..=24).contains(&value.len()) && value.trim() == value;
+            let plain = value.bytes().all(|b| (32..127).contains(&b));
+            check(fits && plain, "name expects 1 to 24 plain letters")?;
+        } else if defaults.contains_key(k) {
             let n = value.parse::<f32>()?;
             let (lo, hi) = match k {
                 "host_timescale" => (0.01, 5.),
@@ -634,13 +667,14 @@ impl Console {
                 "scr_conalpha" | "hud_bg_alpha" | "volume" => (0., 1.),
                 "sv_gravity" | "sv_maxspeed" | "sv_maxvelocity" => (1., 32000.),
                 "cl_maxfps" => (0., 2000.),
-                "net_graph" | "r_budget" | "r_frametime" | "r_pipelinehud" | "save_line" => {
+                "net_graph" | "r_budget" | "r_frametime" | "r_pipelinehud" | "save_line"
+                | "run_line" => {
                     check(n.fract() == 0., "expected an integer mode")?;
                     (
                         0.,
                         match k {
                             "r_frametime" => 1.,
-                            "r_pipelinehud" | "save_line" => 2.,
+                            "r_pipelinehud" | "save_line" | "run_line" => 2.,
                             _ => 3.,
                         },
                     )
@@ -955,7 +989,13 @@ impl Console {
                 }
                 k if let Some(action) = held_action(k) => {
                     let pressed = k.starts_with('+');
-                    if *button != Button::Console && self.captured() {
+                    let scores = action == "+showscores";
+                    if *button != Button::Console && self.captured() && !(scores && self.watch.open)
+                    {
+                        continue;
+                    }
+                    if scores && *button == Button::Console {
+                        self.show_scores(pressed, true);
                         continue;
                     }
                     if *button == Button::Wheel {
@@ -968,6 +1008,8 @@ impl Console {
                             self.held.push(entry);
                             if action == "+sl_hold" {
                                 self.actions.push_back("sl_load".into());
+                            } else if scores {
+                                self.show_scores(true, false);
                             }
                         }
                     } else {
@@ -988,6 +1030,11 @@ impl Console {
         self.selecting = false;
         self.picker.release_pointer();
         self.bindings.release();
+        self.board.release();
+        self.watch.release();
+        if self.board.open && !self.board.pinned {
+            self.board.close();
+        }
         if self.hover != 0 {
             self.hover = 0;
             crate::video::cursor(0);
@@ -1008,6 +1055,7 @@ impl Console {
         self.log(message);
     }
     pub fn toggle(&mut self) {
+        self.board.close();
         self.bindings.open = false;
         self.picker.open = false;
         self.visible = !self.visible;
@@ -1214,10 +1262,11 @@ impl Console {
     }
     pub fn event(&mut self, e: &Event) {
         let name = key(&e.name());
+        let under = !self.visible && !self.picker.open && (self.board.pinned || self.watch.open);
         match e.kind {
             1 => self.actions.push_back("quit".into()),
             9 => self.release(),
-            5..=7 if self.captured() && self.window_pointer(e) => (),
+            5..=7 if self.windowed() && self.window_pointer(e) => (),
             _ if self.bindings.open => self.bindings_event(
                 e,
                 if e.kind == 2 && e.key == 53 {
@@ -1226,7 +1275,7 @@ impl Console {
                     &name
                 },
             ),
-            2 if e.key == 53 || name == "escape" => {
+            2 if e.key == 53 || name == "escape" && !under => {
                 if e.clicks == 0 {
                     if name == "escape" && !self.visible {
                         self.toggle_picker();
@@ -1251,6 +1300,10 @@ impl Console {
                         as usize;
                 }
             }
+            // Held for a look only: now with the pointer.
+            6 if self.board.open && !self.board.pinned && e.key == 3 => self.pin_board(),
+            _ if self.board.pinned => self.board_event(e, &name),
+            _ if self.watch.open => self.watch_event(e, &name),
             2 | 3 | 6..=8 if !self.visible => {
                 let button = match e.kind {
                     6 | 7 => Button::Mouse(e.key),
@@ -1259,7 +1312,11 @@ impl Console {
                     _ => Button::Key(e.key),
                 };
                 if matches!(e.kind, 3 | 7) {
+                    let shown = self.down("+showscores");
                     self.held.retain(|(owner, _)| *owner != button);
+                    if shown && !self.down("+showscores") {
+                        self.show_scores(false, false);
+                    }
                 } else if self.saves && e.kind == 2 && self.save_key(e, &name) {
                 } else if !(e.kind == 2 && e.clicks != 0)
                     && let Some(cmd) = self.binds.get(&event_key(e, &name)).cloned()

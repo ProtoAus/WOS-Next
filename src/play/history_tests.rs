@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // cargo test --offline --locked -j1 -- --ignored --test-threads=1 practice_
-use super::{Console, Game, MAP, MOVER};
+use super::{Console, Game, Kind, MAP, MOVER};
 
 #[test]
 #[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
@@ -219,10 +219,10 @@ fn practice_timer_restores_route_and_attempt() {
         g.save_command("savepos", "", false)?;
         g.place(3, 1, true)?;
         assert!(g.course_label.contains("Bonus 3"));
-        assert!(!g.course.as_ref().unwrap().attempt().practice());
+        assert_eq!(g.course.as_ref().unwrap().attempt().kinds()[0], Kind::Clean);
         g.save_command("loadpos", "1", false)?;
-        // The same moment and clock, but it no longer counts.
-        let timed = timed.replace("running", "running from a save");
+        // The same moment and clock, but no longer in one go.
+        let timed = timed.replace("running", "running segmented");
         assert_eq!(g.course_label, timed);
         assert_eq!((g.player.pos, g.player.vel), at_save);
         g.tick(&mut c);
@@ -232,7 +232,7 @@ fn practice_timer_restores_route_and_attempt() {
         g.restart();
         assert_eq!(g.player.pos, pose);
         assert!(g.course_label.contains("Stage 5 armed"));
-        assert!(!g.course.as_ref().unwrap().attempt().practice());
+        assert_eq!(g.course.as_ref().unwrap().attempt().kinds()[0], Kind::Clean);
         Ok(())
     }
     let _guard = MOVER.lock().unwrap();

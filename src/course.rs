@@ -53,6 +53,17 @@ impl StageClock {
     }
 }
 
+/// What a time is worth. Worse kinds come later.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Kind {
+    #[default]
+    Clean,
+    /// Flown on from a save or a rewind: a time of its own kind.
+    Segmented,
+    /// After noclip, setpos or changed rules: no time at all.
+    Practice,
+}
+
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Attempt {
     phase: Phase,
@@ -65,8 +76,10 @@ pub(crate) struct Attempt {
     split: Option<f64>,
     previous: Option<f64>,
     stage_clock: StageClock,
-    // Came from a save or a rewind. Ends at the next real start, see tick().
-    practice: bool,
+    // Both end at the next real start, see tick(). A stage of a full run is
+    // clean again once its own start was left from a stand.
+    kind: Kind,
+    stage_kind: Kind,
 }
 
 // SV_TimerFast and SV_TimerNotFast allow one unit above the default surf
@@ -222,9 +235,9 @@ impl Course {
         if self.run.phase == Phase::Idle
             && let Some((track, segment)) = self.occupied(pos)
         {
-            let practice = self.run.practice;
+            let kind = self.run.kind;
             self.run = Attempt::armed(track, segment, segment > 0);
-            self.run.practice = practice;
+            (self.run.kind, self.run.stage_kind) = (kind, kind);
         }
     }
 
@@ -239,15 +252,25 @@ impl Course {
     /// Call once per completed local simulation tick (dt in seconds). A map
     /// teleport samples the landing, never the space between the two rooms.
     pub fn tick(&mut self, before: &Player, after: &Player, dt: f32) {
-        let practice = self.run.practice;
+        let old = self.run;
         self.advance(before, after, dt);
-        // A saved speed must not be carried into a run that counts. Standing
-        // in a start zone at walking speed is as good as a restart.
+        let r = &mut self.run;
+        // Off to the next stage on its own: only that stage's start matters.
+        let next = old.phase == Phase::Handover && r.phase != Phase::Handover;
+        r.kind = if next { old.stage_kind } else { old.kind };
+        r.stage_kind = old.stage_kind;
+        // A saved speed must not be carried into a clean run. Standing in a
+        // start zone at walking speed is as good as a restart.
         let [vx, vy, _] = after.vel;
-        let fresh = self.run.phase == Phase::Armed
-            && after.grounded != 0
-            && vx * vx + vy * vy <= WALK * WALK;
-        self.run.practice = practice && !fresh;
+        if after.grounded == 0 || vx * vx + vy * vy > WALK * WALK {
+            return;
+        }
+        match r.phase {
+            Phase::Armed => (r.kind, r.stage_kind) = (Kind::Clean, Kind::Clean),
+            Phase::Handover => r.stage_kind = Kind::Clean,
+            Phase::Running if r.stage_waits() => r.stage_kind = Kind::Clean,
+            _ => {}
+        }
     }
 
     fn advance(&mut self, before: &Player, after: &Player, dt: f32) {
@@ -388,9 +411,11 @@ impl Course {
             Phase::Running => text.push_str(" running"),
             Phase::Handover | Phase::Finished => text.push_str(" finished"),
         }
-        if r.practice {
-            text.push_str(" from a save");
-        }
+        text.push_str(match r.kind {
+            Kind::Clean => "",
+            Kind::Segmented => " segmented",
+            Kind::Practice => " without a time",
+        });
         clock(text, r.elapsed);
         if !route.checkpoints.is_empty() {
             write!(text, " CP {}/{}", r.gates, route.checkpoints.len()).unwrap();

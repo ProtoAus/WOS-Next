@@ -106,6 +106,7 @@ impl Console {
         self.selecting = false;
         self.picker.release_pointer();
         self.bindings.release();
+        self.board.release();
         let menu = if centered {
             [
                 (size[0] - DEFAULT[2]) * 0.5,
@@ -142,6 +143,9 @@ impl Console {
         self.windows.menu = rect;
         self.picker.layout(rect);
         self.bindings.layout(rect);
+        if self.board.open {
+            self.board.layout(rect);
+        }
     }
     fn place(&mut self, r: Rect) {
         let r = fit(r, self.screen());
@@ -168,6 +172,7 @@ impl Console {
         if self.selecting
             || self.picker.drag.is_some()
             || self.bindings.drag.is_some()
+            || self.board.drag.is_some()
             || (self.bindings.open && self.bindings.mode != Mode::Browse)
             || (self.visible
                 && self.windows.drag.is_none()
@@ -181,7 +186,7 @@ impl Console {
             self.windows.menu
         };
         let id = usize::from(self.visible);
-        let hit = target(r, a, b, !self.visible);
+        let hit = target(r, a, b, !self.visible && !self.board.pinned);
         let release = e.kind == 7 && e.key == 1;
         let hover = self.windows.drag.map_or(hit, |d| d.0);
         if hover != self.hover {

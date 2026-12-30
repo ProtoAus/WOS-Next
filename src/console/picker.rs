@@ -265,6 +265,7 @@ impl Console {
     }
     pub(super) fn toggle_picker(&mut self) {
         self.release();
+        self.board.close();
         self.bindings.open = false;
         self.visible = false;
         if self.picker.open && self.picker.launch {

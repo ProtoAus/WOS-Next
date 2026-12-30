@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Timer progress inside a practice save: one text line, checked on the way in.
-use super::{Attempt, Course, Phase, StageClock};
+use super::{Attempt, Course, Kind, Phase, StageClock};
 use std::fmt::Write;
 
 // Longer than any session, short enough to keep millisecond steps exact.
@@ -93,13 +93,51 @@ impl Attempt {
                 "timing" => StageClock::Timing(at),
                 _ => return None,
             },
-            practice: true,
+            kind: Kind::Practice,
+            stage_kind: Kind::Practice,
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn practice(&self) -> bool {
-        self.practice
+    /// Of the run, and of the stage it is on.
+    pub(crate) fn kinds(&self) -> [Kind; 2] {
+        [self.kind, self.stage_kind]
+    }
+
+    pub(crate) fn of(mut self, kinds: [Kind; 2]) -> Self {
+        [self.kind, self.stage_kind] = kinds;
+        self
+    }
+
+    /// The stage of a full run that this tick completed: its number and time.
+    pub(crate) fn stage_done(&self, before: &Self) -> Option<(usize, f64)> {
+        let full = !self.stage_only && self.track == 0 && before.phase == Phase::Running;
+        let on = full && !before.stage_only && self.segment == before.segment + 1;
+        let end = full && self.over() && self.segment > 0;
+        if on && self.phase == Phase::Running {
+            Some((self.segment, self.previous?))
+        } else if end {
+            let time = self.stage_clock.elapsed(self.elapsed);
+            (time > 0.).then_some((self.segment + 1, time))
+        } else {
+            None
+        }
+    }
+
+    /// In a stage's start, before its own clock runs.
+    pub(crate) fn stage_waits(&self) -> bool {
+        self.segment > 0
+            && !self.stage_only
+            && self.phase == Phase::Running
+            && !matches!(self.stage_clock, StageClock::Timing(_))
+    }
+
+    /// A stage flown on its own is done, the next one waits.
+    pub(crate) fn handed_over(&self) -> bool {
+        self.phase == Phase::Handover
+    }
+
+    pub(crate) fn running(&self) -> bool {
+        self.phase == Phase::Running
     }
 
     /// The run clock, once a run has started.
@@ -135,14 +173,17 @@ impl Course {
         self.tracks[0].starts.len() > 1
     }
 
-    /// Any load, or a rewind: this run's time no longer counts.
-    pub(crate) fn practice(&mut self) {
-        self.run.practice = true;
+    /// From here on this run is worth no more than that.
+    pub(crate) fn at_best(&mut self, kind: Kind) {
+        let r = &mut self.run;
+        r.kind = r.kind.max(kind);
+        r.stage_kind = r.stage_kind.max(kind);
     }
 
-    /// Over the line of a stage, a bonus or the course, and it counts.
+    /// Over the line of a stage, a bonus or the course, and it has a time.
     pub(crate) fn finished(&self) -> bool {
-        matches!(self.run.phase, Phase::Handover | Phase::Finished) && !self.run.practice
+        matches!(self.run.phase, Phase::Handover | Phase::Finished)
+            && self.run.kind != Kind::Practice
     }
 
     /// In a start zone, before its clock runs.
@@ -152,6 +193,17 @@ impl Course {
 
     /// Waiting for a start that would count: nothing of a run has happened yet.
     pub(crate) fn waiting(&self) -> bool {
-        self.armed() && !self.run.practice
+        self.armed() && self.run.kind == Kind::Clean
+    }
+
+    /// Main, stages and bonuses as (track, stage), stage 0 for a whole track.
+    pub(crate) fn legs(&self) -> Vec<(usize, usize)> {
+        let stages = self.tracks[0].starts.len();
+        let stages = if stages > 1 { 1..=stages } else { 1..=0 };
+        [(0, 0)]
+            .into_iter()
+            .chain(stages.map(|s| (0, s)))
+            .chain((1..self.tracks.len()).map(|t| (t, 0)))
+            .collect()
     }
 }

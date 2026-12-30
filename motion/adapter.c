@@ -192,18 +192,19 @@ void motion_pose(const Player *p)
 }
 
 // mover.h lists what must be stored between ticks. All of it is small whole
-// numbers or floats, so a float array keeps every value.
+// numbers or floats, so a float array keeps every value. Returns 0 while a map
+// trigger has something pending that these values do not hold.
 int motion_carried(float out[14])
 {
     const mover_state_t *s = &motion_body.state;
-    if (!world || !motion_events_idle()) return 0;
+    if (!world) return 0;
     const float all[14] = {
         s->grip, s->crouch, s->crouch_ms, s->low_box, s->held, s->tired_ms,
         s->on_ladder, s->ladder_normal[0], s->ladder_normal[1], s->ladder_normal[2],
         s->ticks_since_landing, s->climb_out_s, s->climb_out_dir[0], s->climb_out_dir[1],
     };
     memcpy(out, all, sizeof all);
-    return 1;
+    return motion_events_idle();
 }
 
 int motion_start(const Player *p, const float in[14])

@@ -394,7 +394,7 @@ fn run() -> Result<()> {
     }
     if replay.is_none() {
         g.open_saves(&level, !has("--factory"), &mut c);
-        g.record.open(&level, !has("--factory"));
+        g.open_runs(&level, !has("--factory"));
     }
     if menu {
         c.picker.launch = true;
@@ -589,6 +589,20 @@ fn run() -> Result<()> {
             }
             true
         });
+        g.new_times(&mut c);
+        // The hand on the mouse, in degrees: the player's, or in a replay the
+        // recorded one.
+        let hand = g.watch_frame(&mut c, frame.elapsed).map_or_else(
+            || {
+                let [sensitivity, yaw, pitch] = play::look_settings(&c);
+                let [x, y] = frame.mouse;
+                [x * sensitivity * yaw.abs(), y * sensitivity * pitch.abs()]
+            },
+            |[yaw, pitch]| [-yaw, pitch],
+        );
+        if c.board.open {
+            c.board.sync(&g);
+        }
         if let Some(audio) = &mut sound {
             audio.submit(&c);
         }
@@ -637,7 +651,7 @@ fn run() -> Result<()> {
                         g.try_history(&mut c);
                     }
                     g.open_saves(&level, !has("--factory"), &mut c);
-                    g.record.open(&level, !has("--factory"));
+                    g.open_runs(&level, !has("--factory"));
                     ui.reset_level();
                     telemetry = telemetry::Telemetry::default();
                     start = Instant::now();
@@ -670,14 +684,13 @@ fn run() -> Result<()> {
         }
         gpu.queue = mode.pipeline != 0;
         gpu.metrics = measured.then(telemetry::Driver::default);
-        gpu.blur = c.captured() && c.on("scr_conblur");
-        ui.mouse_input(&c, t, frame.mouse);
+        gpu.blur = c.windowed() && c.on("scr_conblur");
+        ui.mouse_input(&c, &g, t, hand);
         let sim = frame.sim_ms;
-        let tic = frame.left;
         if measured || mode.graph != 0 {
             telemetry.moved(&frame, step);
         }
-        let mut view = g.view(&c, tic.as_secs_f32() / step.as_secs_f32(), t);
+        let mut view = g.view(&c, g.render_alpha, t);
         if !poses.is_empty() {
             let (name, coords) = &poses[index];
             view.eye.copy_from_slice(&coords[..3]);
@@ -699,11 +712,14 @@ fn run() -> Result<()> {
                 level.clone()
             });
         }
+        let preparing = g.watch.as_ref().is_some_and(|w| w.loading().is_some());
+        let hud = hud && !preparing;
         let ui_start = measured.then(Instant::now);
         scene.configure_zones(&c, hud && poses.is_empty());
         scene.configure_trails(&c, &mut g, hud && poses.is_empty());
         ui.draw(&c, &g, &scene, fps, t, hud && !level.is_empty());
-        ui.foreground(&c, t, &telemetry);
+        c.watch.pads = ui.pads;
+        ui.foreground(&c, &g, t, &telemetry);
         let ui_ms = telemetry::since(ui_start);
         let filename = g.shot.then(|| {
             format!(

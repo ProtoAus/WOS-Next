@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+use super::{Hit, date};
+use crate::{
+    console::Console,
+    course::{Kind, display_tests::fixture},
+    play::{Game, board::tests::run},
+    video::Event,
+};
+
+fn game(n: u64) -> (Console, Game) {
+    let mut g = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
+    g.course = Some(fixture());
+    let runs = (0..n).map(|i| run(1_798_600_000 + i, 40. + i as f64, Kind::Clean));
+    g.times.sample("surf_test", runs.collect());
+    (Console::new("surf_test", false), g)
+}
+fn press(c: &mut Console, kind: i32, key: &str) {
+    let mut e = Event::sample(0, kind, key);
+    e.key = key.bytes().map(i32::from).sum();
+    c.event(&e);
+}
+fn button(c: &mut Console, kind: i32, which: i32, [x, y]: [f32; 2]) {
+    let mut e = Event::sample(0, kind, "");
+    (e.key, e.x, e.y, e.clicks) = (which, x, y, i32::from(kind == 6));
+    c.event(&e);
+}
+fn middle([x, y, w, h]: [f32; 4]) -> [f32; 2] {
+    [x + w * 0.5, y + h * 0.5]
+}
+fn hold(c: &mut Console) {
+    press(c, 2, "Tab");
+    // As if it had been held longer than a tap.
+    let since = c.board.since.unwrap();
+    c.board.since = since.checked_sub(super::TAP);
+}
+
+#[test]
+fn held_it_is_a_look_and_tapped_it_stays() {
+    let (mut c, _) = game(3);
+    hold(&mut c);
+    assert!(c.board.open && !c.captured());
+    press(&mut c, 2, "W");
+    assert!(c.down("+forward"), "the game goes on");
+    press(&mut c, 3, "Tab");
+    assert!(!c.board.open && c.down("+forward"));
+    // A tap: with the pointer, and nothing in the game stays pressed.
+    press(&mut c, 2, "Tab");
+    press(&mut c, 3, "Tab");
+    assert!(c.board.pinned && c.captured() && !c.down("+forward"));
+    press(&mut c, 2, "W");
+    press(&mut c, 2, "R");
+    assert!(!c.down("+forward") && c.actions.is_empty());
+    press(&mut c, 2, "Tab");
+    assert!(!c.board.open && !c.captured());
+    press(&mut c, 3, "Tab");
+    assert!(!c.board.open);
+    // A right click during a look, then Esc.
+    hold(&mut c);
+    button(&mut c, 6, 3, [10., 10.]);
+    assert!(c.board.pinned && !c.down("+right"));
+    press(&mut c, 3, "Tab");
+    assert!(c.board.pinned, "letting go is no longer closing");
+    press(&mut c, 2, "Escape");
+    assert!(!c.board.open && !c.picker.open);
+    // Alt-Tab away: no key-up will ever come.
+    hold(&mut c);
+    c.event(&Event::sample(0, 9, ""));
+    assert!(!c.board.open);
+    c.run("+showscores");
+    assert!(c.board.pinned, "typed");
+    c.toggle();
+    assert!(!c.board.open && c.visible);
+}
+
+#[test]
+fn stages_kinds_and_rows_answer_to_keys_and_clicks() {
+    let (mut c, g) = game(60);
+    c.run("+showscores");
+    c.board.sync(&g);
+    let b = &c.board;
+    let names = b.legs.iter().map(|l| l.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(names, ["Main", "Stage 1", "Stage 2", "Stage 3", "Bonus 1"]);
+    assert_eq!(b.legs[1].best.as_deref(), Some("0:20.000"));
+    assert_eq!((b.lines.len(), b.legs[2].best.as_ref()), (60, None));
+    assert_eq!((&*b.lines[1].behind, &*b.lines[0].behind), ("+1.000", ""));
+    let watch = |c: &mut Console| c.actions.pop_front();
+    press(&mut c, 2, "Down");
+    press(&mut c, 2, "Return");
+    assert_eq!(watch(&mut c).as_deref(), Some("watch 1 100 0 0"));
+    let row = middle(c.board.list.slot(3));
+    button(&mut c, 5, 0, row);
+    assert_eq!(c.board.hover, Hit::Row(3));
+    button(&mut c, 6, 1, row);
+    assert_eq!(watch(&mut c).as_deref(), Some("watch 3 100 0 0"));
+    let stage = middle(c.board.side.slot(1));
+    button(&mut c, 6, 1, stage);
+    c.board.sync(&g);
+    assert_eq!((c.board.leg, c.board.selected), (1, 0));
+    press(&mut c, 2, "Return");
+    assert_eq!(watch(&mut c).as_deref(), Some("watch 0 40 0 1"));
+    press(&mut c, 2, "S");
+    c.board.sync(&g);
+    assert!(c.board.segmented && c.board.lines.is_empty());
+    press(&mut c, 2, "Return");
+    assert!(watch(&mut c).is_none(), "nothing there to watch");
+    let clean = middle(c.board.kinds[0]);
+    button(&mut c, 6, 1, clean);
+    for _ in 0..9 {
+        press(&mut c, 2, "Right");
+    }
+    assert_eq!((c.board.leg, c.board.segmented), (4, false));
+    press(&mut c, 2, "Left");
+    assert_eq!(c.board.leg, 3);
+    c.board.leg = 0;
+    c.board.sync(&g);
+    // The list scrolls and never past its end.
+    let mut wheel = Event::sample(0, 8, "");
+    (wheel.x, wheel.y, wheel.dy) = (row[0], row[1], -500.);
+    c.event(&wheel);
+    let l = c.board.list;
+    assert_eq!(l.first, 60 - l.rows);
+    press(&mut c, 2, "End");
+    assert_eq!(c.board.selected, 59);
+    press(&mut c, 2, "Home");
+    assert_eq!((c.board.selected, c.board.list.first), (0, 0));
+    let [x, y, w, _] = c.board.panel;
+    button(&mut c, 6, 1, [x + w - 30., y + 20.]);
+    assert!(!c.board.open);
+}
+
+#[test]
+fn it_opens_at_the_stage_being_flown() {
+    let (mut c, mut g) = game(1);
+    g.course.as_mut().unwrap().arm(0, 3);
+    hold(&mut c);
+    c.board.sync(&g);
+    assert_eq!(c.board.legs[c.board.leg].name, "Stage 3");
+    press(&mut c, 3, "Tab");
+    g.course.as_mut().unwrap().arm(1, 1);
+    hold(&mut c);
+    c.board.sync(&g);
+    assert_eq!(c.board.legs[c.board.leg].name, "Bonus 1");
+    assert!(c.board.lines.is_empty() && c.board.empty.contains("No times"));
+}
+
+#[test]
+fn dates_are_words() {
+    let [day, hour] = date(1_798_600_000);
+    assert!(day.ends_with(" Dec 2026"), "{day}");
+    assert_eq!((hour.len(), &hour[2..3]), (5, ":"));
+}

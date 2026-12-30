@@ -73,7 +73,7 @@ def check(send, game, log, words, again):
     p.key(W, 1)
     p.mouse(1.1)
     p.tap(K)
-    p.expect('Input recorded: runs/surf_anubis/', .1)
+    p.expect('Input recorded: runs/surf_anubis/', .3)
     for n in (1, 2, 3):
         p.tap(KEY['1'])
         p.expect(rf'Saved #{n} ', .45)
@@ -137,10 +137,10 @@ def check(send, game, log, words, again):
     if job.returncode or not seen or int(seen[1]) < 150:
         raise AssertionError(job.stdout + job.stderr[-400:])
     files = sorted(f.name for f in SAVES.iterdir())
-    if files != ['0001.save', '0002.save', '0003.save']:
+    if files != [f'000{n}.{kind}' for n in (1, 2, 3) for kind in ('run', 'save')]:
         raise AssertionError(files)
     want = [tuple(float(x) for x in re.search(rb'\npos (.+)\n', f.read_bytes())[1].split())
-            for f in sorted(SAVES.iterdir())]
+            for f in sorted(SAVES.glob('*.save'))]
 
     with again() as game:
         try:

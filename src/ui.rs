@@ -7,6 +7,7 @@ use crate::{
     video::{Glyph, Quad},
 };
 mod bindings;
+mod board;
 mod keys;
 mod panels;
 mod picker;
@@ -16,6 +17,7 @@ pub(crate) mod text;
 #[cfg(test)]
 mod tick_tests;
 mod timer;
+mod watch;
 mod window;
 
 // Nominal column width for allocating space; actual glyphs use hinted advances.
@@ -66,6 +68,7 @@ pub struct Ui {
     scrollback: Cached<Scrollback>,
     picker: Cached<(u64, u8, window::Look)>,
     bindings: Cached<(u64, u8, window::Look)>,
+    board: Cached<(u64, u8, window::Look)>,
     timer: Cached<timer::Key>,
     save_window: Cached<saves::Key>,
     timer_text: String,
@@ -78,6 +81,8 @@ pub struct Ui {
     position: Cached<[f32; 7]>,
     scratch: String,
     pad: keys::Pad,
+    /// Where the key and the mouse display are, for what must not cover them.
+    pub pads: [[f32; 4]; 2],
     strafe: strafe::State,
 }
 impl Ui {
@@ -95,6 +100,8 @@ impl Ui {
             scrollback: Default::default(),
             picker: Default::default(),
             bindings: Default::default(),
+            pads: Default::default(),
+            board: Default::default(),
             timer: Default::default(),
             save_window: Default::default(),
             timer_text: String::with_capacity(64),
@@ -359,6 +366,7 @@ impl Ui {
         self.hud_bg_alpha = c.num("hud_bg_alpha");
         // Only visible rows consume space. The right-hand chart has its own origin.
         self.next_panel_y = HUD_MARGIN;
+        self.pads = Default::default();
         let show_fps = if hud { c.num("cl_showfps") } else { 0. };
         if show_fps != 0. {
             self.next_panel_y += FPS_HEIGHT + HUD_GAP;
@@ -439,7 +447,7 @@ impl Ui {
                     },
                 );
             }
-            if g.camera.is_none() {
+            if g.camera.is_none() && !g.watching() {
                 self.saves(c, g);
             }
         } else {
@@ -475,11 +483,28 @@ impl Ui {
             self.align_right(right, HUD_MARGIN + 25., 17., ICE, &ms);
         }
     }
-    pub fn foreground(&mut self, c: &Console, t: f32, stats: &crate::telemetry::Telemetry) {
+    fn leaderboard(&mut self, c: &Console, look: window::Look) {
+        self.cached(
+            |ui| &mut ui.board,
+            (c.board.revision, c.hover, look),
+            |ui| ui.board(&c.board, c.hover, look),
+        );
+    }
+    pub fn foreground(
+        &mut self,
+        c: &Console,
+        g: &Game,
+        t: f32,
+        stats: &crate::telemetry::Telemetry,
+    ) {
         if stats.mode.active() {
             self.diagnostics(stats, c);
         }
-        if c.captured() {
+        self.watch(c, g);
+        if c.board.open && !c.board.pinned {
+            // Only a look: the game goes on, and stays bright.
+            self.leaderboard(c, window::look(c));
+        } else if c.windowed() {
             let look = window::look(c);
             // One solid instance in the existing UI draw. No copy, blur or extra pass.
             self.rect(
@@ -496,6 +521,8 @@ impl Ui {
                     (c.bindings.revision, c.hover, look),
                     |ui| ui.key_bindings(&c.bindings, c.hover, look),
                 );
+            } else if c.board.open && !c.visible && !c.picker.open {
+                self.leaderboard(c, look);
             } else if c.picker.open {
                 self.cached(
                     |ui| &mut ui.picker,

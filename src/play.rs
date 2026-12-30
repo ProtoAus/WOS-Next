@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use crate::{console::Console, pack::*, scene::*, video::View};
+use crate::{console::Console, course::Kind, pack::*, scene::*, video::View};
 use std::{ffi::c_void, ptr::NonNull};
 #[cfg(test)]
 mod backend_tests;
+pub mod board;
 mod history;
 #[cfg(test)]
 mod history_tests;
@@ -12,6 +13,7 @@ pub mod saves;
 #[cfg(test)]
 pub(crate) static MOVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(crate) mod surf;
+pub mod watch;
 #[repr(C)]
 #[derive(Default, Copy, Clone, Debug)]
 pub struct Player {
@@ -36,6 +38,16 @@ impl Player {
         (x * x + y * y).sqrt()
     }
 }
+/// What must stand at its default for a time to count.
+const RULES: [&str; 7] = [
+    "host_timescale",
+    "sv_gravity",
+    "sv_airaccelerate",
+    "sv_accelerate",
+    "sv_friction",
+    "sv_stopspeed",
+    "sv_maxspeed",
+];
 pub fn look_settings(c: &Console) -> [f32; 3] {
     ["sensitivity", "m_yaw", "m_pitch"].map(|k| c.num(k))
 }
@@ -102,6 +114,10 @@ pub struct Game {
     history: Option<history::History>,
     pub saves: saves::Saves,
     pub record: record::Recorder,
+    pub times: board::Times,
+    pub watch: Option<Box<watch::Watch>>,
+    /// The way of the last watched run, and its number.
+    pub run_line: Option<(u64, std::rc::Rc<saves::Line>)>,
     // The last tick ended in a map teleport.
     warped: bool,
     pub gamepad: crate::input::Gamepad,
@@ -177,6 +193,9 @@ impl Drop for Spawn {
 
 impl Drop for Game {
     fn drop(&mut self) {
+        self.close_watch();
+        // Stages of a run that ends here still count.
+        self.record.stop(self.ticks);
         if self.camera.is_none() && self.surf.is_none() {
             unsafe { motion_shutdown() }
         }
@@ -218,6 +237,9 @@ impl Game {
             history: None,
             saves: Default::default(),
             record: Default::default(),
+            times: Default::default(),
+            watch: None,
+            run_line: None,
             warped: false,
             gamepad: Default::default(),
             player: p,
@@ -291,7 +313,7 @@ impl Game {
         self.ramp = [0.; 3];
         self.hud_revision = self.hud_revision.wrapping_add(1);
         self.clear_rewind();
-        self.new_line();
+        self.saves.new_line();
         if let Some(world) = &mut self.surf {
             self.player = world.restart();
         } else if let Some(spawn) = self.camera {
@@ -316,6 +338,7 @@ impl Game {
         self.prev = self.player;
         self.reset_readouts(None);
         self.noclip = self.camera.is_some();
+        self.record_retry();
     }
     pub fn time(&self) -> f32 {
         self.ticks as f32 * self.cmd.dt
@@ -427,7 +450,49 @@ impl Game {
                 .collect::<std::result::Result<Vec<_>, _>>();
             let a = xyz.as_deref().unwrap_or_default();
             let good = a.iter().all(|x| x.abs() < 1e6);
+            // What moves the player belongs to the game, not to a replay.
+            const STAYS: [&str; 10] = [
+                "watch",
+                "viewer",
+                "map",
+                "quit",
+                "course",
+                "getpos",
+                "viewpos",
+                "perf",
+                "screenshot",
+                "spots",
+            ];
+            if self.watching() && !STAYS.contains(&cmd) {
+                self.close_watch();
+                c.watch.show(false);
+                p = self.player;
+            }
             match cmd {
+                "watch" => {
+                    let n = args.split(' ').flat_map(str::parse::<usize>);
+                    let done = match n.collect::<Vec<_>>()[..] {
+                        [file, tick, track, stage] => self.watch(file, tick as u32, (track, stage)),
+                        _ => Err("no such run".into()),
+                    };
+                    match done {
+                        Ok(()) => {
+                            c.watch.show(false);
+                            c.watch.show(true);
+                            c.board_done();
+                        }
+                        Err(e) => {
+                            c.watch.show(self.watching());
+                            c.log(&format!("error: {e}"));
+                            c.board_failed(&e.to_string());
+                        }
+                    }
+                }
+                "viewer" if args == "close" => {
+                    self.close_watch();
+                    c.watch.show(false);
+                }
+                "viewer" => self.watch_command(args),
                 "savepos" | "loadpos" | "rewind" | "sl_save" | "sl_load" | "sl_goto"
                 | "sl_next" | "sl_prev" | "sl_first" | "sl_last" | "sl_del" | "sl_delall" => {
                     let epoch = self.hud_revision;
@@ -492,6 +557,7 @@ impl Game {
                     {
                         if let Some(course) = &mut self.course {
                             course.reset();
+                            course.at_best(Kind::Practice);
                             self.noclip = true;
                         }
                         if let Some(world) = &mut self.surf {
@@ -543,6 +609,7 @@ impl Game {
                     self.hud_revision = self.hud_revision.wrapping_add(1);
                     if let Some(course) = &mut self.course {
                         course.reset();
+                        course.at_best(Kind::Practice);
                         course.write_label(&mut self.course_label);
                     }
                     c.log(if self.noclip {
@@ -567,6 +634,7 @@ impl Game {
                     self.new_line();
                     if let Some(course) = &mut self.course {
                         course.reset();
+                        course.at_best(Kind::Practice);
                         course.write_label(&mut self.course_label);
                     }
                     p.pos.copy_from_slice(a);
@@ -611,9 +679,16 @@ impl Game {
     /// A placement, map restart or noclip: a new line and a new recording.
     fn new_line(&mut self) {
         self.saves.new_line();
-        self.record.stop();
+        self.record.stop(self.ticks);
     }
     pub fn look(&mut self, c: &mut Console) {
+        if self.watching() {
+            let [sensitivity, yaw, pitch] = look_settings(c);
+            let turn = [c.dy * sensitivity * pitch, -c.dx * sensitivity * yaw];
+            self.watch_look(turn);
+            (c.dx, c.dy) = (0., 0.);
+            return;
+        }
         if self.parked(c) {
             c.dx = 0.;
             c.dy = 0.;
@@ -624,7 +699,7 @@ impl Game {
         c.dy = 0.;
     }
     pub fn tick(&mut self, c: &mut Console) {
-        if self.parked(c) {
+        if self.watching() || self.parked(c) {
             return;
         }
         self.record_boundary();
@@ -667,6 +742,12 @@ impl Game {
             noclipspeed: c.num("pm_noclipspeed"),
         };
         c.wheel = false;
+        // Other rules, or slow motion: a try like that has no time.
+        if let Some(course) = &mut self.course
+            && RULES.iter().any(|k| !c.standard(k))
+        {
+            course.at_best(Kind::Practice);
+        }
         self.record_tick(&cmd, c);
         let teleports = self.player.teleports;
         // Keep the launch command intact. Only the live digital input for
@@ -675,7 +756,7 @@ impl Game {
             c.release_forward();
         }
         self.trail();
-        self.record_result(c);
+        self.record_result();
         self.live_turn = Some(if self.player.teleports == teleports {
             key_turn
         } else {
@@ -809,6 +890,9 @@ impl Game {
         (self.ramp != [0.; 3]).then_some(self.ramp)
     }
     pub(crate) fn ramp_normal(&self) -> Option<V> {
+        if let Some(normal) = self.watched_normal() {
+            return normal;
+        }
         if self.noclip || self.camera.is_some() || self.player.boarding == 0 {
             return None;
         }
@@ -859,10 +943,16 @@ impl Game {
         let p = self.player;
         let mut eye = add(scale(self.prev.pos, 1. - alpha), scale(p.pos, alpha));
         eye[2] += self.prev.eye + (p.eye - self.prev.eye) * alpha;
-        View {
+        let own = watch::Camera {
             eye,
             pitch: p.pitch,
             yaw: self.render_yaw(c, alpha),
+        };
+        let watch::Camera { eye, pitch, yaw } = self.watch_view().unwrap_or(own);
+        View {
+            eye,
+            pitch,
+            yaw,
             fov: c.num("fov"),
             t,
             wire: c.on("r_wireframe"),

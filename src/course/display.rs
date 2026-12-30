@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! A read-only view of the simulation. Never time runs from render frames.
-use super::{Course, Phase};
+use super::{Course, Kind, Phase};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Display {
@@ -54,13 +54,15 @@ impl Course {
             gates_total: route.checkpoints.len(),
             split_ms: split.map(ms),
             previous_ms: split.and(r.previous).map(ms),
-            status: match r.phase {
-                Phase::Handover | Phase::Finished if r.practice => "PRACTICE END",
-                _ if r.practice => "PRACTICE",
-                Phase::Idle => "IDLE",
-                Phase::Armed => "ARMED",
-                Phase::Running => "RUNNING",
-                Phase::Handover | Phase::Finished => "FINISHED",
+            status: match (r.kind, r.phase) {
+                (Kind::Practice, Phase::Handover | Phase::Finished) => "PRACTICE END",
+                (Kind::Practice, _) => "PRACTICE",
+                (Kind::Segmented, Phase::Handover | Phase::Finished) => "SEGMENTED END",
+                (Kind::Segmented, _) => "SEGMENTED",
+                (_, Phase::Idle) => "IDLE",
+                (_, Phase::Armed) => "ARMED",
+                (_, Phase::Running) => "RUNNING",
+                (_, Phase::Handover | Phase::Finished) => "FINISHED",
             },
         }
     }

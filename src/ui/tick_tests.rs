@@ -207,7 +207,7 @@ fn hud_background_changes_only_fills_even_with_frozen_samples() {
         c.run(cmd);
         assert_eq!(c.num("hud_bg_alpha"), expected);
         ui.draw(&c, &g, &scene, 144., 0., true);
-        ui.foreground(&c, 0., &stats);
+        ui.foreground(&c, &g, 0., &stats);
         let mut panels = 0;
         let mut grids = 0;
         let mut foreground = vec![];
@@ -297,7 +297,7 @@ fn presentation_count_does_not_drive_simulation_or_local_ticks() {
             previous = next;
             changes += u64::from(frame.ticks != 0);
             let moment = ui.verts.len();
-            ui.foreground(&c, 0., &t);
+            ui.foreground(&c, &g, 0., &t);
             assert!(ui.verts.len() > moment);
         }
         assert_eq!(changes, fps.min(66));
