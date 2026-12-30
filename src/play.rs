@@ -117,7 +117,7 @@ pub struct Game {
     pub times: board::Times,
     pub watch: Option<Box<watch::Watch>>,
     /// The way of the last watched run, and its number.
-    pub run_line: Option<(u64, saves::Track)>,
+    pub run_line: Option<(u64, Vec<saves::Line>)>,
     // The last tick ended in a map teleport.
     warped: bool,
     pub gamepad: crate::input::Gamepad,
@@ -194,8 +194,9 @@ impl Drop for Spawn {
 impl Drop for Game {
     fn drop(&mut self) {
         self.close_watch();
-        // Stages of a run that ends here still count.
-        self.record.stop(self.ticks);
+        // Stages of a run that ends here still count. Without leave_map() this
+        // is an error or a panic: the copy on the disk stays for the next start.
+        self.record.leave();
         if self.camera.is_none() && self.surf.is_none() {
             unsafe { motion_shutdown() }
         }
@@ -675,6 +676,10 @@ impl Game {
                 _ => c.log("Expected finite coordinates: setpos x y z / setang pitch yaw"),
             }
         }
+    }
+    /// The player quits or takes another map: the run is given up.
+    pub fn leave_map(&mut self) {
+        self.record.stop(self.ticks);
     }
     /// A placement, map restart or noclip: a new line and a new recording.
     fn new_line(&mut self) {

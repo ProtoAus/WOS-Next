@@ -2,14 +2,14 @@
 //! One thread that writes recordings, in order. A finish or a save must never
 //! cost a frame, and a long run is megabytes.
 use super::{
-    super::board::File,
+    super::board::File as Listed,
     data::{self, Piece},
     file::{self, PARTS, Run},
 };
 use crate::pack;
 use std::{
     collections::HashSet,
-    fs,
+    fs::{self, File, TryLockError},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -25,6 +25,8 @@ pub enum Job {
     /// The recording that belongs to a save.
     Save(Run, PathBuf),
     Remove(PathBuf),
+    /// The run under way, in case the game crashes. None: it is over.
+    Live(Option<Run>, PathBuf),
     /// Make a full piece of a recording under way smaller.
     Pack(Arc<Piece>),
     /// Pieces in this folder that belong to nothing: an earlier game was ended
@@ -32,7 +34,7 @@ pub enum Job {
     Sweep(PathBuf),
 }
 
-type Done = Result<File, String>;
+type Done = Result<Listed, String>;
 #[derive(Default)]
 pub struct Writer {
     work: Option<(Sender<Job>, Receiver<Done>, JoinHandle<()>)>,
@@ -40,7 +42,7 @@ pub struct Writer {
 
 fn keep(run: Run, dir: Option<PathBuf>) -> Done {
     let Some(dir) = dir else {
-        return Ok(File::memory(run));
+        return Ok(Listed::memory(run));
     };
     let name = file::name(&run, super::now());
     // Two within a second, or a clock set back: both stay.
@@ -52,7 +54,7 @@ fn keep(run: Run, dir: Option<PathBuf>) -> Done {
         .find(|p| !p.exists())
         .unwrap();
     match run.write(&path) {
-        Ok(()) => Ok(File::written(path, run)),
+        Ok(()) => Ok(Listed::written(path, run)),
         Err(e) => Err(format!("run recording {}: {e}", path.display())),
     }
 }
@@ -97,8 +99,13 @@ fn sweep(dir: &Path) -> pack::Result<()> {
 }
 /// Write or remove the file, then the pieces only it had.
 fn change(path: &Path, act: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-    let parts = Run::parts(path).unwrap_or_default();
+    let mut parts = Run::parts(path).unwrap_or_default();
     act()?;
+    if !parts.is_empty() {
+        let still = Run::parts(path).unwrap_or_default();
+        let still = still.into_iter().collect::<HashSet<_>>();
+        parts.retain(|p| !still.contains(p));
+    }
     if let Some(dir) = path.parent()
         && let Err(e) = release(dir, parts)
     {
@@ -107,29 +114,81 @@ fn change(path: &Path, act: impl FnOnce() -> Result<(), String>) -> Result<(), S
     Ok(())
 }
 
+fn remove(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// This folder's run under way belongs to this game as long as the file lives:
+/// two games may play the same map. The system gives it back after a crash.
+pub fn own(dir: &Path) -> Result<File, String> {
+    let lock = File::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => Err("another game plays this map".into()),
+        Err(TryLockError::Error(e)) => Err(format!("{}: {e}", dir.display())),
+    }
+}
+/// The run under way, and whether it can be kept at all.
+#[derive(Default)]
+struct Live {
+    lock: Option<File>,
+    off: bool,
+    /// Something else could not be written: this may be all there is of a run.
+    only: bool,
+}
+impl Live {
+    fn write(&mut self, run: Option<Run>, path: &Path) -> Result<(), String> {
+        let only = std::mem::take(&mut self.only) && run.is_none();
+        if self.off || only {
+            return Ok(());
+        }
+        let done = self.try_write(run, path);
+        // Said once, not every few seconds.
+        self.off = done.is_err();
+        done.map_err(|e| format!("a crash would lose this run: {e}"))
+    }
+    fn try_write(&mut self, run: Option<Run>, path: &Path) -> Result<(), String> {
+        let dir = path.parent().unwrap_or(Path::new("."));
+        if self.lock.is_none() {
+            fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            self.lock = Some(own(dir)?);
+        }
+        change(path, || match run {
+            Some(run) => run.write(path).map_err(|e| e.to_string()),
+            None => remove(path),
+        })
+    }
+}
+
 impl Writer {
     pub fn send(&mut self, job: Job) {
         let (jobs, ..) = self.work.get_or_insert_with(|| {
             let (jobs, todo) = channel();
             let (done, results) = channel();
             let thread = std::thread::spawn(move || {
+                let mut live = Live::default();
                 for job in todo {
                     let said = match job {
-                        Job::Keep(run, dir) => Some(keep(run, dir)),
-                        Job::Save(run, path) => change(&path, || {
-                            let done = run.write(&path);
-                            done.map_err(|e| format!("recording of a save: {e}"))
-                        })
-                        .err()
-                        .map(Err),
-                        Job::Remove(path) => change(&path, || match fs::remove_file(&path) {
-                            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                                Err(format!("{}: {e}", path.display()))
-                            }
-                            _ => Ok(()),
-                        })
-                        .err()
-                        .map(Err),
+                        Job::Keep(run, dir) => {
+                            let done = keep(run, dir);
+                            live.only |= done.is_err();
+                            Some(done)
+                        }
+                        Job::Save(run, path) => {
+                            let done = change(&path, || {
+                                let done = run.write(&path);
+                                done.map_err(|e| format!("recording of a save: {e}"))
+                            });
+                            live.only |= done.is_err();
+                            done.err().map(Err)
+                        }
+                        Job::Remove(path) => change(&path, || remove(&path)).err().map(Err),
+                        Job::Live(run, path) => live.write(run, &path).err().map(Err),
                         Job::Pack(piece) => {
                             piece.pack();
                             None

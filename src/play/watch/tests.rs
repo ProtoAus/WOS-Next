@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::{Look, Looks};
+use super::{
+    Watch,
+    flown::{Look, Looks},
+};
 use crate::{
     console::Console,
     course::{Kind, display_tests::walk},
@@ -7,14 +10,16 @@ use crate::{
     play::{
         Game, MOVER, Player,
         record::{
+            LIVE_FILE,
             file::{Item, Run, Time, same},
+            snap::Snap,
             tests::{Hand, game},
         },
     },
     scene::{V, add, dot, scale},
     video::Event,
 };
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 fn apart(a: V, b: V) -> f32 {
     let d = add(a, scale(b, -1.));
@@ -135,7 +140,7 @@ fn practice_a_watched_run_shows_each_moment_and_moves_evenly() {
     let finish = seen.last().unwrap();
     assert!(apart(add(finish.pos, [0., 0., finish.eye]), old.eye) < 1e-3);
     // The line leads from the clock's start to the finish.
-    let line = &g.run_line.as_ref().unwrap().1.parts;
+    let line = &g.run_line.as_ref().unwrap().1;
     assert!(same(*line[0].points.last().unwrap(), finish.pos));
     assert!(line.len() == 1 && line[0].breaks.is_empty() && line[0].points.len() > 30);
     // Around it with the mouse and away with the keys: nothing of that may
@@ -321,8 +326,10 @@ fn practice_a_long_run_plays_at_once_and_is_all_there() {
     let saves = dir.join("saves/surf_anubis");
     let once = size(&dir.join("runs")) + size(&dir.join("runs/parts"));
     assert!(size(&saves.join("parts")) < once * 5 / 4, "{once}");
-    let mut runs = std::fs::read_dir(dir.join("runs")).unwrap().flatten();
-    let path = runs.find(|e| e.path().is_file()).unwrap().path();
+    // Beside the copy that is there in case of a crash.
+    let runs = std::fs::read_dir(dir.join("runs")).unwrap().flatten();
+    let mut runs = runs.map(|e| e.path()).filter(|p| p.is_file());
+    let path = runs.find(|p| !p.ends_with(LIVE_FILE)).unwrap();
     // As after a new start of the game.
     g.saves.forget_memory();
     act(&mut g, &mut c, "sl_load 7");
@@ -338,6 +345,15 @@ fn practice_a_long_run_plays_at_once_and_is_all_there() {
 
     let run = Run::read(&path).unwrap();
     let ticks = run.ticks;
+    // One about every minute, and all of them where they say.
+    let steps = run
+        .snaps
+        .array_windows::<2>()
+        .map(|[a, b]| b.ticks - a.ticks);
+    assert!(run.snaps[0].ticks < 4500 && steps.max().unwrap() < 4500);
+    assert!(run.snaps.last().unwrap().ticks > ticks - 4500);
+    let said = g.replay_run(run.clone());
+    assert!(said.is_ok(), "{said:?}");
     let before = seen.len() - ticks as usize;
     let from = ticks - (clock / 0.015).round() as u32;
     let time = |ticks: u32| Time {
@@ -363,66 +379,153 @@ fn practice_a_long_run_plays_at_once_and_is_all_there() {
         let off = clock - w.clock()[0];
         assert!(w.from > 1000. || off.abs() < 0.0151, "tick {tick}: {off}");
     };
-    g.watch_run(run.clone(), time(ticks - from), ticks).unwrap();
-    frame(&mut g, &mut c, 4.);
-    let w = g.watch.as_ref().unwrap();
-    assert!(
-        w.loading().is_none() && w.reached() < w.end * 0.1,
-        "at once"
-    );
-    // It plays on while the rest is prepared, and every moment is right.
-    for _ in 0..200 {
+    let reached = |w: &Watch| w.prepared().next().unwrap()[1];
+    // Every seventh moment, as the HUD has it, and the view between two ticks.
+    let all = |w: &mut Watch| {
+        let ticks = (from + 200..ticks).step_by(7);
+        let moment = ticks.map(|t| {
+            let i = w.part(t);
+            let s = w.parts[i].sample(t).unwrap();
+            let snap = Snap {
+                player: s.player,
+                local: s.local,
+                ..Snap::default()
+            };
+            let at = f64::from(t) + 0.37;
+            let i = w.part(t + 1);
+            (snap.text(), w.parts[i].looks.at(at))
+        });
+        moment.collect::<Vec<_>>()
+    };
+    let mut flown_through = vec![];
+    // Without snapshots, as recordings were before, and with them.
+    for old in [true, false] {
+        let mut run = run.clone();
+        if old {
+            run.snaps.clear();
+        }
+        g.watch_run(run.clone(), time(ticks - from), ticks).unwrap();
         frame(&mut g, &mut c, 4.);
-    }
-    let w = g.watch.as_ref().unwrap();
-    assert!(w.loader.is_some() && w.at > w.begin + 45., "{}", w.at);
-    shows(&mut g, &mut c, 400);
-    // What is not there yet comes when it is; until then the picture stays.
-    let far = ticks * 2 / 3;
-    let w = g.watch.as_mut().unwrap();
-    w.seek(f64::from(far));
-    assert!(w.reached() < f64::from(far));
-    let still = state(&g.player);
-    frame(&mut g, &mut c, 4.);
-    assert_eq!(state(&g.player), still);
-    shows(&mut g, &mut c, far);
-    assert!(g.watch.as_ref().unwrap().loader.is_some());
-    shows(&mut g, &mut c, 700);
-    // Paused all the while: neither the clock nor anything else may move.
-    let paused = g.course.as_ref().unwrap().attempt().clock();
-    while g.watch.as_ref().unwrap().loader.is_some() {
-        frame(&mut g, &mut c, 40.);
-        assert_eq!(g.course.as_ref().unwrap().attempt().clock(), paused);
-    }
-    for tick in [ticks, 300, ticks / 2, ticks / 2 + 1, ticks - 1, 511, 513] {
-        shows(&mut g, &mut c, tick);
-    }
-    let w = g.watch.as_ref().unwrap();
-    assert_eq!((w.reached(), w.samples.len() as u32), (w.end, ticks + 1));
-    let size = w.samples.size() + w.looks.0.size();
-    assert!(size < MINUTES as usize * 1_100_000, "{size} bytes");
-    // The line leads from the first moment to the last, without a gap.
-    let line = &g.run_line.as_ref().unwrap().1.parts;
-    let at = |tick: u32| seen[before + tick as usize - 1].pos;
-    assert!(apart(line[0].points[0], at(from + 1)) < 1e-3);
-    assert!(same(
-        *line.last().unwrap().points.last().unwrap(),
-        at(ticks)
-    ));
-    for two in line.array_windows::<2>() {
-        assert_eq!(two[0].points.last(), two[1].points.first());
-    }
-    // A stage near the end: flown to first, and not to the end of the run.
-    g.watch_run(run, time(3000), ticks - 2000).unwrap();
-    frame(&mut g, &mut c, 4.);
-    let mut old = 0.;
-    while let Some(done) = g.watch.as_ref().unwrap().loading() {
-        assert!((old..=1.).contains(&done), "{old} {done}");
-        old = done;
+        let w = g.watch.as_ref().unwrap();
+        assert!(w.loading().is_none() && reached(w) < w.end * 0.1, "at once");
+        // It plays on while the rest is prepared, and every moment is right.
+        for _ in 0..200 {
+            frame(&mut g, &mut c, 4.);
+        }
+        let w = g.watch.as_ref().unwrap();
+        assert!(!w.all() && w.at > w.begin + 45., "{}", w.at);
+        shows(&mut g, &mut c, 400);
+        // What is not there yet comes when it is; until then the picture stays.
+        let far = ticks * 2 / 3;
+        let w = g.watch.as_mut().unwrap();
+        w.seek(f64::from(far));
+        assert!(reached(w) < f64::from(far));
+        let still = state(&g.player);
+        w.idle = Duration::ZERO;
         frame(&mut g, &mut c, 4.);
+        let w = g.watch.as_ref().unwrap();
+        if w.posed != Some(w.at) {
+            assert_eq!(state(&g.player), still);
+        }
+        shows(&mut g, &mut c, far);
+        let w = g.watch.as_ref().unwrap();
+        assert!(!w.all());
+        // Flown to from the last snapshot before it, and the rest still open.
+        let parts = w.prepared().collect::<Vec<_>>();
+        assert_eq!(parts.len(), if old { 1 } else { 2 });
+        if !old {
+            assert!(parts[0][1] < parts[1][0] && parts[1][0] > f64::from(far - 5000));
+            assert!(parts[1][1] < f64::from(far + 200), "{parts:?}");
+        }
+        shows(&mut g, &mut c, 700);
+        shows(&mut g, &mut c, far - 100);
+        shows(&mut g, &mut c, far - 9000);
+        shows(&mut g, &mut c, far - 9100);
+        // Paused all the while: neither the clock nor anything else may move.
+        let paused = g.course.as_ref().unwrap().attempt().clock();
+        while !g.watch.as_ref().unwrap().all() {
+            frame(&mut g, &mut c, 40.);
+            assert_eq!(g.course.as_ref().unwrap().attempt().clock(), paused);
+        }
+        // Also where one stretch ends and the next begins.
+        let w = g.watch.as_ref().unwrap();
+        let seams = w.parts.iter().skip(1).map(|p| p.first).collect::<Vec<_>>();
+        assert_eq!(seams.len(), if old { 0 } else { 2 });
+        let seams = seams.iter().flat_map(|&s| [s - 1, s, s + 1, s + 2]);
+        let plain = [ticks, 300, ticks / 2, ticks / 2 + 1, ticks - 1, 511, 513];
+        for tick in plain.into_iter().chain(seams) {
+            shows(&mut g, &mut c, tick);
+        }
+        let w = g.watch.as_mut().unwrap();
+        let done = w.prepared().collect::<Vec<_>>();
+        assert_eq!((done[0][0], done.last().unwrap()[1]), (w.begin, w.end));
+        assert!(done.array_windows::<2>().all(|[a, b]| a[1] == b[0]));
+        let size = |p: &super::Part| p.samples.size() + p.looks.0.size();
+        let size = w.parts.iter().map(size).sum::<usize>();
+        assert!(size < MINUTES as usize * 1_100_000, "{size} bytes");
+        flown_through.push(all(w));
+        // The line leads from the first moment to the last, without a gap.
+        let mut line = g.run_line.as_ref().unwrap().1.iter().collect::<Vec<_>>();
+        line.sort_by_key(|l| l.ticks);
+        let at = |tick: u32| seen[before + tick as usize - 1].pos;
+        assert!(apart(line[0].points[0], at(from + 1)) < 1e-3);
+        assert!(same(
+            *line.last().unwrap().points.last().unwrap(),
+            at(ticks)
+        ));
+        for two in line.array_windows::<2>() {
+            let [a, b] = [two[0].points.last(), two[1].points.first()];
+            assert!(apart(*a.unwrap(), *b.unwrap()) < 1.);
+        }
     }
-    shows(&mut g, &mut c, ticks - 4000);
+    let [old, new] = &flown_through[..] else {
+        panic!()
+    };
+    for (i, (a, b)) in old.iter().zip(new).enumerate() {
+        assert_eq!(a, b, "moment {i} of {}", old.len());
+    }
+    // A stage near the end: at once from a snapshot, else flown to first, and
+    // not to the end of the run.
+    let stage = |run: Run, g: &mut Game, c: &mut Console| {
+        g.watch_run(run, time(3000), ticks - 2000).unwrap();
+        let (mut old, mut frames) = (0., 0);
+        while let Some(done) = g.watch.as_ref().unwrap().loading() {
+            assert!((old..=1.).contains(&done), "{old} {done}");
+            old = done;
+            frames += 1;
+            frame(g, c, 4.);
+        }
+        shows(g, c, ticks - 4000);
+        let w = g.watch.as_ref().unwrap();
+        (frames, w.snaps)
+    };
+    let (quick, snaps) = stage(run.clone(), &mut g, &mut c);
+    let mut old = run.clone();
+    old.snaps.clear();
+    let (slow, _) = stage(old, &mut g, &mut c);
+    assert!(quick * 3 < slow && snaps, "{quick} {slow}");
+    // Snapshots of something else: all of it from the start, and right.
+    let mut wrong = run.clone();
+    for s in &mut wrong.snaps {
+        Arc::make_mut(s).player.vel[0] += 40.;
+    }
+    let (frames, snaps) = stage(wrong.clone(), &mut g, &mut c);
+    assert!(frames > quick * 3 && !snaps, "{frames} {quick}");
+    let mut lost = run;
+    for s in &mut lost.snaps {
+        Arc::make_mut(s).at += 1;
+    }
+    g.watch_run(lost.clone(), time(ticks - from), ticks)
+        .unwrap();
+    shows(&mut g, &mut c, 500);
+    shows(&mut g, &mut c, ticks * 2 / 3);
+    assert!(!g.watch.as_ref().unwrap().snaps);
     act(&mut g, &mut c, "viewer close");
+    // Whoever checks such a run is told.
+    for run in [wrong, lost] {
+        let said = g.replay_run(run).unwrap_err().to_string();
+        assert!(said.contains("snapshot"), "{said}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

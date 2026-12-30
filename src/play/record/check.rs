@@ -3,24 +3,26 @@
 //! or to watch it.
 use super::{
     carried,
-    file::{self, Item, Run, Spot, Trace},
+    file::{self, Item, Pace, Run, Spot, Trace},
+    snap::Snap,
 };
 use crate::{
     course::Kind,
     pack::*,
-    play::{Cmd, Game, Player, saves::file::Head, turn},
+    play::{Cmd, Game, Player, history::Local, saves::file::Head, turn},
     scene::V,
 };
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 pub struct Replay {
-    pub run: Run,
+    pub run: Arc<Run>,
     pub cmd: Cmd,
     pub ticks: u32,
     /// Off once it has left the recorded path: only the recorded view and
     /// path are followed from there.
     pub exact: bool,
     pub jump_ref: bool,
+    pub pace: Pace,
     spot: Spot,
     look: [f32; 3],
     from: Option<u8>,
@@ -32,9 +34,9 @@ pub enum Seen {
     Tick,
     /// Where that tick led when it was recorded.
     Path(V),
-    Mark(i64, V, Option<V>),
-    /// Mouse, keys and so on, microseconds after the last.
-    Input(i64),
+    Mark(V, Option<V>),
+    /// Mouse, keys and so on, and when, in ticks.
+    Input(f64),
     /// View, settings or devices, without a time of their own.
     Set,
     /// Back at a save, exactly where it was. False: somewhere else.
@@ -49,14 +51,21 @@ fn bits(p: &Player) -> [u32; 6] {
 }
 
 impl Replay {
-    pub fn begin(run: Run, g: &mut Game) -> Result<Self> {
+    /// `from`: only to show the run. Whoever checks one begins at its start.
+    pub fn begin(run: Arc<Run>, from: Option<&Snap>, g: &mut Game) -> Result<Self> {
         check(
             g.camera.is_none() && g.surf.is_none(),
             "runs are recorded on course maps only",
         )?;
         check(run.data.len() > 0, "only the time of this run was kept")?;
-        check(g.pose(&run.start, Kind::Clean), "bad start in recording")?;
-        Ok(Self {
+        let start = from.map_or(run.start, |s| Head {
+            player: s.player,
+            attempt: s.local.attempt,
+            carried: Some(s.carried),
+            ..Head::default()
+        });
+        check(g.pose(&start, Kind::Clean), "bad start in recording")?;
+        let mut out = Self {
             cmd: Cmd {
                 version: 24,
                 ..Cmd::default()
@@ -64,12 +73,41 @@ impl Replay {
             ticks: 0,
             exact: true,
             jump_ref: false,
+            pace: Pace::default(),
             spot: Spot::default(),
             look: [0.; 3],
             from: None,
             trace: Trace::at(run.start.player.pos),
             run,
-        })
+        };
+        if let Some(s) = from {
+            s.local.apply(g);
+            out.cmd = s.local.cmd;
+            out.ticks = s.ticks;
+            out.pace = s.pace;
+            out.spot = Spot::at(&out.run.data, s.at);
+            out.look = s.look;
+            out.trace = s.trace;
+        }
+        Ok(out)
+    }
+
+    /// Bytes of the recording read so far.
+    pub fn pos(&self) -> usize {
+        self.spot.pos()
+    }
+    /// The snapshot the recorder would have made here.
+    pub(super) fn snap(&self, g: &Game) -> Snap {
+        Snap {
+            at: self.pos(),
+            ticks: self.ticks,
+            player: g.player,
+            carried: carried().0,
+            local: Local::from_game(g).counted(self.ticks.into()),
+            look: self.look,
+            trace: self.trace,
+            pace: self.pace.from(self.ticks),
+        }
     }
 
     pub fn next(&mut self, g: &mut Game) -> Result<Seen> {
@@ -82,6 +120,8 @@ impl Replay {
             )?;
             return Ok(Seen::End);
         };
+        let at = item.us().map(|us| self.pace.time(self.ticks, us));
+        let at = at.unwrap_or(self.ticks.into());
         let cmd = &mut self.cmd;
         Ok(match item {
             Item::Tick => {
@@ -123,14 +163,14 @@ impl Replay {
                 self.from = Some(i);
                 Seen::Set
             }
-            Item::Mouse(us, d) => {
+            Item::Mouse(_, d) => {
                 turn(&mut g.player, d, self.look);
-                Seen::Input(us)
+                Seen::Input(at)
             }
-            Item::Key(us, ..) | Item::Wheel(us, _) | Item::Axis(us, ..) | Item::FocusLost(us) => {
-                Seen::Input(us)
+            Item::Key(..) | Item::Wheel(..) | Item::Axis(..) | Item::FocusLost(_) => {
+                Seen::Input(at)
             }
-            Item::Mark(us, pos, vel) => Seen::Mark(us, pos, vel),
+            Item::Mark(_, pos, vel) => Seen::Mark(pos, vel),
             Item::Path(off) => Seen::Path(self.trace.read(off)),
             Item::Cut => {
                 if let Some(course) = &mut g.course {
@@ -184,8 +224,9 @@ impl Game {
     }
 
     pub(in crate::play) fn replay_run(&mut self, run: Run) -> Result<String> {
-        let mut r = Replay::begin(run, self)?;
+        let mut r = Replay::begin(Arc::new(run), None, self)?;
         let (mut places, mut input, mut segments, mut splits) = (0, 0, 1, 0);
+        let mut snaps = 0;
         let off = |r: &Replay, g: &Game, want: V| {
             format!(
                 "not the same run at tick {}{}: {:?}, recorded {want:?}",
@@ -195,6 +236,12 @@ impl Game {
             )
         };
         loop {
+            // Whoever watches the run may begin there and must see the same.
+            if let Some(s) = r.run.snaps.get(snaps).filter(|s| s.at <= r.pos()) {
+                let same = s.same(&r.snap(self));
+                check(same, "a snapshot in it is not of this run")?;
+                snaps += 1;
+            }
             let before = self.course.as_ref().map(|c| c.attempt());
             match r.next(self)? {
                 Seen::End => break,
@@ -212,7 +259,7 @@ impl Game {
                     check(file::same(pos, self.player.pos), &off(&r, self, pos))?;
                     places += 1;
                 }
-                Seen::Mark(_, pos, vel) => {
+                Seen::Mark(pos, vel) => {
                     let p = Player {
                         pos,
                         vel: vel.unwrap_or(self.player.vel),

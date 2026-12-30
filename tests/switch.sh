@@ -15,6 +15,8 @@ if (( pairs > 1 )) && [[ ${WOS_REUSE_CHECK:-0} != 1 ]]; then
     echo 'WOS_SWITCH_PAIRS requires WOS_REUSE_CHECK=1' >&2
     exit 2
 fi
+# Half a minute of a run first.
+if [[ ${WOS_CRASH_CHECK:-0} == 1 ]]; then pairs=2; fi
 mkdir -p logs
 D=$(mktemp -d "$PWD/logs/switch.XXXXXX")
 echo "Map switch evidence: $D"

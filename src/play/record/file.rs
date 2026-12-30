@@ -2,17 +2,31 @@
 //! One recorded run: text lines first, then what happened, in order. Enough to
 //! play the run again and to see which device sent what, and when.
 pub use super::data::Spot;
-use super::data::{self, Data, Piece};
+use super::{
+    data::{self, Data, Piece},
+    snap::Snap,
+};
 use crate::{
     course::{Attempt, Kind},
     pack::*,
     play::{
         Cmd, Player,
-        saves::file::{Carried, Head},
+        saves::{
+            Line, POINTS,
+            file::{Carried, Head},
+        },
     },
-    scene::V,
+    scene::{V, add, dot, scale},
+    telemetry::STEP,
 };
-use std::{fmt::Write as _, fs, io::Read, path::Path};
+use std::{
+    fmt::Write as _,
+    fs,
+    io::{Read, Write as _},
+    path::Path,
+    sync::Arc,
+    time::SystemTime,
+};
 
 const MAGIC: &str = "WOS-NEXT-RUN 3";
 /// All bytes as they are, in the file itself.
@@ -24,7 +38,7 @@ pub const LONGEST: usize = 2 << 30;
 const TEXT: usize = 4 << 20;
 /// Packed. A longer recording keeps its pieces in files of their own, shared
 /// with the others in its folder, but for the smallest.
-const WHOLE: usize = 2 << 20;
+const WHOLE: usize = 1 << 19;
 const SMALL: usize = 4 << 10;
 /// The folder of those.
 pub const PARTS: &str = "parts";
@@ -70,8 +84,8 @@ pub enum Item {
 
 /// The feet in steps of 1/32 unit. Each tick is expected to repeat the last
 /// one's motion, so what remains to be written is tiny.
-#[derive(Clone, Copy, Default)]
-pub struct Trace([[i32; 3]; 2]);
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Trace(pub [[i32; 3]; 2]);
 impl Trace {
     pub fn at(pos: V) -> Self {
         Self([steps(pos); 2])
@@ -92,8 +106,38 @@ impl Trace {
         next.map(|n| n as f32 / 32.)
     }
 }
+/// When input came, between the ticks. A tick has no time of its own, but it
+/// came before the input after it and after the input before it.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Pace {
+    pub tick: u32,
+    /// Microseconds after it, of the last input.
+    pub late: i64,
+}
+impl Pace {
+    /// The same moment, seen from another tick.
+    pub fn from(self, tick: u32) -> Self {
+        let passed = (i64::from(tick) - i64::from(self.tick)) * TICK_US;
+        let late = self.late.saturating_sub(passed);
+        Self { tick, late }
+    }
+    /// In ticks. `us`: how long after the input before it.
+    pub fn time(&mut self, tick: u32, us: i64) -> f64 {
+        *self = self.from(tick);
+        // Corrects itself: a load or a slow frame moves the clock.
+        self.late = self.late.saturating_add(us).clamp(0, TICK_US);
+        f64::from(tick) + self.late as f64 / TICK_US as f64
+    }
+}
+const TICK_US: i64 = STEP.as_micros() as i64;
+
 fn steps(pos: V) -> [i32; 3] {
     pos.map(|x| (x * 32.).round() as i32)
+}
+/// Too far for one tick: put there.
+pub fn far(a: V, b: V) -> bool {
+    let way = add(b, scale(a, -1.));
+    dot(way, way) > 256. * 256.
 }
 /// Whether a position is the one that was written.
 pub fn same(a: V, b: V) -> bool {
@@ -101,6 +145,18 @@ pub fn same(a: V, b: V) -> bool {
 }
 
 impl Item {
+    /// Microseconds since the one before it, if this one has a time.
+    pub fn us(&self) -> Option<i64> {
+        match *self {
+            Self::Mouse(us, _)
+            | Self::Key(us, ..)
+            | Self::Wheel(us, _)
+            | Self::Axis(us, ..)
+            | Self::FocusLost(us)
+            | Self::Mark(us, ..) => Some(us),
+            _ => None,
+        }
+    }
     pub fn place(p: &Player, carried: Carried, cut: bool) -> Self {
         let ([x, y, z], [u, v, w]) = (p.pos, p.vel);
         Self::Place {
@@ -394,6 +450,9 @@ pub struct Run {
     pub devices: Vec<String>,
     /// Kind, code and command of each bound key that was used.
     pub keys: Vec<(u8, u32, String)>,
+    /// Moments to begin showing it from, in order. Nothing that checks a run
+    /// ever begins at one.
+    pub snaps: Vec<Arc<Snap>>,
     pub data: Data,
 }
 
@@ -443,6 +502,48 @@ impl Run {
         Ok(Some(item))
     }
 
+    /// Back to an earlier moment, which was between two items.
+    pub fn truncate(&mut self, bytes: usize) {
+        self.data.truncate(bytes);
+        let bytes = self.data.len();
+        while self.snaps.pop_if(|s| s.at > bytes).is_some() {}
+    }
+
+    /// The way of its last `ticks`, as far as a save shows one.
+    pub fn line(&self, ticks: u32) -> Result<Line> {
+        let first = self.ticks.saturating_sub(ticks);
+        let long = self.ticks.saturating_sub(POINTS as u32 * 2);
+        let near = |s: &&Arc<Snap>| s.ticks <= first.max(long);
+        let from = self.snaps.iter().rev().find(near);
+        let (mut spot, mut trace, mut tick) = match from {
+            Some(s) => (Spot::at(&self.data, s.at), s.trace, s.ticks),
+            None => (Spot::default(), Trace::at(self.start.player.pos), 0),
+        };
+        let mut line = Line {
+            ticks: tick.saturating_sub(first),
+            ..Line::default()
+        };
+        let mut last = None;
+        while let Some(item) = self.next(&mut spot)? {
+            match item {
+                Item::Path(off) => {
+                    tick += 1;
+                    let old = last.replace(trace.read(off));
+                    if tick > first {
+                        line.fly(last.unwrap(), old.is_some_and(|p| far(p, last.unwrap())));
+                        line.shorten();
+                    }
+                }
+                Item::Place { pose, .. } => {
+                    trace = Trace::at([pose[0], pose[1], pose[2]]);
+                    last = None;
+                }
+                _ => {}
+            }
+        }
+        Ok(line)
+    }
+
     #[cfg(test)]
     pub fn items(&self) -> Result<Vec<Item>> {
         let mut spot = Spot::default();
@@ -487,6 +588,9 @@ impl Run {
         for (kind, code, command) in &self.keys {
             writeln!(t, "key {kind} {code} {}", plain(command)).unwrap();
         }
+        for s in &self.snaps {
+            writeln!(t, "snap {}", s.text()).unwrap();
+        }
         t
     }
 
@@ -496,31 +600,25 @@ impl Run {
         let mut body = vec![];
         let sealed = self.data.pieces();
         let long = sealed.iter().map(|p| p.pack().len()).sum::<usize>() > WHOLE;
-        let mut add = |len: usize, bytes: &[u8], name: &str| {
-            let own = parts.filter(|_| long && bytes.len() >= SMALL && name != "-");
-            let name = match own {
-                Some(dir) => {
-                    store(&dir.join(name), bytes)?;
-                    name
-                }
-                None => {
-                    body.extend(bytes);
-                    "-"
-                }
-            };
+        let mut add = |len: usize, bytes: &[u8], name: Option<&str>| {
+            if name.is_none() {
+                body.extend(bytes);
+            }
+            let name = name.unwrap_or("-");
             writeln!(text, "part {name} {len} {}", bytes.len()).unwrap();
-            Ok::<_, std::io::Error>(())
         };
         for p in sealed {
-            add(p.len, &p.pack(), &p.name)?;
+            let bytes = p.pack();
+            let own = parts.filter(|_| long && bytes.len() >= SMALL);
+            if let Some(dir) = own {
+                store(p, &bytes, &dir.join(&p.name))?;
+            }
+            add(p.len, &bytes, own.map(|_| &p.name[..]));
         }
         let rest = self.data.rest();
         if !rest.is_empty() {
-            add(
-                rest.len(),
-                crate::zstd::pack(rest).as_deref().unwrap_or(rest),
-                "-",
-            )?;
+            let packed = crate::zstd::pack(rest);
+            add(rest.len(), packed.as_deref().unwrap_or(rest), None);
         }
         writeln!(text, "data {}", body.len()).unwrap();
         let mut out = text.into_bytes();
@@ -596,7 +694,8 @@ impl Run {
                             info.is_file() && info.len() == p.packed as u64,
                             "cut or changed recording",
                         )?;
-                        Piece::stored(Some(name), p.len, fs::read(path)?)
+                        let bytes = fs::read(&path)?;
+                        Piece::stored(Some((name, path)), p.len, bytes)
                     }
                 },
             };
@@ -663,6 +762,15 @@ impl Run {
                     run.keys
                         .push((kind.parse()?, code.parse()?, command.into()));
                 }
+                // One that makes no sense, or a later version's, is not
+                // needed: the run is all there without it.
+                "snap" => {
+                    let last = run.snaps.last();
+                    let next = Snap::parse(v).filter(|s| {
+                        last.is_none_or(|l| (l.at, l.ticks) < (s.at, s.ticks) && l.ticks <= s.ticks)
+                    });
+                    run.snaps.extend(next.map(Arc::new));
+                }
                 "part" => parts.push(Part::parse(v).ok_or_else(bad)?),
                 "data" => {
                     let inside = v.parse::<usize>()?;
@@ -675,6 +783,7 @@ impl Run {
                         (inside, inside)
                     };
                     check(all <= LONGEST && inside == listed, &bad())?;
+                    run.snaps.retain(|s| s.at <= all && s.ticks <= run.ticks);
                     let whole = mapped && run.start.whole() && run.start.carried.is_some();
                     check(whole, "incomplete recording")?;
                     if version == FIRST {
@@ -717,18 +826,36 @@ fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     // Not the name the save itself uses, which may be written right now.
     let tmp = path.with_added_extension("tmp");
-    let done = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+    // On the disk before it gets the name: the whole computer may crash.
+    let done = fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| fs::rename(&tmp, path));
     if done.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     done
 }
-/// Once: a piece never changes.
-fn store(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(info) if info.is_file() && info.len() == bytes.len() as u64 => Ok(()),
-        _ => put(path, bytes),
+/// Once: a piece never changes. For the same reason one that is in another
+/// folder already takes no more room: both are names of one file.
+fn store(piece: &Piece, bytes: &[u8], path: &Path) -> std::io::Result<()> {
+    let there = || {
+        let info = fs::symlink_metadata(path);
+        info.is_ok_and(|i| i.is_file() && i.len() == bytes.len() as u64)
+    };
+    if there() {
+        return Ok(());
     }
+    let mut home = piece.home.lock().unwrap();
+    if let Some((home, dir)) = home.as_ref().zip(path.parent()) {
+        fs::create_dir_all(dir)?;
+        if fs::hard_link(home, path).is_ok() && there() {
+            // As new for a sweep, until something in this folder names it.
+            return fs::File::open(path)?.set_modified(SystemTime::now());
+        }
+    }
+    put(path, bytes)?;
+    *home = Some(path.to_owned());
+    Ok(())
 }
 
 /// What a finished attempt was a run of.

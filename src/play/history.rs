@@ -2,7 +2,13 @@
 //! In-memory, map-local rewind and exact saves. No file format or external
 //! snapshot input: saves.rs keeps a pose on disk, never this state. The ring
 //! is reserved while loading; a live tick only overwrites one slot.
-use super::{Board, Cmd, Game, Player, V, record::Mark};
+use super::{
+    Board, Cmd, Game, Player, V,
+    record::{
+        Mark,
+        snap::{HIGH, Words},
+    },
+};
 use crate::{
     course::{Attempt, Kind},
     pack::Result,
@@ -22,12 +28,12 @@ unsafe extern "C" {
 // The opaque mover slot owns Player, precision-sensitive mover state, pending
 // trigger events and contacts. This half owns Rust's tick-relative state. No
 // immutable course geometry, input devices, user settings or wall clock.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Local {
-    cmd: Cmd,
-    ticks: u64,
+    pub(super) cmd: Cmd,
+    pub(super) ticks: u64,
     noclip: bool,
-    attempt: Option<Attempt>,
+    pub(super) attempt: Option<Attempt>,
     free_jumped: bool,
     board: Option<Board>,
     jump_z: Option<f32>,
@@ -54,6 +60,89 @@ impl Local {
             valid_ride: g.valid_ride,
             ramp: g.ramp,
         }
+    }
+
+    /// The same, had the clock of ticks begun with a recording.
+    pub(super) fn counted(mut self, ticks: u64) -> Self {
+        let was = std::mem::replace(&mut self.ticks, ticks);
+        let dt = self.cmd.dt;
+        // Times of the HUD are ticks as well.
+        let time = |t: &mut f32| {
+            let ago = was as i64 - (*t / dt).round() as i64;
+            *t = (ticks as i64 - ago) as f32 * dt;
+        };
+        let tick = |t: &mut u64| *t = (*t + ticks).saturating_sub(was);
+        self.board.iter_mut().for_each(|b| time(&mut b.at));
+        self.leave.iter_mut().for_each(|l| time(&mut l.0));
+        self.last_contact.iter_mut().for_each(tick);
+        let settling = self.anchor.settling.iter_mut();
+        settling.flat_map(|(_, first)| first).for_each(tick);
+        self
+    }
+
+    /// For a snapshot in a recording: what a course has, but for its timer.
+    pub(super) fn words(&mut self, w: &mut impl Words) -> Option<()> {
+        let c = &mut self.cmd;
+        c.version = 24;
+        for x in [
+            &mut c.dt,
+            &mut c.forward,
+            &mut c.side,
+            &mut c.up,
+            &mut c.gravity,
+            &mut c.airaccelerate,
+            &mut c.accelerate,
+            &mut c.friction,
+            &mut c.stopspeed,
+            &mut c.maxspeed,
+            &mut c.maxvelocity,
+            &mut c.noclipspeed,
+        ] {
+            w.float(x, HIGH)?;
+        }
+        w.word(&mut c.jump)?;
+        w.word(&mut c.duck)?;
+        w.word(&mut c.walk)?;
+        if w.some(&mut self.board)?
+            && let Some(b) = &mut self.board
+        {
+            w.word(&mut b.grade)?;
+            for x in [
+                &mut b.at,
+                &mut b.kept,
+                &mut b.loss,
+                &mut b.cost,
+                &mut b.angle,
+                &mut b.horizontal,
+                &mut b.absolute_energy,
+            ] {
+                w.float(x, HIGH)?;
+            }
+            w.maybe(&mut b.energy, HIGH)?;
+        }
+        w.maybe(&mut self.jump_z, HIGH)?;
+        w.maybe(&mut self.anchor.floor, HIGH)?;
+        if w.some(&mut self.anchor.settling)?
+            && let Some((z, first)) = &mut self.anchor.settling
+        {
+            w.float(z, HIGH)?;
+            if w.some(first)? {
+                w.word(first.as_mut()?)?;
+            }
+        }
+        if w.some(&mut self.leave)?
+            && let Some((at, speed, energy, level)) = &mut self.leave
+        {
+            w.float(at, HIGH)?;
+            w.float(speed, HIGH)?;
+            w.maybe(energy, HIGH)?;
+            w.maybe(level, HIGH)?;
+        }
+        if w.some(&mut self.last_contact)? {
+            w.word(self.last_contact.as_mut()?)?;
+        }
+        w.word(&mut self.valid_ride)?;
+        w.floats(&mut self.ramp, HIGH)
     }
 
     /// `kind`: what a run can still be worth from here.

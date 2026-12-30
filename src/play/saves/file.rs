@@ -112,17 +112,10 @@ impl Head {
             }
             "run" => self.attempt = Some(Attempt::parse(v).ok_or_else(bad)?),
             "kind" => {
-                let kind = |s: Option<&str>| match s {
-                    Some("0") => Some(Kind::Clean),
-                    Some("1") => Some(Kind::Segmented),
-                    Some("2") => Some(Kind::Practice),
-                    _ => None,
-                };
-                let mut words = v.split(' ');
-                let kinds = [kind(words.next()), kind(words.next())];
-                let [Some(run), Some(stage)] = kinds else {
-                    return Err(bad().into());
-                };
+                let (run, stage) = v.split_once(' ').ok_or_else(bad)?;
+                let stage = stage.split(' ').next().unwrap_or("");
+                let kinds = Kind::parse(run).zip(Kind::parse(stage));
+                let (run, stage) = kinds.ok_or_else(bad)?;
                 self.attempt = self.attempt.map(|a| a.of([run, stage]));
             }
             "carried" => self.carried = Some(floats(v, 1e6).ok_or_else(bad)?),

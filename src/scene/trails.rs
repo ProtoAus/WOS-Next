@@ -79,6 +79,8 @@ struct Stretch {
 #[derive(Default)]
 struct Cut {
     line: Vec<Stretch>,
+    /// The same by time. A watched run is not prepared from one end to the other.
+    order: Vec<u32>,
     points: Vec<[f32; 4]>,
     sent: u32,
 }
@@ -101,11 +103,17 @@ impl Cut {
             pairs = joined(&pairs, loose, JOIN);
             self.push(&pairs, part.ticks as f32)
         });
+        let place = self.count(|s| s.ticks <= part.ticks);
+        self.order.insert(place, self.line.len() as u32);
         self.line.push(Stretch {
             detail,
             bound: Bound::from_box(lo, hi),
             ticks: part.ticks,
         });
+    }
+    /// How many are so, of those that are before all others.
+    fn count(&self, so: impl Fn(&Stretch) -> bool) -> usize {
+        self.order.partition_point(|&i| so(&self.line[i as usize]))
     }
     /// Each point once, with the time where a segment starts from it.
     fn push(&mut self, pairs: &[[V; 2]], ticks: f32) -> (u32, u32) {
@@ -169,7 +177,7 @@ impl Drawn {
         self.camera = None;
     }
 
-    /// What to draw. `now`: the stretch being looked at. Hours of tries at the
+    /// What to draw. `now`: the stretch being looked at, by time. Hours of tries at the
     /// same ramps can be more than fits: then the parts nearest to that one in
     /// time are there, and all of them have their true shape.
     fn choose(&mut self, camera: Frustum, now: usize) {
@@ -183,10 +191,12 @@ impl Drawn {
         if old && (self.of == line.len() || !self.all) {
             return;
         }
-        let mut from = 0;
+        let grown;
+        let mut order = &self.cut.order[..];
         if old {
             // It only grew.
-            from = self.of;
+            grown = (self.of as u32..line.len() as u32).collect::<Vec<_>>();
+            order = &grown;
         } else {
             self.picks.clear();
             self.camera = Some(camera);
@@ -196,13 +206,13 @@ impl Drawn {
         self.of = line.len();
         self.fresh = true;
         let camera = self.camera.as_ref().unwrap();
-        let line = &line[from..];
-        let now = now.saturating_sub(from).min(line.len());
-        for far in 0..now.max(line.len() - now) {
+        let now = now.min(order.len());
+        for far in 0..now.max(order.len() - now) {
             for s in [now.checked_sub(far + 1), Some(now + far)] {
-                let Some(s) = s.and_then(|i| line.get(i)) else {
+                let Some(&s) = s.and_then(|i| order.get(i)) else {
                     continue;
                 };
+                let s = &line[s as usize];
                 if camera.visible(&s.bound, 0.) {
                     let (first, end) = s.seen(camera);
                     let left = MOST - self.picks.len();
@@ -241,8 +251,8 @@ impl Drawn {
     }
 }
 /// For the shader: a long run is bright around the shown moment, then fades.
-fn look(line: &[Stretch], now: u32) -> [f32; 4] {
-    let long = line.last().is_some_and(|s| s.ticks >= LONG);
+fn look(cut: &Cut, now: u32) -> [f32; 4] {
+    let long = cut.count(|s| s.ticks < LONG) < cut.order.len();
     let fade = if long { 1. - FAINT } else { 0. };
     [now as f32, BRIGHT, 1. / FADE, fade]
 }
@@ -334,14 +344,14 @@ impl Scene {
             t.run_now = (w.at - w.from).max(0.) as u32;
         }
         if let Some((key, line)) = &g.run_line {
-            if t.run_key != *key || t.run.cut.line.len() > line.parts.len() {
+            if t.run_key != *key || t.run.cut.line.len() > line.len() {
                 t.run_key = *key;
                 t.run.cut = Cut::default();
                 t.run.camera = None;
             }
             // It grows while the run is prepared.
             let until = Instant::now() + SLICE;
-            for part in &line.parts[t.run.cut.line.len()..] {
+            for part in &line[t.run.cut.line.len()..] {
                 t.run.cut.add(part);
                 if Instant::now() >= until {
                     break;
@@ -364,7 +374,7 @@ impl Scene {
             }
         }
         if t.run.shown {
-            let now = t.run.cut.line.partition_point(|s| s.ticks < t.run_now);
+            let now = t.run.cut.count(|s| s.ticks < t.run_now);
             t.run.choose(camera, now);
         }
         for line in t.lines.iter_mut().filter(|l| l.shown) {
@@ -377,7 +387,7 @@ impl Scene {
         let t = &self.trails;
         let [last_try, way] = &t.lines;
         [
-            t.run.path(RUN, look(&t.run.cut.line, t.run_now), 3.),
+            t.run.path(RUN, look(&t.run.cut, t.run_now), 3.),
             last_try.path(TRY, [0.; 4], WIDTH),
             way.path(WAY, [0.; 4], WIDTH),
         ]
@@ -512,7 +522,7 @@ mod tests {
     fn a_long_run_is_bright_where_it_is_shown() {
         // As the shader does it.
         let light = |line: &Drawn, at: usize, now: u32| {
-            let [now, bright, fade, most] = look(&line.cut.line, now);
+            let [now, bright, fade, most] = look(&line.cut, now);
             let far = (line.cut.line[at].ticks as f32 - now).abs() - bright;
             1. - most * (far * fade).clamp(0., 1.)
         };

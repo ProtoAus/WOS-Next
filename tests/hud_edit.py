@@ -126,7 +126,7 @@ def check(send, game, log, keys, words, again):
     with again() as game:
         try:
             end = time.monotonic() + 12
-            while 'pipelines' not in log.read_text(errors='replace') and time.monotonic() < end:
+            while 'loading view:' not in log.read_text(errors='replace') and time.monotonic() < end:
                 time.sleep(.05)
             time.sleep(.6)
             picture('restarted')

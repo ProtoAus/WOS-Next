@@ -94,7 +94,7 @@ def check(send, game, log, words, again):
         try:
             p.game, p.seen = game, 0
             end = time.monotonic() + 12
-            while 'pipelines' not in log.read_text(errors='replace') and time.monotonic() < end:
+            while 'loading view:' not in log.read_text(errors='replace') and time.monotonic() < end:
                 time.sleep(.05)
             time.sleep(.6)
             play(p)

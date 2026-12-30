@@ -395,7 +395,7 @@ fn run() -> Result<()> {
     }
     if replay.is_none() {
         g.open_saves(&level, !has("--factory"), &mut c);
-        g.open_runs(&level, !has("--factory"));
+        g.open_runs(&level, !has("--factory"), &mut c);
     }
     if menu {
         c.picker.launch = true;
@@ -639,6 +639,7 @@ fn run() -> Result<()> {
                     // All fallible stages succeeded. Retire the old mover
                     // before activating the new one, keeping device state.
                     let gamepad = std::mem::take(&mut g.gamepad);
+                    g.leave_map();
                     drop(g);
                     display_start = switching;
                     level = next;
@@ -652,7 +653,7 @@ fn run() -> Result<()> {
                         g.try_history(&mut c);
                     }
                     g.open_saves(&level, !has("--factory"), &mut c);
-                    g.open_runs(&level, !has("--factory"));
+                    g.open_runs(&level, !has("--factory"), &mut c);
                     ui.reset_level();
                     telemetry = telemetry::Telemetry::default();
                     start = Instant::now();
@@ -870,6 +871,7 @@ fn run() -> Result<()> {
             (first - start).as_secs_f64() * 1000.
         );
     }
+    g.leave_map();
     c.finish_history();
     if c.dirty && !has("--factory") {
         c.save("config")?;

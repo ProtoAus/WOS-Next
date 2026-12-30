@@ -37,6 +37,7 @@ impl File {
     pub fn memory(run: Run) -> Self {
         let mut head = run.clone();
         head.data = Default::default();
+        head.snaps = vec![];
         Self {
             head,
             playable: run.data.len() > 0,
@@ -46,6 +47,7 @@ impl File {
     pub fn written(path: PathBuf, mut run: Run) -> Self {
         let playable = run.data.len() > 0;
         run.data = Default::default();
+        run.snaps = vec![];
         Self {
             head: run,
             playable,
@@ -53,7 +55,8 @@ impl File {
         }
     }
     pub fn read(path: PathBuf) -> Result<Self> {
-        let (head, data) = Run::head(&path)?;
+        let (mut head, data) = Run::head(&path)?;
+        head.snaps = vec![];
         Ok(Self {
             head,
             playable: data > 0,
@@ -233,10 +236,19 @@ impl Times {
 }
 
 impl Game {
-    pub fn open_runs(&mut self, map: &str, disk: bool) {
+    /// After the saves of the map: a crash may have left one more.
+    pub fn open_runs(&mut self, map: &str, disk: bool, c: &mut Console) {
         self.record.open(map, disk);
         let r = &self.record;
         self.times.open(map, r.map_bytes, r.dir.clone());
+        match self.recover() {
+            Ok(None) => {}
+            Ok(Some(text)) => {
+                c.log(&text);
+                self.saves.say(&text, false);
+            }
+            Err(e) => c.log(&format!("error: {e}")),
+        }
     }
 
     /// Once a frame: what the disk threads have finished.

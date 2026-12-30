@@ -36,7 +36,7 @@ def probe(sock, game, log, again):
 
     def loaded(level, *, first=False):
         wait('{"map":"' + level + '"')
-        wait('pipelines' if first else 'level ready: ' + level)
+        wait('loading view:' if first else 'level ready: ' + level)
         time.sleep(.6)
         print('Loaded', level, 'PID', game.pid, flush=True)
 
@@ -59,6 +59,9 @@ def probe(sock, game, log, again):
     if os.environ.get('WOS_BOARD_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/board_keys.py')['check'](send, game, log, words, again)
+    if os.environ.get('WOS_CRASH_CHECK') == '1':
+        import runpy
+        return runpy.run_path('tests/crash_keys.py')['check'](send, game, log, words, again)
     if os.environ.get('WOS_REUSE_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/reuse.py')['check'](game, log, keys, wait)
@@ -193,12 +196,12 @@ if __name__ == '__main__':
                          '; echo OoPpQqRrSsTtUuVvWwXxYyZz 0123456789'
                          '; echo HIHIHIHIHIHIHIHIHIHIHIHIHIHIHIHI')
         args = ['target/release/wosnext', '--factory', '--load-profile', '--exec', settings]
-        if '1' in (os.environ.get('WOS_SAVES_CHECK'), os.environ.get('WOS_BOARD_CHECK')):
+        if '1' in map(os.environ.get, ('WOS_SAVES_CHECK', 'WOS_BOARD_CHECK', 'WOS_CRASH_CHECK')):
             # Saves reach the disk only without --factory: never the real ones.
             if any(Path(x).exists() for x in ('saves', 'runs', 'cfg/config.cfg')):
                 raise SystemExit('this check needs a disposable tree')
             args.remove('--factory')
-            args[-1] += '; bind g getpos; bind k run_keep'
+            args[-1] += '; bind g getpos; bind k run_keep; bind j bonus 1'
         if os.environ.get('WOS_HUD_CHECK') == '1':
             # The editor saves its settings, so never next to real ones.
             if Path('cfg/config.cfg').exists():

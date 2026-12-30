@@ -28,11 +28,21 @@ impl<T: Copy, const N: usize> Store<T, N> {
     }
     pub fn push(&mut self, value: T) {
         if self.open.len() == N * 2 {
-            let block = zstd::pack_values(&self.open[..N]);
-            self.packed.push((self.open[0], block));
-            self.open.drain(..N);
+            self.pack();
         }
         self.open.push(value);
+    }
+    fn pack(&mut self) {
+        let block = zstd::pack_values(&self.open[..N]);
+        self.packed.push((self.open[0], block));
+        self.open.drain(..N);
+    }
+    /// Little or nothing more will come.
+    pub fn close(&mut self) {
+        while self.open.len() > N {
+            self.pack();
+        }
+        self.open.shrink_to_fit();
     }
     pub fn last(&self) -> Option<&T> {
         self.open.last()

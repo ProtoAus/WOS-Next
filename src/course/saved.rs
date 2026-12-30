@@ -6,6 +6,17 @@ use std::fmt::Write;
 // Longer than any session, short enough to keep millisecond steps exact.
 const LONGEST: f64 = 1e7;
 
+impl Kind {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        match text {
+            "0" => Some(Self::Clean),
+            "1" => Some(Self::Segmented),
+            "2" => Some(Self::Practice),
+            _ => None,
+        }
+    }
+}
+
 impl Attempt {
     pub(crate) fn text(&self) -> String {
         let phase = match self.phase {

@@ -10,11 +10,14 @@ mod tests;
 use super::{
     Game, Player,
     history::{Local, Slot},
-    record::{self, Job, Tape, file::Item},
+    record::{
+        self, Job, Tape,
+        file::{Item, Run},
+    },
     surf,
 };
-use crate::{console::Console, course::Kind, pack::*};
-pub use line::{Line, Track, joined};
+use crate::{console::Console, course::Kind, pack::*, telemetry::STEP};
+pub use line::{Line, POINTS, Track, joined};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -355,9 +358,80 @@ impl Game {
             tape: tape.as_ref().map(|t| (t.run.data.len(), t.run.ticks)),
             ..Default::default()
         };
-        let s = &mut self.saves;
         let mut line = s.trail.clone();
         line.reach(head.player.pos);
+        self.put_save(at, head, exact, tape, line)
+    }
+
+    /// A run that a crash ended: its stages count, and a save goes on from its
+    /// last moment.
+    pub(super) fn recover(&mut self) -> Result<Option<String>> {
+        let Some(dir) = self.record.dir.clone() else {
+            return Ok(None);
+        };
+        let path = dir.join(record::LIVE_FILE);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        // Not from under a game that is still playing.
+        let Ok(lock) = record::own(&dir) else {
+            return Ok(None);
+        };
+        let read = Run::read(&path);
+        drop(lock);
+        let mut run = read.map_err(|e| format!("the run a crash ended: {e}"))?;
+        let end = run.snaps.pop();
+        let end = end.filter(|s| (s.at, s.ticks) == (run.data.len(), run.ticks));
+        let room = self.saves.list.len() < LIMIT;
+        let text = match end.filter(|_| room) {
+            Some(s) => {
+                let clock = s.local.attempt.and_then(|a| a.clock()).unwrap_or(0.);
+                let ticks = (clock / STEP.as_secs_f64()).round() as u32;
+                let line = run.line(ticks)?;
+                let head = file::Head {
+                    created: record::now(),
+                    map_bytes: run.start.map_bytes,
+                    player: s.player,
+                    attempt: s.local.attempt,
+                    ticks: line.ticks,
+                    carried: Some(s.carried),
+                    tape: Some((run.data.len(), run.ticks)),
+                    ..Default::default()
+                };
+                if !run.splits.is_empty() {
+                    self.record.keep(run.clone());
+                }
+                let said = self.put_save(None, head, None, Some(Tape::of(run)), line)?;
+                let list = &self.saves.list;
+                // The next start tries again.
+                check(list.last().is_some_and(|s| s.on_disk), &said)?;
+                let n = list.len();
+                format!("The last run ended in a crash. Save #{n} goes on from there")
+            }
+            None => {
+                self.record.keep(run);
+                let why = if room {
+                    ""
+                } else {
+                    ": the list of saves is full"
+                };
+                format!("The last run ended in a crash. Its recording is kept, but no save{why}")
+            }
+        };
+        // After both are written.
+        self.record.writer.send(Job::Live(None, path));
+        Ok(Some(text))
+    }
+
+    fn put_save(
+        &mut self,
+        at: Option<usize>,
+        head: file::Head,
+        exact: Option<(Exact, Local)>,
+        tape: Option<Tape>,
+        line: Line,
+    ) -> Result<String> {
+        let s = &mut self.saves;
         let id = match at {
             Some(i) => s.list[i].id,
             None => s.list.iter().map(|s| s.id).max().unwrap_or(0) + 1,

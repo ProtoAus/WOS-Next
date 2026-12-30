@@ -167,6 +167,12 @@ pub struct Track {
     open: Line,
 }
 impl Track {
+    /// One that begins so many ticks later.
+    pub fn from(ticks: u32) -> Self {
+        let mut out = Self::default();
+        out.open.ticks = ticks;
+        out
+    }
     /// Once per tick, as Line::fly.
     pub fn fly(&mut self, pos: V, jumped: bool) {
         self.open.fly(pos, jumped);

@@ -2,23 +2,26 @@
 //! Watching a recorded run. It is flown again once, quickly and unseen, and
 //! every tick of that is kept. Any moment can then be shown at once, in either
 //! direction and between two ticks, with the HUD as the player had it. A run
-//! may take hours: showing begins at once and stays behind the flying.
+//! may take hours: showing begins at once and stays behind the flying. A moment
+//! far ahead is flown to from the snapshot before it, and the rest later.
+mod flown;
 mod store;
 
 use super::{
     Console, Game, Player, V,
     history::{Local, Slot},
     record::{
-        check::{Replay, Seen},
+        check::Replay,
         file::{self, Run, Time},
     },
-    saves::Track,
 };
 use crate::{course::Kind, pack::*, scene::*, telemetry::STEP};
-use std::time::{Duration, Instant};
-use store::Store;
+use flown::{Part, Stop};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-const TICK_US: f64 = STEP.as_micros() as f64;
 /// Shown before the clock starts: a second and a half.
 const LEAD: u32 = 100;
 /// Spent on a frame while the moment to show is not there yet. Later a
@@ -34,8 +37,11 @@ fn share(elapsed: Duration, idle: Duration) -> Duration {
 /// So many ticks the flying has to be ahead: the view between two of them needs
 /// the mouse after them.
 const AHEAD: f64 = 8.;
-/// View samples: about one a millisecond is more than any screen shows.
-const FINE: f64 = 1. / 15.;
+/// A snapshot this many ticks before the moment to show, or more: going back a
+/// little from there is likely.
+const BACK: u32 = 200;
+/// No nearer than this: so many are flown in the same frame.
+const NEAR: u32 = 1000;
 /// The free camera, in units per second.
 const FLY: f32 = 900.;
 
@@ -44,82 +50,6 @@ pub struct Camera {
     pub eye: V,
     pub pitch: f32,
     pub yaw: f32,
-}
-
-/// The state after one tick.
-#[derive(Clone, Copy)]
-struct Sample {
-    player: Player,
-    local: Local,
-    normal: Option<V>,
-    /// Pitch and yaw this tick's turn keys or stick added at its beginning.
-    turn: [f32; 2],
-    /// Not reached by flying: nothing in between can be shown.
-    jump: bool,
-}
-
-/// Pitch and yaw from a moment on, in ticks.
-#[derive(Clone, Copy, Debug)]
-struct Look {
-    at: f64,
-    angles: [f32; 2],
-}
-
-/// Where the player looked, oldest first.
-#[derive(Default)]
-struct Looks(Store<Look, 4096>);
-impl Looks {
-    fn add(&mut self, at: f64, now: [f32; 2]) {
-        let at = self.0.last().map_or(at, |l| at.max(l.at));
-        if self.0.last().is_some_and(|l| l.angles == now) {
-            return;
-        }
-        let next = Look { at, angles: now };
-        match &mut self.0.end()[..] {
-            [.., a, b] if b.at > a.at && at - a.at < FINE => *b = next,
-            _ => self.0.push(next),
-        }
-    }
-    /// From here on, at once: a turn key, or the other side of a teleport.
-    fn step(&mut self, at: f64, now: [f32; 2]) {
-        let Some(&last) = self.0.last() else {
-            return;
-        };
-        let at = at.max(last.at);
-        self.0.push(Look { at, ..last });
-        self.0.push(Look { at, angles: now });
-    }
-
-    fn at(&mut self, at: f64) -> [f32; 2] {
-        let next = self.0.partition_point(|l| l.at <= at);
-        let Some(a) = next.checked_sub(1).and_then(|i| self.0.get(i)) else {
-            return self.0.get(0).map_or([0.; 2], |l| l.angles);
-        };
-        let Some(b) = self.0.get(next) else {
-            return a.angles;
-        };
-        // A hand that rested began to move just before its next movement.
-        let start = a.at.max(b.at - 1.);
-        let t = ((at - start) / (b.at - start).max(1e-6)).clamp(0., 1.) as f32;
-        [
-            a.angles[0] + (b.angles[0] - a.angles[0]) * t,
-            a.angles[1] + wrap(b.angles[1] - a.angles[1]) * t,
-        ]
-    }
-}
-
-struct Loader {
-    replay: Replay,
-    to: u32,
-    // Microseconds of all input so far. A tick has no time of its own, but it
-    // came before the input after it and after the input before it.
-    clock: i64,
-    phase: Option<f64>,
-    turn: [f32; 2],
-    jump: bool,
-    /// The game where the flying stopped, while it shows another moment. The
-    /// mover itself is only ever used by the flying.
-    state: Option<(Player, Player, Local, bool)>,
 }
 
 /// What was going on before the replay, to go back to.
@@ -132,10 +62,14 @@ struct Live {
 pub struct Watch {
     pub player: String,
     pub time: Time,
-    loader: Option<Loader>,
+    run: Arc<Run>,
+    /// In order. Each is flown up to the beginning of the next.
+    parts: Vec<Part>,
+    /// Off once one of them turned out wrong.
+    snaps: bool,
+    /// The first and the last tick to show.
     first: u32,
-    samples: Store<Sample, 512>,
-    looks: Looks,
+    last: u32,
     /// In ticks: where showing begins, the clock starts, and all ends.
     pub begin: f64,
     pub from: f64,
@@ -166,44 +100,49 @@ pub struct Watch {
 fn wrap(a: f32) -> f32 {
     (a + 540.).rem_euclid(360.) - 180.
 }
-fn angles(p: &Player) -> [f32; 2] {
-    [p.pitch, p.yaw]
-}
-
-impl Loader {
-    /// When an input came, in ticks.
-    fn time(&mut self, us: i64) -> f64 {
-        self.clock += us;
-        let ticks = f64::from(self.replay.ticks);
-        let off = self.clock as f64 - ticks * TICK_US;
-        // Corrects itself: a load or a slow frame moves the clock.
-        let phase = self.phase.unwrap_or(off).min(off).max(off - TICK_US);
-        self.phase = Some(phase);
-        ticks + (off - phase) / TICK_US
-    }
-}
 
 impl Watch {
-    /// 0 to 1 while there is nothing to show yet: a stage late in a run is
-    /// flown to from the start of that run.
-    pub fn loading(&self) -> Option<f32> {
-        let l = self.loader.as_ref().filter(|_| self.posed.is_none())?;
-        Some(l.replay.ticks as f32 / f64::from(l.to).min(self.at + AHEAD) as f32)
+    /// The stretch that has the state after this tick, or will have it.
+    fn part(&self, tick: u32) -> usize {
+        // Its own first tick lacks the one before it.
+        let i = self.parts.partition_point(|p| p.first < tick);
+        i.saturating_sub(1)
     }
-    /// Up to where any moment can be shown.
-    pub fn reached(&self) -> f64 {
-        let ticks = f64::from(self.first) + self.samples.len() as f64;
-        match self.loader {
-            Some(_) => (ticks - AHEAD).clamp(self.begin, self.end),
-            None => self.end,
-        }
+    fn tick(&self, at: f64) -> u32 {
+        (at.floor() as u32).min(self.last)
+    }
+    fn all(&self) -> bool {
+        self.parts.iter().all(Part::ready)
+    }
+    /// 0 to 1 while there is nothing to show yet: without snapshots, a stage
+    /// late in a run is flown to from the start of that run.
+    pub fn loading(&self) -> Option<f32> {
+        let p = &self.parts[self.part(self.tick(self.at))];
+        let flown = p.flown().filter(|_| self.posed.is_none())?;
+        let from = p.from.as_ref().map_or(0, |s| s.ticks);
+        let to = f64::from(self.last).min(self.at + AHEAD) - f64::from(from);
+        Some(((flown - from) as f32 / to.max(1.) as f32).min(1.))
+    }
+    /// From where to where any moment can be shown.
+    pub fn prepared(&self) -> impl Iterator<Item = [f64; 2]> {
+        self.parts.iter().enumerate().map(|(i, p)| {
+            let next = self.parts.get(i + 1);
+            let end = match next.map_or(self.end, |n| n.first.into()) {
+                end if p.ready() => end,
+                end => (f64::from(p.end()) - AHEAD).min(end),
+            };
+            let from = f64::from(p.first).max(self.begin);
+            [from, end.max(from)]
+        })
     }
     fn ready(&self) -> bool {
-        self.loader.as_ref().is_none_or(|l| self.ready_at(l))
+        self.ready_in(&self.parts[self.part(self.tick(self.at))])
     }
-    fn ready_at(&self, l: &Loader) -> bool {
-        let need = (self.at + AHEAD).min(f64::from(l.to) + 1.);
-        f64::from(self.first) + self.samples.len() as f64 >= need
+    fn ready_in(&self, p: &Part) -> bool {
+        p.ready() || f64::from(p.end()) >= self.need()
+    }
+    fn need(&self) -> f64 {
+        (self.at + AHEAD).min(f64::from(self.last) + 1.)
     }
     /// The run's clock, and what it stops at.
     pub fn clock(&self) -> [f64; 2] {
@@ -222,32 +161,25 @@ impl Watch {
         }
     }
 
-    fn keep(&mut self, g: &mut Game, l: &mut Loader) {
-        let p = &g.player;
-        let ticks = l.replay.ticks;
-        if let Some(last) = self.looks.0.last().map(|l| l.angles)
-            && last != angles(p)
-        {
-            self.looks.step(f64::from(ticks), angles(p));
+    /// Which stretch to fly now, begun if need be. None: all is there.
+    fn next(&mut self, g: &mut Game) -> Result<Option<usize>> {
+        let tick = self.tick(self.at);
+        let i = self.part(tick);
+        if self.ready_in(&self.parts[i]) {
+            let n = self.parts.len();
+            let mut order = (i..n).chain((0..i).rev());
+            return Ok(order.find(|&i| !self.parts[i].ready()));
         }
-        let turn = std::mem::take(&mut l.turn);
-        let jump = std::mem::take(&mut l.jump) || g.warped;
-        if ticks < self.first {
-            return;
-        }
-        let run = f64::from(ticks) - self.from;
-        if run >= 0.
-            && let Some((_, line)) = &mut g.run_line
-        {
-            line.fly(p.pos, jump && run > 0.);
-        }
-        self.samples.push(Sample {
-            player: *p,
-            local: Local::from_game(g),
-            normal: g.ramp_normal(),
-            turn,
-            jump,
-        });
+        // From a snapshot, if this stretch has not got that far by itself.
+        let flown = self.parts[i].flown().unwrap_or(0);
+        let near = self.run.snaps.iter().rev();
+        let near = near.filter(|_| self.snaps).find(|s| s.ticks + BACK <= tick);
+        let Some(snap) = near.filter(|s| s.ticks > flown + NEAR).cloned() else {
+            return Ok(Some(i));
+        };
+        let part = Part::begin(&self.run, Some(snap), self.first, self.from, g)?;
+        self.parts.insert(i + 1, part);
+        Ok(Some(i + 1))
     }
 
     /// At the end of a frame: how long one may take by the frame limit (zero
@@ -256,86 +188,61 @@ impl Watch {
         self.idle = limit.saturating_sub(frame.saturating_sub(self.took));
     }
 
+    /// From the beginning, or the last snapshot before it.
+    fn start(&mut self, g: &mut Game) -> Result<()> {
+        let id = g.run_line.as_ref().map_or(0, |l| l.0) + 1;
+        g.run_line = Some((id, vec![]));
+        (self.posed, self.shown, self.drawn) = (None, None, false);
+        let mut near = self.run.snaps.iter().rev().filter(|_| self.snaps);
+        let near = near.find(|s| s.ticks + BACK <= self.first).cloned();
+        let begin = |from, g: &mut Game| Part::begin(&self.run, from, self.first, self.from, g);
+        let part = match begin(near.clone(), g) {
+            Err(_) if near.is_some() => begin(None, g),
+            done => done,
+        };
+        self.parts = vec![part?];
+        Ok(())
+    }
+
+    /// Fly one stretch on. False: there is none left.
+    fn fly(&mut self, g: &mut Game, enough: impl Fn(&Part) -> bool) -> Result<bool> {
+        let Some(i) = self.next(g)? else {
+            return Ok(false);
+        };
+        let next = self.parts.get(i + 1).and_then(|p| p.from.as_ref());
+        let stop = Stop {
+            tick: next.map_or(self.last, |_| u32::MAX),
+            pos: next.map_or(usize::MAX, |s| s.at),
+        };
+        let (id, mut line) = g.run_line.take().unwrap_or_default();
+        let drawn = self.parts[i].fly(g, self.from, &stop, &mut line, enough);
+        g.run_line = Some((id, line));
+        self.drawn |= drawn?;
+        Ok(true)
+    }
+
     /// Fly on for so long, or until the moment to show is there.
     fn load(&mut self, g: &mut Game, most: Duration) -> Result<()> {
-        let Some(mut l) = self.loader.take() else {
-            return Ok(());
-        };
-        if let Some((player, prev, local, warped)) = l.state.take() {
-            local.apply(g);
-            (g.player, g.prev, g.warped) = (player, prev, warped);
-        }
-        self.flown = true;
         let began = Instant::now();
-        let waiting = !self.ready_at(&l);
-        while self.first + (self.samples.len() as u32) <= l.to {
-            if l.replay.ticks % 32 == 31 && (began.elapsed() > most || waiting && self.ready_at(&l))
-            {
-                l.state = Some((g.player, g.prev, Local::from_game(g), g.warped));
-                self.loader = Some(l);
+        let need = (!self.ready()).then(|| self.need());
+        let late = || began.elapsed() > most;
+        let there = |p: &Part| need.is_some_and(|n| f64::from(p.end()) >= n);
+        self.flown = true;
+        loop {
+            match self.fly(g, |p| late() || there(p)) {
+                Ok(true) => {}
+                Ok(false) => return Ok(()),
+                // Rather all of it again than nothing, or something wrong.
+                Err(_) if self.snaps && !self.run.snaps.is_empty() => {
+                    self.snaps = false;
+                    self.start(g)?;
+                }
+                Err(e) => return Err(e),
+            }
+            if late() || need.is_some() && self.ready() {
                 return Ok(());
             }
-            let before = angles(&g.player);
-            match l.replay.next(g)? {
-                Seen::End => return Err("this recording ends too early".into()),
-                Seen::Input(us) => {
-                    let at = l.time(us);
-                    self.looks.add(at, angles(&g.player));
-                }
-                Seen::Mark(us, pos, _) => {
-                    l.time(us);
-                    let same = file::same(pos, g.player.pos);
-                    check(
-                        same || !l.replay.exact,
-                        "recorded with another version of the movement: it cannot be shown",
-                    )?;
-                }
-                Seen::Set => {
-                    let now = angles(&g.player);
-                    if now != before {
-                        l.turn = [now[0] - before[0], wrap(now[1] - before[1])];
-                        self.looks.step(f64::from(l.replay.ticks + 1), now);
-                    }
-                }
-                Seen::Tick if l.replay.exact => self.keep(g, &mut l),
-                Seen::Tick => {}
-                Seen::Path(pos) if l.replay.exact => {
-                    if file::same(pos, g.player.pos) {
-                        continue;
-                    }
-                    // Flown by other rules than these: follow its path.
-                    l.replay.exact = false;
-                    self.drawn = true;
-                    g.player = Player {
-                        pitch: g.player.pitch,
-                        yaw: g.player.yaw,
-                        ..g.prev
-                    };
-                    if let Some(s) = self.samples.end().pop() {
-                        (l.turn, l.jump) = (s.turn, s.jump);
-                    }
-                    if let Some(s) = self.samples.last() {
-                        s.local.apply(g);
-                    }
-                    g.step_drawn(&l.replay, pos);
-                    self.keep(g, &mut l);
-                }
-                Seen::Path(pos) => {
-                    g.step_drawn(&l.replay, pos);
-                    self.keep(g, &mut l);
-                }
-                Seen::Cut(_) => {}
-                Seen::Retry => {
-                    l.jump = true;
-                    self.looks
-                        .step(f64::from(l.replay.ticks), angles(&g.player));
-                }
-            }
         }
-        if let Some((_, line)) = &mut g.run_line {
-            line.end(self.samples.last().map(|s| s.player.pos));
-        }
-        Ok(())
     }
 
     fn seek(&mut self, at: f64) {
@@ -421,10 +328,11 @@ impl Game {
         let mut watch = Box::new(Watch {
             player: run.player.clone(),
             time,
-            loader: None,
+            run: Arc::new(run),
+            parts: vec![],
+            snaps: true,
             first: begin,
-            samples: Store::default(),
-            looks: Looks::default(),
+            last: tick,
             begin: f64::from(begin) + 1.,
             from: f64::from(from) + 1.,
             end: f64::from(tick) + 1.,
@@ -445,29 +353,9 @@ impl Game {
             normal: None,
             live,
         });
-        self.ticks = 0;
         self.noclip = false;
-        let id = self.run_line.as_ref().map_or(0, |l| l.0) + 1;
-        self.run_line = Some((id, Track::default()));
-        match Replay::begin(run, self) {
-            Ok(replay) => {
-                watch.looks.0.push(Look {
-                    at: 0.,
-                    angles: angles(&self.player),
-                });
-                let mut loader = Loader {
-                    replay,
-                    to: tick,
-                    clock: 0,
-                    phase: None,
-                    turn: [0.; 2],
-                    jump: true,
-                    state: None,
-                };
-                if begin == 0 {
-                    watch.keep(self, &mut loader);
-                }
-                watch.loader = Some(loader);
+        match watch.start(self) {
+            Ok(()) => {
                 self.watch = Some(watch);
                 Ok(())
             }
@@ -582,7 +470,7 @@ impl Game {
         c.watch.show(self.watch.is_some());
         c.watch.hours = (self.watch.as_ref()).is_some_and(|w| w.time.seconds >= 3600.);
         let mut w = self.watch.take()?;
-        if w.loader.is_some() {
+        if !w.all() {
             let most = if w.ready() {
                 share(elapsed, w.idle)
             } else {
@@ -643,22 +531,24 @@ impl Game {
         };
         // As in play: between the last tick and the one before, but the view
         // is always the latest.
-        let last = w.samples.len() - 1;
-        let tick = (w.at.floor() as u32).saturating_sub(w.first) as usize;
-        let i = tick.clamp(0, last);
-        let part = (w.at - f64::from(w.first) - i as f64).clamp(0., 1.) as f32;
-        let before = i.checked_sub(1).and_then(|i| w.samples.get(i));
-        let Some(s) = w.samples.get(i) else { return };
+        let now = w.tick(w.at);
+        let part = (w.at - f64::from(now)).clamp(0., 1.) as f32;
+        let i = w.part(now);
+        let before = now.checked_sub(1).and_then(|t| w.parts[i].sample(t));
+        let Some(s) = w.parts[i].sample(now) else {
+            return;
+        };
         self.player = s.player;
         self.prev = before.filter(|_| !s.jump).map_or(s.player, |b| b.player);
-        let [pitch, yaw] = w.looks.at(w.at);
+        // Where one stretch follows another, the hand's way on is in the second.
+        let i = w.part(now + 1);
+        let [pitch, yaw] = w.parts[i].looks.at(w.at);
         w.angles = [
             pitch - s.turn[0] * (1. - part),
             (yaw - s.turn[1] * (1. - part)) % 360.,
         ];
         [self.player.pitch, self.player.yaw] = w.angles;
         self.render_alpha = part;
-        let now = w.first + i as u32;
         w.posed = Some(w.at);
         if std::mem::take(&mut w.flown) || w.shown != Some(now) {
             s.local.apply(self);
@@ -666,13 +556,13 @@ impl Game {
         if w.shown != Some(now) {
             self.live_turn = None;
             self.hud_revision = self.hud_revision.wrapping_add(1);
-            let from = w
-                .shown
-                .filter(|&old| old < now)
-                .map_or(0, |old| (old + 1).saturating_sub(w.first) as usize);
+            let old = w.shown.filter(|&old| old < now && now - old <= 512);
             // A seek or a teleport: nothing leads from there to here.
-            let mut jumped = |i| w.samples.get(i).is_none_or(|s| s.jump);
-            if from == 0 || i - from > 512 || (from..=i).any(&mut jumped) {
+            let mut jumped = |t| {
+                let i = w.part(t);
+                w.parts[i].sample(t).is_none_or(|s| s.jump)
+            };
+            if old.is_none_or(|old| (old + 1..=now).any(&mut jumped)) {
                 self.reset_strafe();
             }
             w.shown = Some(now);
@@ -685,7 +575,7 @@ impl Game {
     fn step_drawn(&mut self, replay: &Replay, pos: V) {
         let old = self.player;
         let way = add(pos, scale(old.pos, -1.));
-        let warp = dot(way, way) > 256. * 256.;
+        let warp = file::far(old.pos, pos);
         self.prev = old;
         self.cmd = replay.cmd;
         self.ticks += 1;

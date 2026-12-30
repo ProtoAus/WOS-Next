@@ -4,16 +4,20 @@
 //! time and device, next to what the movement got from them. Loading a save or
 //! rewinding takes the recording back to that moment and goes on from there.
 //! Files stay on this computer. Nothing typed into the console or a menu is
-//! ever recorded.
+//! ever recorded. The run so far goes to the disk every few seconds, so that
+//! hours of it survive a crash.
 pub mod check;
 mod data;
 pub mod file;
+pub mod snap;
 #[cfg(test)]
 pub(in crate::play) mod tests;
 mod writer;
 
 use super::{
-    Cmd, Game, Player, look_settings,
+    Cmd, Game, Player,
+    history::Local,
+    look_settings,
     saves::file::{Carried, Head},
     turn,
 };
@@ -23,12 +27,14 @@ use crate::{
     pack::*,
     video::Event,
 };
-use file::{Item, Run, Split, Time, Trace, rules};
+use file::{Item, Pace, Run, Split, Time, Trace, rules};
+use snap::Snap;
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
-pub use writer::Job;
+pub use writer::{Job, own};
 
 unsafe extern "C" {
     fn motion_carried(out: *mut f32) -> i32;
@@ -39,6 +45,14 @@ unsafe extern "C" {
 /// rewind goes back no further either.
 const LEAD: u32 = 667;
 const MARK: u32 = 64;
+/// A snapshot about once a minute. Each is half a kilobyte.
+const SNAP: u32 = 4096;
+/// Ticks between two writings of the run so far: five seconds.
+const LIVE: u64 = 333;
+/// Seconds on the clock. A shorter run is nothing to go back to after a crash.
+const WORTH: f64 = 20.;
+/// Its name in the folder of the runs. Only there after a crash.
+pub const LIVE_FILE: &str = "live.run";
 
 #[derive(Default)]
 pub struct Recorder {
@@ -55,11 +69,16 @@ pub struct Recorder {
     player: String,
     before: Attempt,
     finished: bool,
+    // When the run so far was last written, if that file is still there.
+    live: Option<u64>,
     // System number and name, asked once per map: a name costs a call.
     known: Vec<(bool, u32, String)>,
     pub writer: writer::Writer,
     #[cfg(test)]
     pub last_kept: Option<Run>,
+    /// Ticks from one snapshot to the next.
+    #[cfg(test)]
+    pub snap_every: Option<u32>,
 }
 
 /// As the reader will have it, so only surprises are written.
@@ -71,6 +90,7 @@ struct State {
     rules: Option<[f32; 9]>,
     from: Option<u8>,
     trace: Trace,
+    pace: Pace,
     /// Bytes up to the end of the last stage.
     split: usize,
     /// A finished run is in it. The next one gets its own.
@@ -128,19 +148,26 @@ impl Tape {
     /// The recording beside a save, if it is the one that was made with it.
     pub fn read(path: &Path, wanted: (usize, u32)) -> Option<Self> {
         let run = Run::read(path).ok()?;
-        ((run.data.len(), run.ticks) == wanted).then(|| Self {
+        ((run.data.len(), run.ticks) == wanted).then(|| Self::of(run))
+    }
+    pub fn of(run: Run) -> Self {
+        Self {
             id: 0,
             state: State::default(),
             last: 0,
-            mute: wanted.0 == 0,
+            mute: run.data.len() == 0,
             kept: run.splits.len(),
             run,
-        })
+        }
     }
     fn put(&mut self, item: Item) {
-        if !self.mute {
-            item.put(self.run.data.tail());
+        if self.mute {
+            return;
         }
+        if let Some(us) = item.us() {
+            self.state.pace.time(self.run.ticks, us);
+        }
+        item.put(self.run.data.tail());
     }
     /// Microseconds since the last stamp. A late event may go back a little.
     fn stamp(&mut self, at: u64) -> i64 {
@@ -154,7 +181,20 @@ impl Tape {
     }
     fn silence(&mut self) {
         self.mute = true;
-        self.run.data = data::Data::default();
+        self.run.truncate(0);
+    }
+    fn snap(&self, p: &Player, local: Local) -> Snap {
+        let ticks = self.run.ticks;
+        Snap {
+            at: self.run.data.len(),
+            ticks,
+            player: *p,
+            carried: carried().0,
+            local: local.counted(ticks.into()),
+            look: self.state.look.unwrap_or_default(),
+            trace: self.state.trace,
+            pace: self.state.pace.from(ticks),
+        }
     }
     /// How many parts the run, or only its current stage, was flown in.
     fn parts(&self, kind: Kind, stage: bool) -> u32 {
@@ -215,7 +255,7 @@ impl Recorder {
         }
     }
 
-    fn keep(&mut self, run: Run) {
+    pub fn keep(&mut self, run: Run) {
         #[cfg(test)]
         {
             self.last_kept = Some(run.clone());
@@ -224,7 +264,7 @@ impl Recorder {
     }
 
     /// Stages completed in a run that goes nowhere from here still count.
-    fn leave(&mut self) {
+    pub fn leave(&mut self) {
         let Some(t) = &mut self.tape else { return };
         let Some(last) = t.run.splits.last().filter(|_| t.run.splits.len() > t.kept) else {
             return;
@@ -232,7 +272,7 @@ impl Recorder {
         let ticks = last.tick;
         let mut run = t.run.clone();
         run.player.clone_from(&self.player);
-        run.data.truncate(t.state.split.min(run.data.len()));
+        run.truncate(t.state.split.min(run.data.len()));
         run.ticks = ticks;
         run.cuts.retain(|&c| c <= ticks);
         t.kept = t.run.splits.len();
@@ -242,10 +282,19 @@ impl Recorder {
     /// The player was put somewhere else, or what follows has no time.
     pub fn stop(&mut self, tick: u64) {
         self.leave();
+        self.settled();
         self.finished = false;
         if let Some(t) = self.tape.take() {
             self.old.push((tick, t));
         }
+    }
+
+    /// No crash can take anything from here on: the run is over or given up.
+    fn settled(&mut self) {
+        if let Some(dir) = self.dir.as_ref().filter(|_| self.live.is_some()) {
+            self.writer.send(Job::Live(None, dir.join(LIVE_FILE)));
+        }
+        self.live = None;
     }
 
     pub fn mark(&self) -> Option<Mark> {
@@ -278,7 +327,7 @@ impl Recorder {
         };
         self.old.retain(|(_, t)| t.id < m.id);
         if !t.mute {
-            t.run.data.truncate(m.len);
+            t.run.truncate(m.len);
         }
         t.run.ticks = m.ticks;
         t.run.splits.truncate(m.splits);
@@ -315,6 +364,10 @@ impl Recorder {
                 t.state = State {
                     view: *p,
                     trace: Trace::at(p.pos),
+                    pace: Pace {
+                        tick: t.run.ticks,
+                        late: 0,
+                    },
                     ..State::default()
                 };
             }
@@ -372,10 +425,13 @@ impl Recorder {
     }
     /// A copy up to here. The recording itself goes on.
     fn so_far(&self, p: &Player) -> Option<Run> {
+        Some(self.copied(p)?.run)
+    }
+    fn copied(&self, p: &Player) -> Option<Tape> {
         let mut tape = self.tape.clone()?;
         tape.mark(self.now, p);
         tape.run.player.clone_from(&self.player);
-        Some(tape.run)
+        Some(tape)
     }
 }
 
@@ -500,6 +556,7 @@ impl Game {
         }
         if tape.run.data.len() > file::LONGEST - 1024 {
             r.leave();
+            r.settled();
             r.tape.as_mut().unwrap().silence();
             return;
         }
@@ -545,6 +602,8 @@ impl Game {
                 r.writer.send(Job::Pack(piece));
             }
         }
+        self.snapshot();
+        let r = &mut self.record;
         let Some(course) = self.course.as_ref().filter(|_| !self.noclip) else {
             return;
         };
@@ -598,11 +657,49 @@ impl Game {
         t.kept = t.run.splits.len();
         t.state.done = true;
         r.keep(run);
+        r.settled();
         // A stage goes on into the next one. The course is over.
         if a.over() {
             r.stop(tick);
             r.finished = true;
         }
+    }
+
+    /// After a tick: what a viewer can begin with, and what a crash leaves.
+    fn snapshot(&mut self) {
+        let Some(a) = self.course.as_ref().map(|c| c.attempt()) else {
+            return;
+        };
+        let p = self.player;
+        let Some(t) = self.record.tape.as_ref().filter(|t| !t.mute) else {
+            return;
+        };
+        let last = t.run.snaps.last().map_or(0, |s| s.ticks);
+        let every = SNAP;
+        #[cfg(test)]
+        let every = self.record.snap_every.unwrap_or(every);
+        // The mover alone knows that it is on a ramp, and the map's triggers
+        // what they are waiting for. A moment without that is never far.
+        if t.run.ticks - last >= every && p.boarding == 0 && carried().1 {
+            let snap = t.snap(&p, Local::from_game(self));
+            let t = self.record.tape.as_mut().unwrap();
+            t.run.snaps.push(Arc::new(snap));
+        }
+        let (tick, r) = (self.ticks, &self.record);
+        let due = r.live.is_none_or(|t| tick.abs_diff(t) >= LIVE);
+        let worth = a.running() && a.kinds()[0] != Kind::Practice;
+        if !due || !worth || a.clock().is_none_or(|t| t < WORTH) {
+            return;
+        }
+        let Some(dir) = &r.dir else { return };
+        let path = dir.join(LIVE_FILE);
+        let local = Local::from_game(self);
+        let Some(mut tape) = r.copied(&p) else { return };
+        // The last one is where to go on.
+        tape.run.snaps.push(Arc::new(tape.snap(&p, local)));
+        let r = &mut self.record;
+        r.writer.send(Job::Live(Some(tape.run), path));
+        r.live = Some(tick);
     }
 
     pub(super) fn record_keep(&mut self) -> Result<String> {

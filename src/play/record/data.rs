@@ -5,6 +5,7 @@
 use crate::{pack::*, zstd};
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{
         Arc, LazyLock, Mutex, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
@@ -13,7 +14,7 @@ use std::{
 };
 
 /// A piece is full at this size.
-const FULL: usize = 1 << 20;
+const FULL: usize = 1 << 19;
 /// The most a file may claim for one: a whole recording of the older formats.
 pub const PIECE: usize = 65 << 20;
 
@@ -26,6 +27,8 @@ pub struct Piece {
     pub name: String,
     pub len: usize,
     body: Mutex<Body>,
+    /// Where it is on the disk, if it is.
+    pub home: Mutex<Option<PathBuf>>,
 }
 
 /// Pieces read from disk that are still in use, by name: many saves of one run
@@ -55,14 +58,17 @@ impl Piece {
             name: name(),
             len: raw.len(),
             body: Mutex::new(Body::Raw(Arc::new(raw))),
+            home: Mutex::default(),
         }
     }
     /// From a file: packed if that is shorter than the piece.
-    pub fn stored(name: Option<&str>, len: usize, bytes: Vec<u8>) -> Arc<Self> {
+    pub fn stored(file: Option<(&str, PathBuf)>, len: usize, bytes: Vec<u8>) -> Arc<Self> {
         let bytes = Arc::new(bytes);
+        let (name, home) = file.unzip();
         let piece = Arc::new(Self {
             name: name.map_or_else(self::name, str::to_owned),
             len,
+            home: Mutex::new(home),
             body: Mutex::new(if bytes.len() < len {
                 Body::Packed(bytes)
             } else {
@@ -190,10 +196,29 @@ impl From<Vec<u8>> for Data {
 #[derive(Default)]
 pub struct Spot {
     piece: usize,
+    /// Bytes of the pieces before that one, and of it.
+    before: usize,
     at: usize,
     bytes: Option<Arc<Vec<u8>>>,
 }
 impl Spot {
+    pub fn at(data: &Data, at: usize) -> Self {
+        let (mut piece, mut before) = (0, 0);
+        while let Some(p) = data.sealed.get(piece).filter(|p| before + p.len <= at) {
+            before += p.len;
+            piece += 1;
+        }
+        Self {
+            piece,
+            before,
+            at: at - before,
+            bytes: None,
+        }
+    }
+    /// Bytes read so far.
+    pub fn pos(&self) -> usize {
+        self.before + self.at
+    }
     /// What is left of the piece it is in. None at the end.
     pub fn rest<'a>(&'a mut self, data: &'a Data) -> Result<Option<&'a [u8]>> {
         loop {
@@ -207,6 +232,7 @@ impl Spot {
             }
             *self = Self {
                 piece: self.piece + 1,
+                before: self.before + len,
                 ..Self::default()
             };
         }
