@@ -41,6 +41,7 @@ pub struct FrameProfile {
     omitted: usize,
     modes: [usize; 3],
     direct: usize,
+    driver: Vec<[u64; 5]>,
 }
 impl FrameProfile {
     pub fn new(limit: usize) -> Self {
@@ -51,7 +52,36 @@ impl FrameProfile {
             omitted: 0,
             modes: [0; 3],
             direct: 0,
+            driver: vec![],
         }
+    }
+    /// Rows of `Video::driver_times`, some of them seen before.
+    pub fn driver_times(&mut self, rows: Vec<[u64; 5]>) {
+        let last = self.driver.last().map_or(0, |row| row[0]);
+        if self.driver.len() < MAX_FRAMES {
+            self.driver.extend(rows.into_iter().filter(|r| r[0] > last));
+        }
+    }
+    /// How long the picture of a mouse movement takes, and how evenly frames
+    /// start and finish: the driver's clock, not ours. The first quarter,
+    /// where everything settles, doesn't count.
+    fn report_driver(&self) {
+        let rows = &self.driver[self.driver.len() / 4..];
+        let pairs = rows.windows(2).filter(|w| w[1][0] == w[0][0] + 1);
+        let gaps = |at: usize| {
+            pairs
+                .clone()
+                .map(move |w| w[1][at] as f64 - w[0][at] as f64)
+        };
+        let delay = |to: usize| rows.iter().map(move |r| r[to] as f64 - r[1] as f64);
+        println!(
+            "latency {{\"frames\":{},\"ms\":{{{},{},{},{}}}}}",
+            rows.len(),
+            spread("mouse_to_handover", delay(2)),
+            spread("mouse_to_picture", delay(4)),
+            spread("between_starts", gaps(1)),
+            spread("between_pictures", gaps(4)),
+        );
     }
     pub fn record(&mut self, frame: usize, work: Work, visibility: f64, ticks: u32) {
         self.previous = Some((frame, work, visibility, ticks));
@@ -109,6 +139,9 @@ impl FrameProfile {
         });
     }
     pub fn report(mut self) {
+        if self.driver.len() > 100 {
+            self.report_driver();
+        }
         let samples = &mut self.samples;
         let n = samples.len();
         let index: usize = samples.iter().map(|s| s.index_bytes).sum();
@@ -152,4 +185,23 @@ impl FrameProfile {
             println!("}}}}");
         }
     }
+}
+/// Microseconds in, milliseconds out.
+fn spread(name: &str, values: impl Iterator<Item = f64>) -> String {
+    let mut v: Vec<f64> = values.map(|us| us / 1000.).collect();
+    v.sort_unstable_by(f64::total_cmp);
+    let n = v.len().max(1) as f64;
+    let mean = v.iter().sum::<f64>() / n;
+    let around = (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n).sqrt();
+    let at = |part: f64| {
+        v.get((v.len() as f64 * part) as usize)
+            .copied()
+            .unwrap_or(0.)
+    };
+    format!(
+        "\"{name}\":{{\"mean\":{mean:.3},\"deviation\":{around:.3},\"p50\":{:.3},\"p99\":{:.3},\"max\":{:.3}}}",
+        at(0.5),
+        at(0.99),
+        v.last().copied().unwrap_or(0.)
+    )
 }

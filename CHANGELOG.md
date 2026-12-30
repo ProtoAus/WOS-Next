@@ -6,6 +6,9 @@
 - One water level is mirrored at a time, the largest in view. Water hidden behind walls costs nothing.
 - Cubemap reflections now fit the room they were taken in, so they stay in place on floors and walls as you move. The size of each room is measured while the map loads. Cubemaps without a clear room stay as they were. `r_cubeparallax 0` turns this off.
 - The sea in a 3D sky no longer turns white.
+- The mouse is read as late as possible before each frame. Finished frames no longer wait in a queue behind others, at the same FPS and on any graphics card: a movement is in the picture about 40% sooner without a frame cap, in less than half the time when the card is at its limit, and with vsync on it reaches the screen more than a whole refresh sooner. `r_lowlatency 0` turns this off; 2 draws only one frame at a time, a little quicker still for about 10% fewer FPS.
+- `fps_max` keeps an exact beat. 300 is 300 and no longer 298, and a late frame doesn't move the ones after it.
+- `--late-input` is gone: `r_lowlatency` does more and is on by default. `--profile-frames` also reports how long the picture of a mouse movement takes on NVIDIA cards.
 - No more dark patches in water seen from above. A pool has one face for the view from above and one for the view from below; each now shows only on its own side.
 - Models on surf_anubis are as bright as in World of Surf 0.2.22. Lamps that fade slowly with distance were counted as if they faded fast, which left models in some rooms up to 30% too dark.
 - Icicles and other refracting models no longer look inside-out, and no longer vanish behind a glass ramp they hang in front of. They keep depth like solid models and are drawn before everything else that is see-through.
@@ -41,7 +44,7 @@
 
 - Unprofiled local Source maps now start in untimed Free play, not a camera, regardless of their filename. Added standing and crouch collision for the supported legacy map. R restarts, V toggles noclip and `--preview` still offers free flight. Moving solids, complex I/O and full course progression are not guaranteed. Native practice retains its revision checks.
 - Free play checks for a floor, headroom and teleport volumes before choosing a spawn. You can land on terrain and start platforms made of solid models. These are approximate floors, not full prop physics. Collision queries now skip unrelated trigger volumes.
-- Updated glass blending, model lighting near lamps and smoke on authored fires. `--profile-frames` reports individual waits and submission costs; `--late-input` is opt-in.
+- Updated glass blending, model lighting near lamps and smoke on authored fires. `--profile-frames` reports individual waits and submission costs.
 - Console, map list and bindings now share draggable, resizable windows and a title bar. Double-click to maximize or restore. Text uses the original WOS fonts at framebuffer resolution. Config saves omit redundant `bindslot` lines.
 - Turn binds move the camera smoothly between fixed ticks. The strafe bar follows measured yaw travel and uses separate ground, air and ramp targets. Centered splits, top-left FPS, a stacked frame budget, frame-time lows and a roomier local tick display. Panels close the gap when FPS is off. `net_graph` shows IN on the left and OUT on the right. `hud_bg_alpha` adjusts HUD backgrounds independently of text and indicators.
 - Updated prop lighting, glow sprites and proximity-driven portal materials. Added one-sided BSP rendering, distance sorting for visible translucent groups, and no world or sky fog outside valid clusters.

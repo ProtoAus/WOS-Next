@@ -6,6 +6,7 @@ use residency::Image;
 use std::{
     ffi::{CString, c_char, c_void},
     rc::Rc,
+    time::Duration,
 };
 #[repr(C)]
 struct Shader {
@@ -119,6 +120,12 @@ unsafe extern "C" {
     ) -> i32;
     fn gpu_canvas(size: *mut u32);
     fn gpu_wait_before_input() -> i32;
+    fn gpu_follow_frames(on: i32);
+    fn gpu_wait_done() -> i32;
+    fn latency_open(measure: i32);
+    fn latency_shown(ns: u64) -> i32;
+    fn latency_mark(drawing: i32);
+    fn latency_times(out: *mut [u64; 5]) -> i32;
     fn gpu_event(out: *mut Event) -> i32;
     fn gpu_ticks_ns() -> u64;
     fn gpu_focus(console: i32);
@@ -130,6 +137,10 @@ pub fn device(keyboard: bool, id: u32) -> Option<String> {
     let known = unsafe { gpu_device(keyboard.into(), id, name.as_mut_ptr(), 96) } != 0;
     let name = name.split(|&b| b == 0).next()?;
     (known && !name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned())
+}
+/// Before the window opens. `measure` lets the driver note its own times.
+pub fn prepare(measure: bool) {
+    unsafe { latency_open(measure.into()) }
 }
 pub fn ticks_ns() -> u64 {
     unsafe { gpu_ticks_ns() }
@@ -302,6 +313,29 @@ impl Video {
             unsafe { gpu_wait_before_input() } != 0,
             "swapchain wait failed",
         )
+    }
+    pub fn follow_frames(&mut self, on: bool) {
+        unsafe { gpu_follow_frames(on.into()) }
+    }
+    /// Until the card has finished the last frame.
+    pub fn wait_done(&mut self) -> Result<()> {
+        check(unsafe { gpu_wait_done() } != 0, "frame wait failed")
+    }
+    /// Until the last frame is on the screen. False if that can't be known.
+    pub fn wait_shown(&mut self, most: Duration) -> bool {
+        unsafe { latency_shown(most.as_nanos() as u64) != 0 }
+    }
+    /// For measuring: a frame reads its controls, or starts to draw.
+    pub fn mark(&self, drawing: bool) {
+        unsafe { latency_mark(drawing.into()) }
+    }
+    /// The driver's times of the last 64 frames in microseconds: number,
+    /// controls read, handed over, card starts, card is done.
+    pub fn driver_times(&self) -> Vec<[u64; 5]> {
+        let mut rows = vec![[0; 5]; 64];
+        let n = unsafe { latency_times(rows.as_mut_ptr()) };
+        rows.truncate(n as usize);
+        rows
     }
     pub fn event(&self) -> Option<Event> {
         let mut ev = unsafe { std::mem::zeroed() };

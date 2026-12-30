@@ -65,6 +65,9 @@ def probe(sock, game, log, again):
     if os.environ.get('WOS_CONSOLE_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/console_cost.py')['check'](game, log, keys)
+    if os.environ.get('WOS_PACE_CHECK') == '1':
+        import runpy
+        return runpy.run_path('tests/pacing.py')['check'](game, log, keys)
     if os.environ.get('WOS_REUSE_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/reuse.py')['check'](game, log, keys, wait)
@@ -220,6 +223,10 @@ if __name__ == '__main__':
             cost['prepare']()
             args[-1] = cost['SETTINGS']
             args += ['--frames', '1000000', '--map', 'surf_anubis']
+        if os.environ.get('WOS_PACE_CHECK') == '1':
+            import runpy
+            args[-1] = runpy.run_path('tests/pacing.py')['SETTINGS']
+            args += ['--frames', '1000000', '--map', 'surf_anubis', '--profile-frames']
         if os.environ.get('WOS_VALIDATE') == '1':
             args.append('--validate')
 

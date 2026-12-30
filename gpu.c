@@ -405,6 +405,26 @@ int gpu_wait_before_input(void) {
   REQUIRE(SDL_WaitForGPUSwapchain(dev, win));
   return 1;
 }
+// Keep a fence of the frame handed over last, for gpu_wait_done.
+static SDL_GPUFence *last_frame;
+static bool follow;
+static void forget_last(void) {
+  if (last_frame)
+    SDL_ReleaseGPUFence(dev, last_frame);
+  last_frame = NULL;
+}
+void gpu_follow_frames(int on) {
+  follow = on;
+  if (!on)
+    forget_last();
+}
+// Until the card has finished the frame handed over last.
+int gpu_wait_done(void) {
+  if (last_frame)
+    REQUIRE(SDL_WaitForGPUFences(dev, true, &last_frame, 1));
+  forget_last();
+  return 1;
+}
 void gpu_canvas(Uint32 *size) {
   int w, h;
   if (SDL_GetWindowSizeInPixels(win, &w, &h) && w >= 720 && h >= 480 &&
@@ -1103,11 +1123,14 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
   if (out)
     out->encode = recorded - copied;
   if (!shot) {
-    if (out && f->queue && pending < COUNT(outstanding)) {
+    if (out && f->queue && !follow && pending < COUNT(outstanding)) {
       SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
       REQUIRE(fence);
       outstanding[pending].fence = fence;
       outstanding[pending++].sent = SDL_GetTicksNS();
+    } else if (follow) {
+      forget_last();
+      REQUIRE(last_frame = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd));
     } else {
       REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
     }
@@ -1194,6 +1217,7 @@ void gpu_close(void) {
   if (dev) {
     gpu_abort();
     SDL_WaitForGPUIdle(dev);
+    forget_last();
     retire(false, NULL);
     for (unsigned i = 0; i < BUFFERS; i++)
       release_stream(&streams[i]);

@@ -33,14 +33,21 @@ fn main() {
     let out = env::var("OUT_DIR").unwrap();
     println!("cargo:rustc-env=MOTION_ID={}", motion_id());
     for path in [
-        "build.rs", "io.c", "gpu.c", "audio.c", "bridge.h", "shaders", "motion",
+        "build.rs",
+        "io.c",
+        "gpu.c",
+        "latency.c",
+        "audio.c",
+        "bridge.h",
+        "shaders",
+        "motion",
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
     if env::var_os("CARGO_FEATURE_GOOSE").is_some() {
         goose(&out);
     }
-    let files = ["io", "gpu", "audio"];
+    let files = ["io", "gpu", "latency", "audio"];
     for f in &files {
         run(Command::new("cc").args([
             "-I/usr/include/freetype2",
@@ -60,6 +67,8 @@ fn main() {
         .args(files.iter().map(|f| format!("{out}/{f}.o"))));
     println!("cargo:rustc-link-search=native={out}");
     println!("cargo:rustc-link-lib=static=platform");
+    // SDL finds the Vulkan loader inside the program: latency.c.
+    println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol=vkGetInstanceProcAddr");
     for s in [
         "world.vert",
         "world.frag",

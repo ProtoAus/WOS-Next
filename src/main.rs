@@ -9,6 +9,7 @@ mod loading;
 mod maps;
 mod material;
 mod mounts;
+mod pace;
 mod pack;
 mod paths;
 mod play;
@@ -241,7 +242,7 @@ fn run() -> Result<()> {
     }
     if has("--help") {
         println!(
-            "Run without a map to open the picker. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--late-input] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
+            "Run without a map to open the picker. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
         );
         return Ok(());
     }
@@ -439,6 +440,7 @@ fn run() -> Result<()> {
     }
     files.retain(|k, _| matches!(k.as_str(), "1" | "5" | "10" | "@version"));
     let mut display_start = Instant::now();
+    video::prepare(has("--profile-frames"));
     let mut gpu = Video::new(
         &mut scene,
         has("--validate"),
@@ -550,17 +552,13 @@ fn run() -> Result<()> {
     let mut last_present = None;
     let mut sample_at = 0;
     let mut sample_ms = 0.;
-    // Wait for a presentation slot *before* sampling controls rather than
-    // leaving that entire stall between the simulation and submission. The
-    // SDL queue depth, event timestamps and simulation clock are unchanged.
-    let late_input = has("--late-input") && !still && poses.is_empty();
+    // Fixed views are for pictures and for measuring the card alone.
+    let playing = !still && poses.is_empty();
+    let mut pace = pace::Pace::default();
+    let mut waited = Duration::ZERO;
     while !g.quit && frames < limit {
-        let wait = late_input && frames != 0 && !level.is_empty();
-        let waiting = (wait && frame_profile.is_some()).then(Instant::now);
-        if wait {
-            gpu.wait_before_input()?;
-        }
         let now = Instant::now();
+        gpu.mark(false);
         let t = (now - start).as_secs_f32();
         input.poll(|| gpu.event());
         c.resize(gpu.canvas());
@@ -733,6 +731,7 @@ fn run() -> Result<()> {
                     .to_string())
             )
         });
+        gpu.mark(true);
         let drawing = measured.then(Instant::now);
         if !gpu.render(&files, &mut scene, &view, &ui.verts, filename.as_deref())? {
             if let Some(p) = &mut frame_profile {
@@ -764,8 +763,10 @@ fn run() -> Result<()> {
             }
         }
         if let Some(p) = &mut frame_profile {
-            let pre_wait = waiting.map_or(0., |start| (now - start).as_secs_f64() * 1000.);
-            p.finish_interval(now, interval, pre_wait);
+            p.finish_interval(now, interval, waited.as_secs_f64() * 1000.);
+            if frames % 32 == 0 {
+                p.driver_times(gpu.driver_times());
+            }
         }
         frames += 1;
         if bench {
@@ -812,26 +813,28 @@ fn run() -> Result<()> {
         } else {
             c.num("cl_maxfps")
         };
-        let mut sleep = 0.;
         let target = if cap >= 1. {
-            Duration::from_secs_f32(1. / cap)
+            Duration::from_secs_f64(1. / f64::from(cap))
         } else {
             Duration::ZERO
         };
         if let Some(w) = &mut g.watch {
             w.frame_took(target, now.elapsed());
         }
-        if let Some(left) = target.checked_sub(now.elapsed()) {
-            let delay = measured.then(Instant::now);
-            std::thread::sleep(left);
-            sleep = telemetry::since(delay);
-        }
+        let resting = measured.then(Instant::now);
+        let low = if playing && !level.is_empty() {
+            c.num("r_lowlatency") as u8
+        } else {
+            0
+        };
+        waited = pace.wait(&mut gpu, target, view.vsync, low)?;
+        let sleep = (telemetry::since(resting) - waited.as_secs_f64() * 1000.).max(0.);
         if let Some(driver) = gpu.metrics {
             let input = ui_start.unwrap().duration_since(now).as_secs_f64() * 1000. - sim;
             if profile && frames <= 3 {
                 startup_samples.push((frames, input, render, driver));
             }
-            let sample = telemetry::Work {
+            let mut sample = telemetry::Work {
                 input: input.max(0.),
                 sim,
                 ui: ui_ms,
@@ -846,6 +849,8 @@ fn run() -> Result<()> {
             if let Some(p) = &mut frame_profile {
                 p.record(frames, sample, gpu.visibility_ms, frame.ticks);
             }
+            // The HUD counts every wait for the card or the screen together.
+            sample.driver.acquire += waited.as_nanos() as u64;
             telemetry.submit(sample, interval, [cap, view.vsync as u8 as f32]);
         }
     }
@@ -853,6 +858,7 @@ fn run() -> Result<()> {
         telemetry.report();
     }
     if let Some(p) = frame_profile {
+        pace.report();
         p.report();
     }
     for (frame, input, render, d) in startup_samples {
@@ -932,7 +938,6 @@ fn switch(level: &str, args: &[String]) -> Result<()> {
         "--history",
         "--cold-gpu",
         "--profile-frames",
-        "--late-input",
         "--load-profile",
         "--sound",
     ] {
