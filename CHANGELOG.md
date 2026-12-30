@@ -1,0 +1,72 @@
+# World of Surf Next — patch notes
+
+## Unreleased
+
+- All playable maps now use one P3042 Surf mover, including untimed Free play. Acceleration, jumps, ducking, ramp handling and noclip share the same rules. Map collision and trigger support still vary; the six reviewed revisions retain their native collision and practice features. Legacy v18/v24 inputs are diagnostic only: slope contacts, paths and teleports can change.
+- Static prop lighting uses the P3040 lamp model at map load. Builds now require the pinned collision subset; see README.md for the one-time preparation step.
+- Fixed the Linux motion build for checkout and Cargo output paths containing spaces.
+
+- Opposing movement and turn binds now use the most recent press. Hold A, press D, then let go of D to resume A. `cl_idrive 0` restores mutual cancellation.
+- The first successful jump of a main or stage start releases W (or your other forward binds) after takeoff. Tap forward again to use it in the air. In untimed Free play this resets on restart. `run_prestrafe 0` disables it.
+
+- Unprofiled local Source maps now start in untimed Free play, not a camera, regardless of their filename. Added standing and crouch collision for the supported legacy map. R restarts, V toggles noclip and `--preview` still offers free flight. Moving solids, complex I/O and full course progression are not guaranteed. Native practice retains its revision checks.
+- Free play checks for a floor, headroom and teleport volumes before choosing a spawn. You can land on terrain and start platforms made of solid models. These are approximate floors, not full prop physics. Collision queries now skip unrelated trigger volumes.
+- Updated glass blending, model lighting near lamps and smoke on authored fires. `--profile-frames` reports individual waits and submission costs; `--late-input` is opt-in.
+- Console, map list and bindings now share draggable, resizable windows and a title bar. Double-click to maximize or restore. Text uses the original WOS fonts at framebuffer resolution. Config saves omit redundant `bindslot` lines.
+- Turn binds move the camera smoothly between fixed ticks. The strafe bar follows measured yaw travel and uses separate ground, air and ramp targets. Centered splits, top-left FPS, a stacked frame budget, frame-time lows and a roomier local tick display. Panels close the gap when FPS is off. `net_graph` shows IN on the left and OUT on the right. `hud_bg_alpha` adjusts HUD backgrounds independently of text and indicators.
+- Updated prop lighting, glow sprites and proximity-driven portal materials. Added one-sided BSP rendering, distance sorting for visible translucent groups, and no world or sky fog outside valid clusters.
+
+- Water, tinted glass, glowing signs, lamp sprites, detail pictures, blended ground and bumpy walls have new shading code. Deep water, coloured panes and distant lamps can look slightly different. Glowing signs without a scroll setting now stand still.
+- OpenSSL is no longer needed to build or run. Maps and textures are identified by the same SHA-256 sums as before.
+- Added copyright, licence and trademark notes, and the missing font copyright lines.
+
+- `--trace` now records movement immediately before triggers in `logs/ticks-before.csv`. The existing `logs/ticks.csv` still records the result after triggers. Both files describe the same simulation steps, including teleports.
+
+The two alpha builds below were private tests and have been withdrawn.
+
+## v0.1.0-alpha.2 — Portable Linux build
+
+- Extract `WOS-Next/` to a writable folder. Launch `wosnext` with no arguments to open the map picker. Put trusted `.bsp` files in `maps/` and press **F5** to refresh. No legacy client, map manifest or default map is required.
+- Linux packages include fonts. Settings, cache, logs and F9 screenshots stay beside the executable, even when launched from a different directory.
+- Supported maps open in free flight. Six reviewed BSP versions also support movement; matching zone files in `maps/zones/local/` enable timing. Use `--preview` to force free flight. Maps and Steam content are not bundled.
+- Steam libraries are detected automatically. Missing external assets may leave placeholder textures. Use `--mounts` to check installed content.
+- Map loading now skips repeated lighting calculations when nearby samples have identical colour and direction data. This reduces CPU work without changing lightmap precision.
+
+## v0.1.0-alpha.1
+
+### Controls
+
+- Press **Esc → Key bindings** or **Esc → F2** to edit keyboard, mouse and wheel controls. The grouped list supports a primary key and two alternates per action, conflict confirmation, restore defaults and keyboard navigation. `keybinds` opens it from the console.
+
+### Practice and HUD
+
+- The timer now shows the current stage, checkpoints, previous stage time and cumulative split. Use `hud_timer` and `hud_timer_split` to adjust the display.
+- `zone_draw 1` shows course boundaries. Filter by zone type, bonus or distance.
+- Speed, energy and timer displays update on simulation changes instead of every render frame. Input indicators stay responsive between ticks. The network graph reports locally observed commands and movement updates, including lost time during stalls.
+
+### Map loading and rendering
+
+- Water uses scene depth for fog, checks refraction against nearby geometry and reflects on-screen surfaces. Missing off-screen detail still depends on the map's reflection probes.
+- Fire, embers and smokestacks now animate on the GPU. Smoke follows the map's wind, spread, size, colour and opacity settings. These effects use procedural textures.
+- LDR maps now retain 10 bits per lightmap channel without increasing atlas size. This improves low-light shading and directional detail. HDR maps keep their previous atlas encoding.
+- Props use the model’s illumination point and account for lights blocked by walls. Subtle dithering reduces banding in dim rooms. Translucent glass no longer darkens the scene twice through a single brush.
+- Unchanged HUD and menu frames reuse the previous overlay upload. Changing text or controls still redraws immediately.
+- Vulkan now skips a full-screen copy when the window and rendering formats and sizes match. Screenshots and scaled windows keep the previous copy path.
+- The optional Goose loader spreads large meshes across workers and removes per-mesh reduction buffers when calculating visible bounds. Rust remains the default.
+- Interactive map switches keep the Vulkan device, window, pipelines and font. Shared textures can stay resident across levels. `--texture-cache-mib` sets the reuse budget (default 128, zero disables reuse). This is not a cap on total GPU memory.
+- Map loading now parallelizes BSP decompression, lightmaps, visibility, prop geometry and embedded texture preparation. The default uses up to four CPU threads. Use `--load-threads 1` to compare with serial loading.
+- Map switches check collision against the same BSP bytes as rendering before committing the new scene. A failed load keeps the old map and its practice slots. If new rewind storage cannot be reserved, movement stays available.
+- Held controller sticks must return to neutral after loading. Changing window focus during a load no longer loses the controller's focus state.
+- Fixed compressed static props near the end of a BSP being rejected when their decoded size exceeded the bytes left in the file.
+- Steam archive indexing reuses a path buffer. Embedded assets still take priority over installed content.
+- `--load-profile` reports loading phases, `--load-check` fingerprints the CPU scene, and `--materials` lists shader and parameter usage. The optional Goose kernels remain experimental; the default build uses Rust. See [loader checks](tests/loader/README.md).
+
+### Known limits
+
+- This is an offline development build. Practice support is narrower than map preview support. Visual matching and complete recorded-run verification are still in progress.
+- Switching maps pauses simulation. Active and incoming scenes temporarily coexist, so a switch can use more memory than a fresh load.
+
+## Earlier development builds
+
+- Added the Escape map picker, console, Steam library discovery, BSP previews and six offline practice maps.
+- Added practice slots, rewind, timestamped input, and optional controller and sound support (`--gamepad`, `--sound`).

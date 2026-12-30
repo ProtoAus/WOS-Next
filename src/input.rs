@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! SDL timestamps and the frame deadline share a nanosecond clock. Advance to
+//! each event before applying it: a late release must not cancel earlier ticks.
+mod gamepad;
+use crate::{console::Console, play::Game, telemetry, video::Event};
+pub use gamepad::Gamepad;
+use std::time::{Duration, Instant};
+
+const UNITS: u64 = 1_000_000;
+const TICK: u64 = telemetry::STEP.as_nanos() as u64 * UNITS;
+const LIMIT_NS: u64 = 250_000_000;
+const MAX_EVENTS: usize = 16_384;
+
+pub struct Input {
+    pending: Vec<Event>,
+    cursor: u64,
+    // Fixed point retains sub-nanosecond residue across arbitrary render splits.
+    partial: u64,
+}
+
+#[derive(Default)]
+pub struct Frame {
+    pub ticks: u32,
+    pub states: u32,
+    pub sim_ms: f64,
+    pub mouse: [f32; 2],
+    pub left: Duration,
+    pub elapsed: Duration,
+    pub cut: Duration,
+}
+
+impl Input {
+    pub fn new(now: u64) -> Self {
+        Self {
+            pending: Vec::with_capacity(128),
+            cursor: now,
+            partial: 0,
+        }
+    }
+
+    // Leave excess events in SDL's queue. Even a flood may not grow the
+    // engine's buffer without bound or silently discard key-up/focus loss.
+    pub fn poll(&mut self, mut next: impl FnMut() -> Option<Event>) {
+        while self.pending.len() < MAX_EVENTS {
+            let Some(e) = next() else { break };
+            self.pending.push(e);
+        }
+    }
+
+    pub fn frame(
+        &mut self,
+        now: u64,
+        c: &mut Console,
+        g: &mut Game,
+        measured: bool,
+        mut step: impl FnMut(&mut Game, &mut Console) -> bool,
+    ) -> Frame {
+        let mut frame = Frame::default();
+        if c.captured() {
+            g.gamepad.release();
+            g.release_turn(c);
+        }
+        let end = now.max(self.cursor);
+        // Timing and graph rates must observe the same SDL interval that
+        // was actually consumed by the scheduler, including event polling.
+        frame.elapsed = Duration::from_nanos(end - self.cursor);
+        let clipped = self.cursor.max(end.saturating_sub(LIMIT_NS));
+        frame.cut = Duration::from_nanos(clipped - self.cursor);
+        self.cursor = clipped;
+        let mut scale = speed(c);
+        // A tick at the exact event time closes the old interval. SDL FIFO
+        // order breaks ties; events delivered late never rewind simulation.
+        let mut events = self.pending.drain(..).map(Some).chain([None]);
+        while let Some(event) = events.next() {
+            let at = event.as_ref().map_or(end, |e| match e.timestamp {
+                0 => end,
+                t => t.clamp(self.cursor, end),
+            });
+            self.partial += (at - self.cursor) * scale;
+            self.cursor = at;
+            if self.partial >= TICK {
+                let mark = measured.then(Instant::now);
+                while self.partial >= TICK {
+                    self.partial -= TICK;
+                    let before = g.ticks;
+                    if !step(g, c) {
+                        g.quit = true;
+                        break;
+                    }
+                    frame.ticks += 1;
+                    frame.states += u32::from(g.ticks > before);
+                }
+                frame.sim_ms += telemetry::since(mark);
+            }
+            if g.quit {
+                break;
+            }
+            if let Some(e) = event {
+                if (9..=14).contains(&e.kind) {
+                    g.gamepad.event(&e, c.captured());
+                    if e.kind != 9 {
+                        continue;
+                    }
+                }
+                if e.kind == 5 && !c.captured() {
+                    // Keep looking responsive even on frames without a tick.
+                    // Apply each sample once, independently of frame grouping.
+                    if e.dx.is_finite() && e.dy.is_finite() {
+                        c.dx = e.dx;
+                        c.dy = e.dy;
+                        g.look(c);
+                        frame.mouse[0] += e.dx;
+                        frame.mouse[1] += e.dy;
+                    }
+                } else {
+                    c.event(&e);
+                    g.actions(c);
+                    g.release_turn(c);
+                    if g.quit {
+                        // A map command can precede focus, controller or close
+                        // events already polled from SDL in this same frame.
+                        if g.change.is_some()
+                            && events.flatten().any(|e| while_loading(&mut g.gamepad, &e))
+                        {
+                            g.change = None;
+                        }
+                        break;
+                    }
+                    if c.captured() {
+                        g.gamepad.release();
+                    }
+                    if c.captured() || e.kind == 9 {
+                        frame.mouse = [0.; 2];
+                    }
+                    scale = speed(c);
+                }
+            }
+        }
+        frame.left = Duration::from_nanos(self.partial / UNITS);
+        // The strafe meter samples the exact same partial view as the renderer.
+        g.render_alpha = frame.left.as_secs_f32() / telemetry::STEP.as_secs_f32();
+        frame
+    }
+}
+
+pub fn while_loading(gamepad: &mut Gamepad, event: &Event) -> bool {
+    gamepad.loading_event(event);
+    event.kind == 1 || (event.kind == 2 && event.name() == "F10")
+}
+
+fn speed(c: &Console) -> u64 {
+    (c.num("host_timescale").clamp(0.01, 5.) as f64 * UNITS as f64).round() as u64
+}
+
+#[cfg(test)]
+mod tests;

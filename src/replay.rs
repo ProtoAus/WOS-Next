@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! QA interchange: seed once, consume wire input only from then on. No position correction.
+use crate::{pack::*, play::*, scene::V};
+use std::{
+    fs::{self, File},
+    io::{BufRead, BufReader, BufWriter, Write},
+};
+#[derive(Clone, Copy)]
+pub struct Move {
+    p: f32,
+    y: f32,
+    buttons: i32,
+    moves: V,
+}
+pub struct Replay {
+    pub start: Player,
+    pub inputs: Vec<Move>,
+    version: i32,
+    track: usize,
+    leg: usize,
+    start_segment: usize,
+}
+impl Replay {
+    pub fn read(path: &str, level: &str) -> Result<Self> {
+        // The observer CSV is comparison data, never a playback source. For compatibility
+        // with the QA runner a CSV argument names the adjacent actual recording.
+        let rec = std::path::Path::new(path).with_extension("rec");
+        let file = File::open(rec)?;
+        check(file.metadata()?.len() <= 64 << 20, "recording too large")?;
+        let mut start = None;
+        let (mut track, mut leg, mut start_segment) = (0, 0, 0);
+        let mut version = None;
+        let mut map = false;
+        let mut clock = false;
+        let mut inputs = Vec::new();
+        let mut pending: Option<(i32, Move)> = None;
+        // Use packet horizons, including the pause that ends a joined segment. In particular,
+        // neither recorded positions nor the observer's tick count enter this calculation.
+        let advance =
+            |pending: &mut Option<(i32, Move)>, mt: i32, inputs: &mut Vec<Move>| -> Result<()> {
+                if let Some((old, m)) = pending.take() {
+                    let n = mt.checked_sub(old).ok_or("bad input clock")?;
+                    check(
+                        (0..=16).contains(&n) && inputs.len() < 1_000_000,
+                        "invalid tick duration",
+                    )?;
+                    inputs.extend(std::iter::repeat_n(m, n as usize));
+                }
+                Ok(())
+            };
+        for line in BufReader::new(file).split(b'\n') {
+            let row = line?;
+            let tag = row.split(|&b| b == b' ').next().unwrap_or_default();
+            if !matches!(
+                tag,
+                b"map"
+                    | b"movetickrate"
+                    | b"pmpin"
+                    | b"seed"
+                    | b"in"
+                    | b"inend"
+                    | b"pause"
+                    | b"track"
+                    | b"leg"
+                    | b"startseg"
+            ) {
+                continue;
+            }
+            let parts = std::str::from_utf8(&row)?
+                .split_ascii_whitespace()
+                .collect::<Vec<_>>();
+            let field = |i: usize| parts.get(i).copied().ok_or("missing recording field");
+            let num = |i| -> Result<f32> {
+                let x = field(i)?.parse::<f32>()?;
+                check(x.abs() <= 32768., "recording bound")?;
+                Ok(x)
+            };
+            let v = |i: usize| -> Result<V> { Ok([num(i)?, num(i + 1)?, num(i + 2)?]) };
+            match tag {
+                b"map" => {
+                    check(
+                        !map && field(1)? == level,
+                        "recording is for a different map or has duplicate map tags",
+                    )?;
+                    map = true;
+                }
+                b"movetickrate" => clock = num(1)? == 0.015,
+                b"track" => track = field(1)?.parse()?,
+                b"leg" => leg = field(1)?.parse()?,
+                b"startseg" => start_segment = field(1)?.parse()?,
+                b"pmpin" => {
+                    version = parts
+                        .iter()
+                        .find_map(|s| s.strip_prefix("pmsrcver="))
+                        .and_then(|s| s.parse::<i32>().ok())
+                }
+                b"seed" if start.is_none() => {
+                    start = Some(Player {
+                        pos: v(1)?,
+                        vel: v(4)?,
+                        grounded: num(7)? as i32,
+                        eye: 64.,
+                        ..Default::default()
+                    })
+                }
+                // Pause mt is the last packet's *start*. Its fourth field is the completed tick clock.
+                b"pause" => {
+                    let count = field(3)?
+                        .parse::<usize>()?
+                        .checked_sub(inputs.len())
+                        .ok_or("backward pause clock")?;
+                    check(
+                        count <= 16 && inputs.len() < 1_000_000,
+                        "invalid joined horizon",
+                    )?;
+                    let (_, m) = pending.take().ok_or("missing pause input")?;
+                    inputs.extend(std::iter::repeat_n(m, count));
+                }
+                b"inend" => advance(&mut pending, field(1)?.parse()?, &mut inputs)?,
+                b"in" => {
+                    let mt = field(2)?.parse()?;
+                    advance(&mut pending, mt, &mut inputs)?;
+                    let angle = |i| -> Result<f32> {
+                        let short = (num(i)? as f64 * (65536. / 360.) + 0.5).floor() as i32 as i16;
+                        Ok(short as f32 * (360. / 65536.))
+                    };
+                    let bits = field(10)?.parse::<i32>()?;
+                    let buttons = ((bits & 1) << 1) | ((bits & 2) << 2) | ((bits & 4) << 5);
+                    pending = Some((
+                        mt,
+                        Move {
+                            moves: v(4)?.map(f32::trunc),
+                            buttons,
+                            p: angle(7)?,
+                            y: angle(8)?,
+                        },
+                    ));
+                }
+                _ => {}
+            }
+        }
+        check(
+            map && clock && pending.is_none() && !inputs.is_empty(),
+            "expected complete 15ms inputs for this map",
+        )?;
+        let version = version.ok_or("missing movement version")?;
+        check([18, 24].contains(&version), "unsupported mover version")?;
+        let start = start.ok_or("missing seed")?;
+        eprintln!(
+            "Legacy v{version} input on the P3042 mover: paths and teleports can differ. Diagnostic playback only, not verification."
+        );
+        Ok(Self {
+            start,
+            inputs,
+            version,
+            track,
+            leg,
+            start_segment,
+        })
+    }
+    pub fn prepare(&self, g: &mut Game) -> Result<()> {
+        if g.course.is_some() {
+            let single = self.leg != 0 || self.track != 0;
+            g.place(self.track, self.leg.max(1), single)?;
+        }
+        Ok(())
+    }
+    pub fn apply(&self, i: usize, g: &mut Game) {
+        let cmd = self.command(i, g);
+        g.step(cmd);
+    }
+    fn command(&self, i: usize, g: &mut Game) -> Cmd {
+        if i == 0 {
+            g.restart();
+            g.player = self.start;
+            g.prev = self.start;
+            g.reset_readouts(Some((self.track, self.start_segment)));
+        }
+        let m = self.inputs[i];
+        g.player.pitch = m.p;
+        g.player.yaw = m.y;
+        let [forward, side, up] = m.moves;
+        Cmd {
+            forward,
+            side,
+            up,
+            jump: (m.buttons >> 1) & 1,
+            duck: (m.buttons >> 3) & 1,
+            walk: (m.buttons >> 7) & 1,
+            noclip: 0,
+            version: self.version,
+            ..g.cmd
+        }
+    }
+    pub fn dump(&self, g: &mut Game) -> Result<()> {
+        self.prepare(g)?;
+        fs::create_dir_all("logs")?;
+        let mut out = BufWriter::new(File::create("logs/ticks.csv")?);
+        let mut raw = BufWriter::new(File::create("logs/ticks-before.csv")?);
+        for csv in [&mut raw, &mut out] {
+            writeln!(
+                csv,
+                "tick,x,y,z,vx,vy,vz,ground,ducked,eye,teleports,speed,board,nx,ny,nz,ivx,ivy,ivz,grade,kept,loss,cost,angle"
+            )?;
+        }
+        let mut events = BufWriter::new(File::create("logs/boarding.txt")?);
+        let mut hud = BufWriter::new(File::create("logs/hud.csv")?);
+        writeln!(hud, "tick,speed,energy,enter,leave")?;
+        let mut count = 0;
+        let mut graded = 0;
+        for i in 0..self.inputs.len() {
+            // Observe both sides of the same trigger pass. Neither observation
+            // is used as input to the next tick; the live player advances once.
+            let cmd = self.command(i, g);
+            let mut before = Player::default();
+            g.step_observed(cmd, Some(&mut before), false);
+            count += (g.player.normal != [0.; 3]) as usize;
+            let bd = g.board.unwrap_or_default();
+            let mut enter = String::new();
+            let mut leave = String::new();
+            if bd.at == g.time() {
+                graded += 1;
+                enter = readout(bd.energy);
+                writeln!(
+                    events,
+                    "enter {i} h={} E={}",
+                    bd.horizontal, bd.absolute_energy
+                )?;
+            }
+            if let Some((at, h, relative, e)) = g.leave
+                && at == g.time()
+            {
+                leave = readout(relative);
+                if let Some(e) = e {
+                    writeln!(events, "leave {i} h={h} E={e}")?;
+                } else {
+                    writeln!(events, "leave {i} h={h} E=--")?;
+                }
+            }
+            writeln!(
+                hud,
+                "{i},{},{},{enter},{leave}",
+                readout(Some(g.speed())),
+                readout(g.relative_energy(g.cmd.gravity))
+            )?;
+            for (csv, p) in [(&mut raw, before), (&mut out, g.player)] {
+                let [x, y, z] = p.pos;
+                let [vx, vy, vz] = p.vel;
+                let [a, b, c] = p.normal;
+                let [u, v, w] = p.incoming;
+                let hit = (p.normal != [0.; 3]) as usize;
+                writeln!(
+                    csv,
+                    "{i},{x},{y},{z},{vx},{vy},{vz},{},{},{},{},{},{hit},{a},{b},{c},{u},{v},{w},{},{},{},{},{}",
+                    p.grounded,
+                    p.ducked,
+                    p.eye,
+                    p.teleports,
+                    p.speed(),
+                    bd.grade,
+                    bd.kept,
+                    bd.loss,
+                    bd.cost,
+                    bd.angle
+                )?;
+            }
+        }
+        raw.flush()?;
+        out.flush()?;
+        events.flush()?;
+        hud.flush()?;
+        if g.course.is_some() {
+            println!("{}", g.course_label);
+        }
+        println!(
+            "{} ticks; {count} raw contacts; {graded} board events; {} teleports; logs/ticks.csv logs/ticks-before.csv logs/hud.csv",
+            self.inputs.len(),
+            g.player.teleports
+        );
+        Ok(())
+    }
+}

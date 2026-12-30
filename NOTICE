@@ -1,0 +1,59 @@
+World of Surf Next
+Copyright (C) 2026 ProtoAus and contributors
+
+This program is free software; you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version. It comes without any warranty. See LICENSE.
+
+Not affiliated with or endorsed by Valve Corporation.
+
+Shared Surf simulation: motion/mover/ contains unchanged engine/common/
+mover.h, mover_*.c (P3042) and pm_stamina.h (P3034) from ProtoAus/ftequakers
+at patch-3042 (ae205f590093872806b90d1ca18972deb6b84cdf). See
+motion/mover.sha256. mover.h and pm_stamina.h carry no notice of their own;
+like the rest of that repository's engine they are GPL-2.0-or-later.
+These are the upstream clean-room replacements, not a claim about the
+whole game. The Next binding in motion/tick.c and the FTE and Rust map
+collision and trigger adapters are outside that set.
+
+Collision and utilities: the separately prepared FTE subset is pinned by
+motion/collision.sha256 at 6530f74b67fe5587725ff1106e9e60bc7ae30f37.
+This includes GPL engine and HL2 plugin code, not a clean-room rewrite.
+The plugin translation units also contain rendering code; only the required
+collision paths are linked.
+
+Light and sampling: these parts are adapted from ProtoAus/ftequakers. See them
+at patch-3040 (6530f74b67fe5587725ff1106e9e60bc7ae30f37):
+  shaders/world.frag: lightmap filter, light of maps without HDR light, glass
+    blending and reflection masks, from engine/shaders/vulkan/sys/
+    source_baked_light.h, source_ldrlight.h, source_linearblend.h and
+    source_world_env.h
+  src/scene.rs: page of three directional lights, from VBSP_BuildRNM in
+    plugins/hl2/mod_vbsp.c
+  src/scene/props/ramp.rs: light of models without baked light, from
+    VBSP_LightPointCubeEx in plugins/hl2/mod_vbsp.c
+The lamp code that patch-3040 replaced is not used.
+
+Prop lamps: src/scene/props/lamps.rs is a modified Rust adaptation (2026-12-29)
+of ProtoAus/ftequakers P3040 at 6530f74b67fe5587725ff1106e9e60bc7ae30f37:
+  plugins/hl2/vbsp_model_lamps.h
+  engine/shaders/vulkan/sys/model_lamps.h
+Next evaluates the lighting at load time rather than in a GPU lamp shader.
+
+New shading: shaders/surfaces.glsl (water, glass, glow, sprites) and
+shaders/layers.glsl (detail pictures, blended ground, bump light) were written
+new (2026-12-30) from descriptions of the wanted picture. They replace earlier
+shader lines that followed the FTE HL2 plugin's material shaders.
+
+Gameplay and UI logic is adapted from ProtoAus/WorldofSurf at
+67031a315fd235b3cf1f45dbd9f9ade05fa10423: sv_entities.qc, sv_player.qc,
+sv_timer.qc, cl_board.qc, cl_hud.qc, sh_strafe.qc, sh_ui.qc, sh_zones.qc and
+the default configuration.
+
+Preserve the upstream notices. For binary distribution provide the GPL licence
+and complete corresponding source including the exact collision subset, the
+mover, all modifications and build scripts; this notice is not a substitute.
+Roboto, Google Sans Code Medium and Bebas Neue are included under the SIL
+Open Font License 1.1. See assets/fonts/FONTS.md and assets/fonts/OFL.txt.
+Maps, recordings and other game assets are not included or licensed here.

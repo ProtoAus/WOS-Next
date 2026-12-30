@@ -1,0 +1,910 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+mod audio;
+mod console;
+mod course;
+#[cfg(feature = "goose")]
+mod goose;
+mod input;
+mod loading;
+mod maps;
+mod material;
+mod mounts;
+mod pack;
+mod paths;
+mod play;
+mod replay;
+mod scene;
+mod sha256;
+mod telemetry;
+mod transition;
+mod ui;
+mod video;
+use crate::{console::Console, pack::*, replay::Replay, scene::Scene, video::Video};
+use std::{
+    fs,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+fn opt<'a>(args: &'a [String], k: &str) -> Option<&'a str> {
+    args.iter()
+        .position(|x| x == k)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+}
+fn stats(timings: &[f64]) -> String {
+    if timings.is_empty() {
+        return "no frames".into();
+    }
+    let mut sorted = timings.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let n = sorted.len();
+    let mut result = format!(
+        "{} frames | {:.0} fps",
+        n,
+        1000. * n as f64 / sorted.iter().sum::<f64>()
+    );
+    for (label, q) in [("median", 0.5), ("p95", 0.95), ("p99", 0.99), ("worst", 1.)] {
+        result += &format!(
+            " | {label} {:.3} ms",
+            sorted[((n - 1) as f64 * q).round() as usize]
+        );
+    }
+    result
+}
+fn run() -> Result<()> {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    paths::init(&mut args)?;
+    let has = |k: &str| args.iter().any(|a| a == k);
+    paths::prepare()?;
+    let profile_load = has("--load-profile");
+    let threads = if has("--load-threads") {
+        opt(&args, "--load-threads")
+            .ok_or("missing --load-threads count")?
+            .parse::<usize>()?
+    } else {
+        0
+    };
+    loading::configure(threads, profile_load)?;
+    let cache_mib = if has("--texture-cache-mib") {
+        opt(&args, "--texture-cache-mib")
+            .ok_or("missing --texture-cache-mib size")?
+            .parse::<usize>()?
+    } else {
+        128
+    };
+    check(cache_mib <= 512, "--texture-cache-mib expects 0..512")?;
+    if has("--materials") {
+        let prefix = opt(&args, "--materials")
+            .filter(|s| !s.starts_with('-'))
+            .unwrap_or("");
+        return material::audit::survey(prefix);
+    }
+    if has("--compat") {
+        return maps::compat::survey(opt(&args, "--compat").unwrap_or(""));
+    }
+    if has("--mounts") {
+        let asset = opt(&args, "--mounts")
+            .filter(|s| !s.starts_with('-'))
+            .unwrap_or("");
+        println!("{}", mounts::report(asset)?);
+        return Ok(());
+    }
+    if has("--maps") {
+        for (name, _) in maps::catalog()? {
+            println!("{name}")
+        }
+        return Ok(());
+    }
+    if let Some(group) = opt(&args, "--gallery") {
+        let shots = paths::screenshots();
+        fs::create_dir_all(format!("{shots}/gallery"))?;
+        let mut renderer: Option<Video> = None;
+        for raw in group.split(',') {
+            let id = maps::name(raw)?;
+            eprintln!("preview {id}");
+            let mut files = maps::open(&id)?;
+            let (mut eye, angles) = maps::spawn(&files)?;
+            eye[2] += 64.;
+            let mut scene = Scene::load(&files)?;
+            let report = maps::report(&id, &files, &scene);
+            files.retain(|k, _| matches!(k.as_str(), "1" | "5" | "10" | "@version"));
+            let gpu = match &mut renderer {
+                Some(gpu) => {
+                    gpu.replace(&mut scene)?;
+                    gpu
+                }
+                None => renderer.insert(Video::new(
+                    &mut scene,
+                    has("--validate"),
+                    4,
+                    false,
+                    true,
+                    cache_mib << 20,
+                )?),
+            };
+            let view = video::View {
+                eye,
+                pitch: angles[0],
+                yaw: angles[1],
+                fov: 95.,
+                t: 0.15,
+                world: true,
+                props: true,
+                particles: true,
+                specular: true,
+                ..Default::default()
+            };
+            let file = format!("{shots}/gallery/{id}.png");
+            let mut shown = false;
+            for _ in 0..120 {
+                while let Some(event) = gpu.event() {
+                    if event.kind == 1 {
+                        return Err("preview cancelled".into());
+                    }
+                }
+                if gpu.render(&files, &mut scene, &view, &[], Some(&file))? {
+                    shown = true;
+                    break;
+                }
+            }
+            check(shown, "no preview surface available")?;
+            println!("{report}");
+        }
+        return Ok(());
+    }
+    if has("--survey") {
+        return maps::survey(opt(&args, "--survey").unwrap_or(""));
+    }
+    let selected = opt(&args, "--map")
+        .or_else(|| {
+            args.first()
+                .filter(|s| !s.starts_with('-'))
+                .map(String::as_str)
+        })
+        .or_else(|| opt(&args, "--inventory").filter(|s| !s.starts_with('-')))
+        .or_else(|| opt(&args, "--import").filter(|s| !s.starts_with('-')));
+    let menu = selected.is_none()
+        && ![
+            "--load-check",
+            "--inventory",
+            "--import",
+            "--help",
+            "--commands",
+            "--views",
+            "--shot",
+            "--trace",
+            "--replay",
+            "--drops",
+            "--frames",
+            "--exec",
+            "--practice",
+            "--preview",
+        ]
+        .iter()
+        .any(|flag| has(flag));
+    let raw = selected.unwrap_or("surf_anubis");
+    let path = raw.contains('/');
+    check(
+        !path || opt(&args, "--import") == Some(raw),
+        "use a map name, not a path",
+    )?;
+    let mut level = if menu {
+        String::new()
+    } else if path || raw == "surf_anubis" {
+        "surf_anubis".to_string()
+    } else {
+        maps::name(raw)?
+    };
+    let anubis = level == "surf_anubis";
+    let mode = transition::Mode::select(&level, has("--preview"), has("--practice"))?;
+    let practice = mode == transition::Mode::Practice;
+    let playable = mode != transition::Mode::Preview;
+    let diagnostics = [
+        "--commands",
+        "--help",
+        "--trace",
+        "--drops",
+        "--inventory",
+        "--load-check",
+        "--import",
+    ];
+    let mut c = if has("--no-log") || has("--factory") || diagnostics.iter().any(|k| has(k)) {
+        Console::new(&level, practice)
+    } else {
+        let kib = opt(&args, "--log-kib")
+            .map(str::parse::<u64>)
+            .transpose()?
+            .unwrap_or(2048);
+        check((64..=65536).contains(&kib), "--log-kib expects 64..65536")?;
+        Console::logged(
+            &level,
+            practice,
+            kib * 1024,
+            has("--switched"),
+            has("--history"),
+        )
+    };
+    c.picker.preview = has("--preview");
+    if has("--commands") {
+        if let Some(line) = opt(&args, "--exec") {
+            c.run(line);
+        }
+        for name in c.commands() {
+            println!("{name}");
+        }
+        return Ok(());
+    }
+    if has("--help") {
+        println!(
+            "Run without a map to open the picker. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--late-input] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
+        );
+        return Ok(());
+    }
+    check(
+        playable || (!has("--trace") && !has("--drops") && !has("--replay")),
+        "collision and recorded inputs require a playable map",
+    )?;
+    let load_start = Instant::now();
+    let moving = playable && !has("--inventory") && !has("--load-check") && !has("--import");
+    let (mut files, bsp) = if menu {
+        (Files::new(), vec![])
+    } else if anubis {
+        let input = if path {
+            std::path::PathBuf::from(raw)
+        } else {
+            maps::find(&level)?.1
+        };
+        let (files, bsp) = if has("--inventory") || has("--import") {
+            pack::verified(input, has("--import"))?
+        } else {
+            pack::open(input, false)?
+        };
+        (files, if moving { bsp } else { vec![] })
+    } else {
+        maps::load_level(
+            &level,
+            moving && mode.native(),
+            moving && mode == transition::Mode::Surf,
+        )?
+    };
+    if profile_load {
+        eprintln!(
+            "load_files_ms {:.3}",
+            load_start.elapsed().as_secs_f64() * 1000.
+        );
+    }
+    if has("--load-check") {
+        let scene = Scene::load(&files)?;
+        if profile_load {
+            eprintln!(
+                "load_to_scene_ms {:.3}",
+                load_start.elapsed().as_secs_f64() * 1000.
+            );
+        }
+        println!("{}", scene.loader_report());
+        return Ok(());
+    }
+    if has("--inventory") || has("--import") {
+        let scene = Scene::load(&files)?;
+        if anubis && (!scene.missing.is_empty() || scene.skipped_props > 0) {
+            return Err(format!(
+                "incomplete Anubis inventory: {} skipped props, unresolved materials: {:?}",
+                scene.skipped_props,
+                scene.missing.keys().collect::<Vec<_>>()
+            )
+            .into());
+        }
+        println!(
+            "{}",
+            if anubis {
+                pack::inventory(&files)?
+            } else {
+                maps::report(&level, &files, &scene)
+            }
+        );
+        return Ok(());
+    }
+    // Live Anubis keeps the original hallway spawn. Attach the clock without
+    // placing the player; --practice still starts directly in the main box.
+    // Original reference traces and camera comparisons remain unmodified.
+    let live_anubis = anubis
+        && !["--preview", "--trace", "--drops", "--views", "--replay"]
+            .iter()
+            .any(|flag| has(flag));
+    let setup = transition::Start::read(&files, &level, mode, live_anubis)?;
+    let motion_start = Instant::now();
+    let spawn = setup.stage(bsp)?;
+    let mut g = setup.spawn(spawn, &mut c);
+    if profile_load {
+        eprintln!(
+            "load_motion_ms {:.3}",
+            motion_start.elapsed().as_secs_f64() * 1000.
+        );
+    }
+    if let Some(path) = opt(&args, "--trace") {
+        return Replay::read(path, &level)?.dump(&mut g);
+    }
+    if let Some(path) = opt(&args, "--drops") {
+        let contacts = has("--contacts");
+        for (id, line) in fs::read_to_string(path)?.lines().enumerate() {
+            let vals = line
+                .split_whitespace()
+                .map(str::parse::<f32>)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            check(
+                matches!(vals.len(), 3 | 6) && vals.iter().all(|x| x.abs() < 32768.),
+                "bad drop",
+            )?;
+            g.restart();
+            g.player.pos.copy_from_slice(&vals[..3]);
+            // Explicit velocity probes measure exactly one movement tick.
+            // Keep the original ten-tick drop window for legacy fixtures.
+            let steps = if vals.len() == 6 {
+                g.player.vel.copy_from_slice(&vals[3..]);
+                1
+            } else {
+                g.player.vel = [0., 0., -50.];
+                10
+            };
+            for _ in 0..steps {
+                g.step(g.cmd);
+                if g.player.teleports > 0 {
+                    break;
+                }
+            }
+            let p = g.player;
+            let [x, y, z] = p.pos;
+            let [u, v, w] = p.vel;
+            let mut extra = String::new();
+            if contacts {
+                let ids = g.contacts();
+                extra.push(' ');
+                if ids.is_empty() {
+                    extra.push('-')
+                } else {
+                    extra.push_str(&ids.iter().map(i32::to_string).collect::<Vec<_>>().join(","))
+                }
+            }
+            if has("--winner") {
+                // motion_after_move records the fired volume first, before
+                // collecting the other eligible overlaps at the old origin.
+                let winner = g.contacts().first().copied().unwrap_or(-1);
+                extra.push_str(&format!(" {winner}"));
+            }
+            println!(
+                "{id} {x} {y} {z} {} {} {u} {v} {w} {} {}{extra}",
+                p.pitch, p.yaw, p.teleports, p.grounded
+            );
+        }
+        return Ok(());
+    }
+    let replay = opt(&args, "--replay")
+        .map(|p| Replay::read(p, &level))
+        .transpose()?;
+    if mode.native() && replay.is_none() {
+        g.try_history(&mut c);
+    }
+    if menu {
+        c.picker.launch = true;
+        c.refresh_maps();
+    }
+    if !has("--factory") {
+        c.startup();
+        if has("--switched") {
+            c.actions.retain(|s| !s.starts_with("map "));
+        }
+    }
+    if let Some(commands) = opt(&args, "--exec") {
+        c.run(commands);
+        g.actions(&mut c);
+    }
+    if menu && !c.captured() {
+        c.picker.open = true;
+    }
+    if g.quit {
+        if let Some(next) = g.change.take() {
+            drop(g);
+            drop(c);
+            return switch(&next, &args);
+        }
+        return Ok(());
+    }
+    if let Some(r) = &replay {
+        r.prepare(&mut g)?;
+    }
+    let mut scene = if menu {
+        Scene::menu()
+    } else {
+        Scene::load(&files)?
+    };
+    if let Some(course) = &g.course {
+        scene.prepare_zones(&files, course);
+    }
+    // The camera is the only consumer of BSP bytes in the frame loop.
+    if !menu {
+        eprintln!("{}", maps::report(&level, &files, &scene));
+    }
+    files.retain(|k, _| matches!(k.as_str(), "1" | "5" | "10" | "@version"));
+    let mut display_start = Instant::now();
+    let mut gpu = Video::new(
+        &mut scene,
+        has("--validate"),
+        c.num("vid_multisample") as i32,
+        c.on("vid_vsync"),
+        c.on("m_rawinput"),
+        cache_mib << 20,
+    )?;
+    if has("--gamepad") && replay.is_none() && !has("--views") && !has("--shot") {
+        c.log(if input::Gamepad::init() {
+            "Gamepad: left stick move, right stick look, south jump, east duck"
+        } else {
+            "Gamepad unavailable; keyboard and mouse still active."
+        });
+    }
+    if profile_load {
+        eprintln!(
+            "load_video_ms {:.3}",
+            display_start.elapsed().as_secs_f64() * 1000.
+        );
+        eprintln!(
+            "load_to_video_ms {:.3}",
+            load_start.elapsed().as_secs_f64() * 1000.
+        );
+    }
+    let mut ui = ui::Ui::new(std::mem::take(&mut gpu.glyphs));
+    c.resize(gpu.canvas());
+    ui.resize(c.screen());
+    let mut telemetry = telemetry::Telemetry::default();
+    let profile = has("--profile-ui");
+    let mut open = c.captured();
+    gpu.focus(open);
+    let shots = paths::screenshots();
+    fs::create_dir_all(shots)?;
+    let limit = opt(&args, "--frames")
+        .map(str::parse::<usize>)
+        .transpose()?
+        .unwrap_or(usize::MAX);
+    let mut frame_profile = has("--profile-frames").then(|| telemetry::FrameProfile::new(limit));
+    let still = has("--shot");
+    let hud = !has("--no-hud");
+    let mut stamps = Vec::new();
+    let step = telemetry::STEP;
+    let mut ri = 0;
+    let mut poses = vec![];
+    if let Some(path) = opt(&args, "--views") {
+        for line in fs::read_to_string(path)?.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (name, vals) = line
+                .split_once(' ')
+                .ok_or("expected shot name, x y z pitch yaw [fov]")?;
+            check(
+                name.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+                "shot name",
+            )?;
+            let coords = vals
+                .split_whitespace()
+                .map(str::parse::<f32>)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            check(
+                (5..=6).contains(&coords.len()) && coords.iter().all(|x| x.abs() < 1e6),
+                "bad pose",
+            )?;
+            poses.push((name.to_string(), coords));
+        }
+        check(!poses.is_empty(), "empty pose file")?;
+    }
+    let bench = has("--bench-views");
+    check(
+        !bench || !poses.is_empty(),
+        "--bench-views requires --views",
+    )?;
+    let capture = has("--frames") || replay.is_some() || bench;
+    if capture {
+        fs::create_dir_all("logs")?;
+    }
+    // The driver defers pipeline setup to the first *presented* draw. Submit
+    // the initial view with a loading overlay before starting input, physics
+    // or replay. Keep its entire cost separate from the untrimmed intervals.
+    if !menu && !still && poses.is_empty() && limit > 0 && !has("--cold-gpu") {
+        let loading = Instant::now();
+        let view = g.view(&c, 0., 0.);
+        ui.loading(&level);
+        let presented = gpu.render(&files, &mut scene, &view, &ui.verts, None)?;
+        eprintln!(
+            "loading view: {:.3} ms presented={presented}",
+            loading.elapsed().as_secs_f64() * 1000.
+        );
+    }
+    // Device construction is optional, after all headless early returns.
+    let mut sound = if has("--sound") {
+        audio::Audio::open()
+    } else {
+        None
+    };
+    let mut first_submit = None;
+    let mut startup_samples = Vec::with_capacity(3);
+    let mut index = 0;
+    let mut epoch = Instant::now();
+    let mut begin = None;
+    let mut benchlog = String::new();
+    let mut fps = 0.;
+    let mut frames = 0;
+    let mut start = Instant::now();
+    let mut input = input::Input::new(video::ticks_ns());
+    let mut last_present = None;
+    let mut sample_at = 0;
+    let mut sample_ms = 0.;
+    // Wait for a presentation slot *before* sampling controls rather than
+    // leaving that entire stall between the simulation and submission. The
+    // SDL queue depth, event timestamps and simulation clock are unchanged.
+    let late_input = has("--late-input") && !still && poses.is_empty();
+    while !g.quit && frames < limit {
+        let wait = late_input && frames != 0 && !level.is_empty();
+        let waiting = (wait && frame_profile.is_some()).then(Instant::now);
+        if wait {
+            gpu.wait_before_input()?;
+        }
+        let now = Instant::now();
+        let t = (now - start).as_secs_f32();
+        input.poll(|| gpu.event());
+        c.resize(gpu.canvas());
+        ui.resize(c.screen());
+        let mode = if hud {
+            telemetry::Mode::read(&c)
+        } else {
+            telemetry::Mode::default()
+        };
+        telemetry.configure(mode);
+        // net_graph alone only consumes input counters. No driver timing,
+        // histogram or per-tick Instant calls unless explicitly profiling.
+        let measured = mode.frame_metrics() || profile || frame_profile.is_some();
+        let frame = input.frame(video::ticks_ns(), &mut c, &mut g, measured, |g, c| {
+            let progress = g.course.as_ref().map(course::Course::progress);
+            if let Some(r) = &replay {
+                if ri == r.inputs.len() {
+                    return false;
+                }
+                r.apply(ri, g);
+                ri += 1;
+            } else {
+                g.tick(c);
+            }
+            if let Some(audio) = &mut sound {
+                audio.tick(g, progress);
+            }
+            true
+        });
+        if let Some(audio) = &mut sound {
+            audio.submit(&c);
+        }
+        if g.quit {
+            // Keep scripted captures/replays on their original one-shot path.
+            if capture || still || !poses.is_empty() {
+                break;
+            }
+            let Some(next) = g.change.take() else { break };
+            let switching = Instant::now();
+            c.log(&format!("Switching to {next}"));
+            if let Some(audio) = &mut sound {
+                audio.silence();
+            }
+            gpu.focus(true);
+            ui.loading(&next);
+            gpu.blur = false;
+            gpu.render(&files, &mut scene, &g.view(&c, 0., t), &ui.verts, None)?;
+            match transition::prepare(
+                &mut gpu,
+                &mut g.gamepad,
+                &next,
+                has("--preview"),
+                has("--practice"),
+            ) {
+                Ok(None) => break,
+                Err(e) => {
+                    // Failed CPU, collision or GPU stage: old map is still live.
+                    g.quit = false;
+                    c.load_failed(&format!("Cannot load {next}: {e}"));
+                }
+                Ok(Some((prepared, spawn))) => {
+                    // All fallible stages succeeded. Retire the old mover
+                    // before activating the new one, keeping device state.
+                    let gamepad = std::mem::take(&mut g.gamepad);
+                    drop(g);
+                    display_start = switching;
+                    level = next;
+                    files = prepared.files;
+                    scene = prepared.scene;
+                    let practice = prepared.start.practice;
+                    c.enter_level(&level, practice);
+                    g = prepared.start.spawn(spawn, &mut c);
+                    g.gamepad = gamepad;
+                    if practice || (level == "surf_anubis" && !has("--preview")) {
+                        g.try_history(&mut c);
+                    }
+                    ui.reset_level();
+                    telemetry = telemetry::Telemetry::default();
+                    start = Instant::now();
+                    eprintln!("{}", prepared.report);
+                    eprintln!(
+                        "level ready: {level} in {:.3} ms (reused device)",
+                        switching.elapsed().as_secs_f64() * 1000.
+                    );
+                }
+            }
+            if transition::quit_requested(&gpu, &mut g.gamepad) {
+                break;
+            }
+            open = c.captured();
+            gpu.focus(open);
+            input = input::Input::new(video::ticks_ns());
+            stamps.clear();
+            sample_at = 0;
+            sample_ms = 0.;
+            last_present = None;
+            fps = 0.;
+            if !c.visible {
+                first_submit = None;
+            }
+            continue;
+        }
+        if open != c.captured() {
+            open = c.captured();
+            gpu.focus(open)
+        }
+        gpu.queue = mode.pipeline != 0;
+        gpu.metrics = measured.then(telemetry::Driver::default);
+        gpu.blur = c.visible && c.on("scr_conblur");
+        ui.mouse_input(&c, t, frame.mouse);
+        let sim = frame.sim_ms;
+        let tic = frame.left;
+        if measured || mode.graph != 0 {
+            telemetry.moved(&frame, step);
+        }
+        let mut view = g.view(&c, tic.as_secs_f32() / step.as_secs_f32(), t);
+        if !poses.is_empty() {
+            let (name, coords) = &poses[index];
+            view.eye.copy_from_slice(&coords[..3]);
+            view.pitch = coords[3];
+            view.yaw = coords[4];
+            if let Some(f) = coords.get(5) {
+                view.fov = *f
+            }
+            if !bench {
+                g.shotname = Some(name.clone());
+                g.shot = true;
+            }
+        }
+        if still {
+            g.shot = true;
+            g.shotname = Some(if anubis {
+                "first".into()
+            } else {
+                level.clone()
+            });
+        }
+        let ui_start = measured.then(Instant::now);
+        scene.configure_zones(&c, hud && poses.is_empty());
+        ui.draw(&c, &g, &scene, fps, t, hud && !level.is_empty());
+        ui.foreground(&c, t, &telemetry);
+        let ui_ms = telemetry::since(ui_start);
+        let filename = g.shot.then(|| {
+            format!(
+                "{shots}/{}.png",
+                g.shotname.clone().unwrap_or_else(|| SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+                    .to_string())
+            )
+        });
+        let drawing = measured.then(Instant::now);
+        if !gpu.render(&files, &mut scene, &view, &ui.verts, filename.as_deref())? {
+            if let Some(p) = &mut frame_profile {
+                p.missed_swap(now);
+            }
+            continue;
+        }
+        let render = telemetry::since(drawing);
+        let mut interval = None;
+        // Only successful frames count. Retain time spent blocked on a
+        // missing swapchain image, but don't count the retries as frames.
+        if first_submit.is_none() {
+            first_submit = Some(Instant::now());
+        }
+        if let Some(previous) = last_present.replace(now) {
+            let ms = now.duration_since(previous).as_secs_f64() * 1000.;
+            interval = Some(ms);
+            stamps.push(ms);
+            sample_ms += ms;
+            if sample_ms >= 250. {
+                let window = &stamps[sample_at..];
+                fps = (window.len() as f64 * 1000. / sample_ms) as f32;
+                g.perf = stats(window);
+                if !capture && stamps.len() >= 32768 {
+                    stamps.clear();
+                }
+                sample_at = stamps.len();
+                sample_ms = 0.;
+            }
+        }
+        if let Some(p) = &mut frame_profile {
+            let pre_wait = waiting.map_or(0., |start| (now - start).as_secs_f64() * 1000.);
+            p.finish_interval(now, interval, pre_wait);
+        }
+        frames += 1;
+        if bench {
+            let elapsed = epoch.elapsed().as_secs_f32();
+            if elapsed >= 0.25 && begin.is_none() {
+                begin = Some(stamps.len());
+            }
+            if elapsed >= 1.05 {
+                let sample = &stamps[begin.unwrap_or(stamps.len())..];
+                let summary = format!(
+                    "{} {} | {} draws | {} triangles\n",
+                    poses[index].0,
+                    stats(sample),
+                    scene.draws.len(),
+                    scene.visible.len() / 3
+                );
+                print!("{summary}");
+                benchlog.push_str(&summary);
+                index += 1;
+                if index == poses.len() {
+                    break;
+                }
+                epoch = Instant::now();
+                begin = None;
+            }
+        } else if !poses.is_empty() {
+            index += 1;
+        }
+        if let Some(path) = filename {
+            c.log(&format!(
+                "{path}: cluster {} | {} triangles | {} batches",
+                scene.cluster,
+                scene.visible.len() / 3,
+                scene.draws.len()
+            ));
+            g.shot = false;
+            g.shotname = None;
+            if still || frames == poses.len() {
+                break;
+            }
+        }
+        let cap = if level.is_empty() {
+            60.
+        } else {
+            c.num("cl_maxfps")
+        };
+        let mut sleep = 0.;
+        if cap >= 1. {
+            let target = Duration::from_secs_f32(1. / cap);
+            if let Some(left) = target.checked_sub(now.elapsed()) {
+                let delay = measured.then(Instant::now);
+                std::thread::sleep(left);
+                sleep = telemetry::since(delay);
+            }
+        }
+        if let Some(driver) = gpu.metrics {
+            let input = ui_start.unwrap().duration_since(now).as_secs_f64() * 1000. - sim;
+            if profile && frames <= 3 {
+                startup_samples.push((frames, input, render, driver));
+            }
+            let sample = telemetry::Work {
+                input: input.max(0.),
+                sim,
+                ui: ui_ms,
+                render,
+                sleep,
+                driver,
+                draws: scene.draws.len() + usize::from(!scene.effects.is_empty()),
+                triangles: scene.visible.len() / 3 + scene.effects.len() / 3,
+                quads: ui.verts.len(),
+                index_bytes: gpu.index_bytes,
+            };
+            if let Some(p) = &mut frame_profile {
+                p.record(frames, sample, gpu.visibility_ms, frame.ticks);
+            }
+            telemetry.submit(sample, interval, [cap, view.vsync as u8 as f32]);
+        }
+    }
+    if capture || profile {
+        telemetry.report();
+    }
+    if let Some(p) = frame_profile {
+        p.report();
+    }
+    for (frame, input, render, d) in startup_samples {
+        eprintln!(
+            "startup {frame}: input {input:.3} render {render:.3} acquire {:.3} copy {:.3} encode {:.3} submit {:.3} ms",
+            d.acquire as f64 / 1e6,
+            d.upload as f64 / 1e6,
+            d.encode as f64 / 1e6,
+            d.submit as f64 / 1e6
+        );
+    }
+    if let Some(first) = first_submit {
+        eprintln!(
+            "display startup to first scene submit: {:.3} ms; first gameplay submit: {:.3} ms",
+            (first - display_start).as_secs_f64() * 1000.,
+            (first - start).as_secs_f64() * 1000.
+        );
+    }
+    c.finish_history();
+    if c.dirty && !has("--factory") {
+        c.save("config")?;
+    }
+    println!(
+        "{} | {ri} playback ticks | pos {:?} velocity {:?}",
+        stats(&stamps),
+        g.player.pos,
+        g.player.vel
+    );
+    if g.course.is_some() {
+        println!("{} | {} teleports", g.course_label, g.player.teleports);
+    }
+    if bench {
+        fs::write("logs/bench-views.txt", benchlog)?;
+    }
+    if capture {
+        fs::write(
+            "logs/frame-ms.txt",
+            stamps
+                .iter()
+                .map(|x| format!("{x:.6}\n"))
+                .collect::<String>(),
+        )?;
+    }
+    if let Some(next) = g.change.take() {
+        drop(sound);
+        drop(gpu);
+        drop(g);
+        drop(c);
+        return switch(&next, &args);
+    }
+    Ok(())
+}
+// Pre-video commands and one-shot captures only: strip the original input
+// script and re-enter through normal startup under the same launcher lock.
+fn switch(level: &str, args: &[String]) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.args(["--map", level, "--switched"]);
+    if let Some(n) = opt(args, "--load-threads") {
+        cmd.args(["--load-threads", n]);
+    }
+    if let Some(mib) = opt(args, "--texture-cache-mib") {
+        cmd.args(["--texture-cache-mib", mib]);
+    }
+    if let Some(kib) = opt(args, "--log-kib") {
+        cmd.args(["--log-kib", kib]);
+    }
+    for flag in [
+        "--validate",
+        "--preview",
+        "--practice",
+        "--gamepad",
+        "--factory",
+        "--no-hud",
+        "--no-log",
+        "--history",
+        "--cold-gpu",
+        "--profile-frames",
+        "--late-input",
+        "--load-profile",
+        "--sound",
+    ] {
+        if args.iter().any(|x| x == flag) {
+            cmd.arg(flag);
+        }
+    }
+    Err(cmd.exec().into())
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("wosnext: {e}");
+        std::process::exit(1)
+    }
+}

@@ -1,0 +1,1173 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// SDL GPU (Vulkan only). No SDL renderer, shader generation or streaming work
+// on first sight.
+#include <SDL3/SDL.h>
+#include <ft2build.h>
+#include <stdio.h>
+#include <string.h>
+#include FT_FREETYPE_H
+// Window points and swapchain pixels can differ, especially on HiDPI.
+static Uint32 W = 1920, H = 1200;
+#define RGBA SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
+#define BGRA SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM
+#define DEPTH SDL_GPU_TEXTUREFORMAT_D32_FLOAT
+#define RANGE SDL_GPU_TEXTUREFORMAT_R16_FLOAT
+#define REQUIRE(x)                                                             \
+  do {                                                                         \
+    if (!(x)) {                                                                \
+      fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #x,              \
+              SDL_GetError());                                                 \
+      return 0;                                                                \
+    }                                                                          \
+  } while (0)
+#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+enum { STATIC, INDICES, BLENDED, PARTICLES, OVERLAY, BUFFERS };
+enum {
+  OPAQUE,
+  ALPHA,
+  WIRE,
+  UI,
+  SKY_MASK,
+  ADDITIVE,
+  CUTOUT,
+  WEATHER,
+  GLOW,
+  MODULATE,
+  BSP_OPAQUE,
+  BSP_ALPHA,
+  BSP_ADDITIVE,
+  BSP_CUTOUT,
+  PIPELINES
+};
+enum { SCENE_STRIDE = 44, WORLD_SAMPLERS = 11 };
+typedef struct {
+  const Uint8 *code;
+  size_t len;
+} Shader;
+typedef struct {
+  Uint32 first, count, base, normal, frames, mode, point, alpha, second,
+      sky_layer;
+  float tint[4], cutoff, scroll[2];
+  Uint32 normal2, blend, probe, mask, detail, sequence;
+  float fps, surface[24];
+} Draw;
+_Static_assert(sizeof(Draw) == 192, "scene::Draw layout");
+typedef struct {
+  float view[16], time;
+  int wire, bright, specular, vsync;
+  float atmosphere[24];
+  const Draw *draw;
+  Uint32 count, atlas, font;
+  int blur, queue, ldr_page;
+  Uint32 opaque_count, opaque_dirty;
+} Frame;
+typedef struct {
+  SDL_GPUBuffer *buf;
+  SDL_GPUTransferBuffer *upload;
+  Uint32 size;
+} Stream;
+static SDL_Window *win;
+static SDL_GPUDevice *dev;
+static SDL_GPUTexture *ms, *depth, *opaque, *resolved, *images[8192];
+static SDL_GPUTexture *range_ms, *range_map;
+static SDL_GPUSampler *samplers[3];
+static SDL_GPUGraphicsPipeline *pipelines[PIPELINES], *capture[PIPELINES];
+static SDL_GPUCommandBuffer *loading;
+static SDL_GPUCopyPass *copies;
+static Stream streams[BUFFERS];
+static Stream staged[BLENDED + 1];
+static SDL_GPUSampleCount samples;
+static SDL_GPUTextureFormat colour_format, swap_format;
+static int current_vsync = -1;
+static SDL_GPUPresentMode current_mode;
+// The overlay stream survives map changes. Cache only the last submitted
+// instance data, not font or framebuffer contents. Large consoles still
+// stream as usual; the shadow never needs to grow on the render thread.
+static Uint8 overlay_shadow[128u << 10];
+static Uint32 overlay_bytes;
+static SDL_GPUTexture *texture(SDL_GPUTextureFormat format, Uint32 w, Uint32 h,
+                               Uint32 levels, SDL_GPUTextureUsageFlags usage,
+                               SDL_GPUSampleCount n) {
+  return SDL_CreateGPUTexture(
+      dev, &(SDL_GPUTextureCreateInfo){.type = SDL_GPU_TEXTURETYPE_2D,
+                                       .format = format,
+                                       .usage = usage,
+                                       .width = w,
+                                       .height = h,
+                                       .layer_count_or_depth = 1,
+                                       .num_levels = levels,
+                                       .sample_count = n});
+}
+static SDL_GPUTransferBuffer *transfer(Uint32 bytes, bool readback) {
+  return SDL_CreateGPUTransferBuffer(
+      dev, &(SDL_GPUTransferBufferCreateInfo){
+               .usage = readback ? SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD
+                                 : SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+               .size = bytes});
+}
+static void release_stream(Stream *s) {
+  if (s->upload)
+    SDL_ReleaseGPUTransferBuffer(dev, s->upload);
+  if (s->buf)
+    SDL_ReleaseGPUBuffer(dev, s->buf);
+  *s = (Stream){0};
+}
+static int stream(Stream *s, int id, Uint32 size) {
+  s->size = size;
+  s->buf = SDL_CreateGPUBuffer(
+      dev, &(SDL_GPUBufferCreateInfo){.usage = (id == INDICES || id == BLENDED)
+                                                   ? SDL_GPU_BUFFERUSAGE_INDEX
+                                                   : SDL_GPU_BUFFERUSAGE_VERTEX,
+                                      .size = size});
+  s->upload = transfer(size, false);
+  REQUIRE(s->buf && s->upload);
+  return 1;
+}
+static int upload(SDL_GPUCopyPass *pass, int id, const void *data,
+                  Uint32 bytes) {
+  Stream *s = id == STATIC ? &staged[STATIC] : &streams[id];
+  REQUIRE(bytes <= s->size);
+  if (!bytes)
+    return 1;
+  void *ptr = SDL_MapGPUTransferBuffer(dev, s->upload, true);
+  REQUIRE(ptr);
+  memcpy(ptr, data, bytes);
+  SDL_UnmapGPUTransferBuffer(dev, s->upload);
+  SDL_UploadToGPUBuffer(
+      pass, &(SDL_GPUTransferBufferLocation){.transfer_buffer = s->upload},
+      &(SDL_GPUBufferRegion){.buffer = s->buf, .size = bytes}, true);
+  return 1;
+}
+static void remember_overlay(const void *ui, Uint32 size) {
+  if (size <= sizeof(overlay_shadow)) {
+    memcpy(overlay_shadow, ui, size);
+    overlay_bytes = size;
+  }
+}
+static int pipeline(int id, SDL_GPUShader *vert, SDL_GPUShader *frag,
+                    bool write_range) {
+  bool ui = id == UI;
+  bool cull = id >= BSP_OPAQUE;
+  int slot = id;
+  id = id == BSP_ALPHA      ? ALPHA
+       : id == BSP_ADDITIVE ? ADDITIVE
+       : id == BSP_CUTOUT   ? CUTOUT
+       : id == BSP_OPAQUE   ? OPAQUE
+                            : id;
+  bool blend = id == ALPHA || id == ADDITIVE || id == WEATHER || id == GLOW ||
+               id == MODULATE || ui;
+  SDL_GPUVertexBufferDescription bd = {.slot = 0,
+                                       .pitch = ui ? 64 : SCENE_STRIDE,
+                                       .input_rate =
+                                           ui ? SDL_GPU_VERTEXINPUTRATE_INSTANCE
+                                              : SDL_GPU_VERTEXINPUTRATE_VERTEX};
+#define ATTR(n, t, o)                                                          \
+  {.location = n, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT##t, .offset = o}
+  SDL_GPUVertexAttribute scene_attribs[] = {
+      ATTR(0, 3, 0),
+      ATTR(1, 2, 12),
+      ATTR(2, 2, 20),
+      ATTR(3, 3, 28),
+      {.location = 4,
+       .format = SDL_GPU_VERTEXELEMENTFORMAT_BYTE4_NORM,
+       .offset = 40}};
+  SDL_GPUVertexAttribute ui_attribs[] = {ATTR(0, 4, 0), ATTR(1, 4, 16),
+                                         ATTR(2, 4, 32), ATTR(3, 4, 48)};
+  SDL_GPUColorTargetDescription target = {
+      .format = colour_format,
+      .blend_state = {.enable_blend = blend,
+                      .enable_color_write_mask = id == SKY_MASK,
+                      .color_write_mask = 0,
+                      .src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA,
+                      .dst_color_blendfactor =
+                          id == ADDITIVE || id == GLOW
+                              ? SDL_GPU_BLENDFACTOR_ONE
+                              : SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                      .color_blend_op = SDL_GPU_BLENDOP_ADD,
+                      .src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE,
+                      .dst_alpha_blendfactor =
+                          SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                      .alpha_blend_op = SDL_GPU_BLENDOP_ADD}};
+  if (id == MODULATE) {
+    // Source DecalModulate: mid-grey is neutral, result = 2 * src * dst.
+    target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_DST_COLOR;
+    target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_COLOR;
+  }
+  SDL_GPUColorTargetDescription targets[] = {target, {.format = RANGE}};
+  SDL_GPUGraphicsPipelineCreateInfo ci = {
+      .vertex_shader = vert,
+      .fragment_shader = frag,
+      .vertex_input_state = {.vertex_buffer_descriptions = &bd,
+                             .num_vertex_buffers = 1,
+                             .vertex_attributes =
+                                 ui ? ui_attribs : scene_attribs,
+                             .num_vertex_attributes =
+                                 ui ? COUNT(ui_attribs) : COUNT(scene_attribs)},
+      .primitive_type = ui ? SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP
+                           : SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+      .rasterizer_state = {.fill_mode = id == WIRE ? SDL_GPU_FILLMODE_LINE
+                                                   : SDL_GPU_FILLMODE_FILL,
+                           .cull_mode = cull ? SDL_GPU_CULLMODE_BACK
+                                             : SDL_GPU_CULLMODE_NONE,
+                           .front_face = SDL_GPU_FRONTFACE_CLOCKWISE,
+                           .enable_depth_clip = true},
+      .multisample_state = {.sample_count = samples},
+      .depth_stencil_state = {.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
+                              .enable_depth_test = !ui,
+                              .enable_depth_write = !blend},
+      .target_info = {.color_target_descriptions = targets,
+                      .num_color_targets = write_range ? 2 : 1,
+                      .depth_stencil_format = DEPTH,
+                      .has_depth_stencil_target = true}};
+  SDL_GPUGraphicsPipeline **list = write_range ? capture : pipelines;
+  list[slot] = SDL_CreateGPUGraphicsPipeline(dev, &ci);
+  REQUIRE(list[slot]);
+  return 1;
+}
+static int present_mode(int vsync) {
+  if (current_vsync == vsync)
+    return 1;
+  SDL_GPUPresentMode mode =
+      vsync ? SDL_GPU_PRESENTMODE_VSYNC : SDL_GPU_PRESENTMODE_IMMEDIATE;
+  if (!SDL_WindowSupportsGPUPresentMode(dev, win, mode))
+    mode = SDL_GPU_PRESENTMODE_MAILBOX;
+  REQUIRE(SDL_SetGPUSwapchainParameters(
+      dev, win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode));
+  swap_format = SDL_GetGPUSwapchainTextureFormat(dev, win);
+  current_vsync = vsync;
+  current_mode = mode;
+  return 1;
+}
+// Stage a complete replacement instead of stretching the old frame. SDL defers
+// reclamation of textures still referenced by earlier command buffers.
+static bool targets(Uint32 w, Uint32 h, bool ranges) {
+  const SDL_GPUTextureUsageFlags color = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+  const SDL_GPUTextureUsageFlags usage = color | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+  const bool multi = samples != SDL_GPU_SAMPLECOUNT_1;
+  const bool wants_range =
+      ranges && SDL_GPUTextureSupportsSampleCount(dev, RANGE, samples) &&
+      SDL_GPUTextureSupportsFormat(dev, RANGE, SDL_GPU_TEXTURETYPE_2D, usage);
+  SDL_GPUTexture **slots[] = {&depth, &opaque,    &resolved,
+                              &ms,    &range_map, &range_ms};
+  SDL_GPUTexture *next[] = {
+      texture(DEPTH, w, h, 1, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
+              samples),
+      texture(colour_format, w, h, 1, usage, SDL_GPU_SAMPLECOUNT_1),
+      texture(colour_format, w, h, 1, usage, SDL_GPU_SAMPLECOUNT_1),
+      multi ? texture(colour_format, w, h, 1, color, samples) : NULL,
+      wants_range ? texture(RANGE, w, h, 1, usage, SDL_GPU_SAMPLECOUNT_1)
+                  : NULL,
+      wants_range && multi ? texture(RANGE, w, h, 1, color, samples) : NULL,
+  };
+  bool ok = next[0] && next[1] && next[2] && (!multi || next[3]) &&
+            (!wants_range || (next[4] && (!multi || next[5])));
+  for (size_t i = 0; i < COUNT(slots); ++i) {
+    SDL_GPUTexture *release = ok ? *slots[i] : next[i];
+    if (release)
+      SDL_ReleaseGPUTexture(dev, release);
+    if (ok)
+      *slots[i] = next[i];
+  }
+  if (ok) {
+    W = w;
+    H = h;
+  }
+  return ok;
+}
+// Optional pacing point, never a second submission or a GPU idle wait.
+// Only the window thread calls this. Still acquire normally after input:
+// presentation mode, drawable size and device state can change meanwhile.
+int gpu_wait_before_input(void) {
+  if (SDL_GetWindowFlags(win) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))
+    return 1;
+  REQUIRE(SDL_WaitForGPUSwapchain(dev, win));
+  return 1;
+}
+void gpu_canvas(Uint32 *size) {
+  int w, h;
+  if (SDL_GetWindowSizeInPixels(win, &w, &h) && w >= 720 && h >= 480 &&
+      w <= 8192 && h <= 8192 && ((Uint32)w != W || (Uint32)h != H)) {
+    // Avoid repeated allocation attempts and log spam while an oversized
+    // window can't be backed. A size change or restored display can retry.
+    static Uint64 retry;
+    static int failed_w, failed_h;
+    Uint64 now = SDL_GetTicks();
+    if (w != failed_w || h != failed_h || now >= retry) {
+      if (targets(w, h, range_map != NULL)) {
+        retry = 0;
+      } else {
+        failed_w = w;
+        failed_h = h;
+        retry = now + 2000;
+        fprintf(stderr, "Keeping previous framebuffer: %s\n", SDL_GetError());
+      }
+    }
+  }
+  size[0] = W;
+  size[1] = H;
+}
+int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw) {
+  REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+  W = 1920;
+  H = 1200;
+  win = SDL_CreateWindow("World of Surf     •     WOS Next", W, H,
+                         SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN |
+                             SDL_WINDOW_HIGH_PIXEL_DENSITY);
+  REQUIRE(win);
+  REQUIRE(SDL_SetWindowMinimumSize(win, 720, 480));
+  dev = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, validation, "vulkan");
+  REQUIRE(dev);
+  REQUIRE(SDL_ClaimWindowForGPUDevice(dev, win));
+  REQUIRE(present_mode(vsync));
+  SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, raw ? "0" : "1");
+  samples = aa == 4   ? SDL_GPU_SAMPLECOUNT_4
+            : aa == 2 ? SDL_GPU_SAMPLECOUNT_2
+                      : SDL_GPU_SAMPLECOUNT_1;
+  // Use a matching linear UNORM target where possible. Never ask the
+  // swapchain to convert the shader's already display-encoded output.
+  colour_format = RGBA;
+  if (swap_format == BGRA &&
+      SDL_GPUTextureSupportsSampleCount(dev, BGRA, samples) &&
+      SDL_GPUTextureSupportsFormat(dev, BGRA, SDL_GPU_TEXTURETYPE_2D,
+                                   SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
+                                       SDL_GPU_TEXTUREUSAGE_SAMPLER))
+    colour_format = BGRA;
+  REQUIRE(SDL_GPUTextureSupportsSampleCount(dev, colour_format, samples));
+  REQUIRE(SDL_GPUTextureSupportsSampleCount(dev, DEPTH, samples));
+  REQUIRE(targets(W, H, true) || targets(W, H, false));
+  if (!range_map)
+    fprintf(stderr, "water: R16F unavailable; disabling depth fog\n");
+  SDL_GPUShader *sh[9];
+  for (size_t i = 0; i < COUNT(sh); i++) {
+    SDL_GPUShaderCreateInfo spec = {
+        .code_size = codes[i].len,
+        .code = codes[i].code,
+        .entrypoint = "main",
+        .format = SDL_GPU_SHADERFORMAT_SPIRV,
+        .stage = i == 1 || i == 3 || i == 4 || i >= 6
+                     ? SDL_GPU_SHADERSTAGE_FRAGMENT
+                     : SDL_GPU_SHADERSTAGE_VERTEX,
+        .num_samplers = i == 1 || i == 4 || i >= 7 ? WORLD_SAMPLERS
+                        : i == 3                   ? 2
+                        : i == 6                   ? 1
+                                                   : 0,
+        .num_uniform_buffers = i == 3 || i == 6 ? 0
+                               : i == 5         ? 2
+                                                : 1};
+    sh[i] = SDL_CreateGPUShader(dev, &spec);
+    REQUIRE(sh[i]);
+  }
+  int pipeline_count = PIPELINES;
+  for (int i = 0; i < PIPELINES; i++) {
+    int j = i == UI ? 2 : i == WEATHER || i == GLOW ? 5 : 0;
+    const int frag =
+        (i == OPAQUE || i == BSP_OPAQUE || i == SKY_MASK) ? 4 : j + 1;
+    REQUIRE(pipeline(i, sh[j], sh[frag], false));
+    if (range_map && (i == OPAQUE || i == SKY_MASK || i == WIRE ||
+                      i == CUTOUT || i == BSP_OPAQUE || i == BSP_CUTOUT)) {
+      REQUIRE(pipeline(i, sh[0], sh[frag == 4 ? 8 : 7], true));
+      pipeline_count++;
+    }
+  }
+  for (size_t i = 0; i < COUNT(sh); i++)
+    SDL_ReleaseGPUShader(dev, sh[i]);
+  for (int i = 0; i < 3; i++) {
+    SDL_GPUSamplerAddressMode wrap =
+        i == 2 ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
+               : SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+    samplers[i] = SDL_CreateGPUSampler(
+        dev, &(SDL_GPUSamplerCreateInfo){
+                 .min_filter = SDL_GPU_FILTER_LINEAR,
+                 .mag_filter =
+                     i == 1 ? SDL_GPU_FILTER_NEAREST : SDL_GPU_FILTER_LINEAR,
+                 .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR,
+                 .address_mode_u = wrap,
+                 .address_mode_v = wrap,
+                 .address_mode_w = wrap,
+                 .max_lod = 16,
+                 .enable_anisotropy = i == 0,
+                 .max_anisotropy = 8});
+    REQUIRE(samplers[i]);
+  }
+  REQUIRE(stream(&streams[PARTICLES], PARTICLES, 3u << 20) &&
+          stream(&streams[OVERLAY], OVERLAY, 4u << 20));
+  fprintf(stderr, "SDL3 %s, %dx%d, %dx MSAA, %d pipelines\n",
+          SDL_GetGPUDeviceDriver(dev), W, H, aa, pipeline_count);
+  return 1;
+}
+// Staging never overwrites the live bindings. Rust retains texture owners
+// until the upload commits or the pending copy command has been cancelled.
+int gpu_stage(Uint32 vb, Uint32 ib, Uint32 blended) {
+  REQUIRE(!loading && !staged[STATIC].buf && !staged[INDICES].buf &&
+          !staged[BLENDED].buf);
+  REQUIRE(stream(&staged[STATIC], STATIC, vb) &&
+          stream(&staged[INDICES], INDICES, ib) &&
+          stream(&staged[BLENDED], BLENDED, blended));
+  loading = SDL_AcquireGPUCommandBuffer(dev);
+  REQUIRE(loading);
+  copies = SDL_BeginGPUCopyPass(loading);
+  REQUIRE(copies);
+  return 1;
+}
+void gpu_abort(void) {
+  if (copies)
+    SDL_EndGPUCopyPass(copies);
+  if (loading)
+    SDL_CancelGPUCommandBuffer(loading);
+  copies = NULL;
+  loading = NULL;
+  release_stream(&staged[STATIC]);
+  release_stream(&staged[INDICES]);
+  release_stream(&staged[BLENDED]);
+}
+void gpu_release(SDL_GPUTexture *tex) { SDL_ReleaseGPUTexture(dev, tex); }
+int gpu_texture(SDL_GPUTexture **out, Uint32 w, Uint32 h, Uint32 fmt, Uint32 n,
+                const Shader *levels, Uint32 size) {
+  REQUIRE(copies && n && w && h);
+  bool cube = (fmt >> 31) != 0;
+  fmt &= 0x7fffffffu;
+  SDL_GPUTextureFormat format =
+      fmt == 70    ? SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM
+      : fmt == 14  ? SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM
+      : fmt == 13  ? SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM
+      : fmt == 15  ? SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM
+      : fmt == 100 ? SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM // scene::LDR_PAGE
+      : fmt == 1   ? SDL_GPU_TEXTUREFORMAT_R8_UNORM
+                   : RGBA;
+  *out = cube ? SDL_CreateGPUTexture(dev,
+                                     &(SDL_GPUTextureCreateInfo){
+                                         .type = SDL_GPU_TEXTURETYPE_CUBE,
+                                         .format = format,
+                                         .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                                         .width = w,
+                                         .height = h,
+                                         .layer_count_or_depth = 6,
+                                         .num_levels = n,
+                                         .sample_count = SDL_GPU_SAMPLECOUNT_1})
+              : texture(format, w, h, n, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                        SDL_GPU_SAMPLECOUNT_1);
+  REQUIRE(*out);
+  SDL_GPUTransferBuffer *buf = transfer(size, false);
+  REQUIRE(buf);
+  Uint8 *ptr = SDL_MapGPUTransferBuffer(dev, buf, false);
+  if (!ptr) {
+    SDL_ReleaseGPUTransferBuffer(dev, buf);
+    return 0;
+  }
+  // Send individual mip slices straight to staging; no concatenation buffer.
+  Uint32 count = cube ? n * 6 : n;
+  Uint32 written = 0;
+  for (Uint32 i = 0; i < count; i++) {
+    if (levels[i].len > size - written) {
+      SDL_UnmapGPUTransferBuffer(dev, buf);
+      SDL_ReleaseGPUTransferBuffer(dev, buf);
+      return 0;
+    }
+    memcpy(ptr + written, levels[i].code, levels[i].len);
+    written += levels[i].len;
+  }
+  SDL_UnmapGPUTransferBuffer(dev, buf);
+  Uint32 off = 0, width = w, height = h;
+  for (Uint32 layer = 0; layer < (cube ? 6u : 1u); layer++) {
+    w = width;
+    h = height;
+    for (Uint32 level = 0; level < n; level++) {
+      Uint32 bytes = SDL_CalculateGPUTextureFormatSize(format, w, h, 1);
+      if (!bytes || bytes > size - off ||
+          bytes != levels[layer * n + level].len) {
+        SDL_ReleaseGPUTransferBuffer(dev, buf);
+        return 0;
+      }
+      SDL_UploadToGPUTexture(
+          copies,
+          &(SDL_GPUTextureTransferInfo){.transfer_buffer = buf, .offset = off},
+          &(SDL_GPUTextureRegion){.texture = *out,
+                                  .mip_level = level,
+                                  .layer = layer,
+                                  .w = w,
+                                  .h = h,
+                                  .d = 1},
+          false);
+      off += bytes;
+      w = SDL_max(w / 2, 1u);
+      h = SDL_max(h / 2, 1u);
+    }
+  }
+  SDL_ReleaseGPUTransferBuffer(dev, buf);
+  REQUIRE(off == size);
+  return 1;
+}
+int gpu_ready(const void *v, SDL_GPUTexture *const *bindings, Uint32 count) {
+  REQUIRE(count <= COUNT(images));
+  REQUIRE(upload(copies, STATIC, v, staged[STATIC].size));
+  SDL_EndGPUCopyPass(copies);
+  copies = NULL;
+  SDL_GPUCommandBuffer *cmd = loading;
+  loading = NULL;
+  REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+  REQUIRE(SDL_WaitForGPUIdle(dev));
+  REQUIRE(SDL_ShowWindow(win));
+  SDL_ReleaseGPUTransferBuffer(dev, staged[STATIC].upload);
+  staged[STATIC].upload = NULL;
+  for (int i = STATIC; i <= BLENDED; i++) {
+    release_stream(&streams[i]);
+    streams[i] = staged[i];
+    staged[i] = (Stream){0};
+  }
+  memset(images, 0, sizeof images);
+  memcpy(images, bindings, count * sizeof(*bindings));
+  return 1;
+}
+static void bind_world(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
+                       const Frame *f, const Draw *d) {
+  if (d->mode == 12) {
+    float system[28];
+    memcpy(system, d->surface, sizeof(d->surface));
+    system[20] = f->time;
+    memcpy(system + 24, d->tint, sizeof(d->tint));
+    SDL_PushGPUVertexUniformData(cmd, 1, system, sizeof(system));
+    SDL_BindGPUFragmentSamplers(
+        pass, 0,
+        &(SDL_GPUTextureSamplerBinding){images[d->base],
+                                        samplers[d->surface[2] >= 7.f ? 0 : 2]},
+        1);
+    return;
+  }
+  Uint32 tex = d->normal;
+  if (d->frames > 1)
+    tex += (Uint32)(f->time * d->surface[15]) % d->frames;
+  Uint32 base = d->base;
+  if (d->sequence > 1)
+    base += (Uint32)(f->time * d->fps) % d->sequence;
+  SDL_GPUTextureSamplerBinding binding[] = {
+      {images[base], samplers[d->mode == 6 ? 2 : d->point]},
+      {images[tex], samplers[0]},
+      {images[f->atlas], samplers[2]},
+      {d->alpha && !d->sky_layer && (d->mode == 3 || d->mode == 4) ? opaque
+                                                                   : images[0],
+       samplers[2]},
+      // Water never samples the directional lightmap. Reuse its binding.
+      {range_map && d->mode == 3 && d->alpha && !d->sky_layer
+           ? range_map
+           : images[f->atlas + 1],
+       samplers[2]},
+      {images[d->second], samplers[0]},
+      {images[d->normal2], samplers[0]},
+      {images[d->blend], samplers[0]},
+      {images[d->probe ? d->probe : 2], samplers[2]},
+      {images[d->mask], samplers[0]},
+      {images[d->detail], samplers[0]}};
+  _Static_assert(COUNT(binding) == WORLD_SAMPLERS, "sampler count");
+  SDL_BindGPUFragmentSamplers(pass, 0, binding, WORLD_SAMPLERS);
+  float params[56] = {d->mode,      f->time,        f->bright,   d->alpha,
+                      f->specular,  d->normal != 1, d->cutoff,   d->base != 0,
+                      d->tint[0],   d->tint[1],     d->tint[2],  d->tint[3],
+                      d->scroll[0], d->scroll[1],   f->ldr_page, 0};
+  memcpy(params + 16, d->surface, sizeof(d->surface));
+  if (d->mode == 3 && (!range_map || d->sky_layer))
+    params[38] = -1.f; // phase.z: no screen-space depth available
+  memcpy(params + 40, f->atmosphere, 8 * sizeof(float));
+  memcpy(params + 48, f->atmosphere + (d->sky_layer ? 16 : 8),
+         8 * sizeof(float));
+  if (!d->sky_layer) {
+    params[44] = params[45] = params[46] = 0;
+    params[47] = 1;
+  }
+  if (d->mode == 3) {
+    // Water has neither Phong sun lighting nor a sky-space transform.
+    memcpy(params + 40, f->view + 4, 4 * sizeof(float));
+    memcpy(params + 44, f->view + 8, 4 * sizeof(float));
+  }
+  SDL_PushGPUFragmentUniformData(cmd, 0, params, sizeof(params));
+}
+static void blit(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *src,
+                 SDL_GPUTexture *dst, Uint32 w, Uint32 h) {
+  SDL_BlitGPUTexture(
+      cmd, &(SDL_GPUBlitInfo){.source = {.texture = src, .w = W, .h = H},
+                              .destination = {.texture = dst, .w = w, .h = h},
+                              .load_op = SDL_GPU_LOADOP_DONT_CARE,
+                              .filter = SDL_GPU_FILTER_LINEAR});
+}
+// Wall-clock costs on the render thread, not GPU timestamp queries.
+// Fences are polled once at the next frame; never wait for diagnostics.
+typedef struct {
+  Uint64 acquire, upload, encode, submit, ui_record, oldest;
+  Uint32 pending, passes;
+  Uint64 command, swap, present, readback_wait;
+  Uint32 ui_bytes, fx_bytes, present_mode, direct;
+} Driver;
+_Static_assert(sizeof(Driver) == 104, "telemetry::Driver");
+static struct {
+  SDL_GPUFence *fence;
+  Uint64 sent;
+} outstanding[4];
+static unsigned pending;
+static void retire(bool enabled, Driver *out) {
+  while (pending &&
+         (!enabled || SDL_QueryGPUFence(dev, outstanding[0].fence))) {
+    SDL_ReleaseGPUFence(dev, outstanding[0].fence);
+    --pending;
+    memmove(outstanding, outstanding + 1, pending * sizeof(outstanding[0]));
+  }
+  if (out) {
+    out->pending = pending;
+    out->oldest = pending ? SDL_GetTicksNS() - outstanding[0].sent : 0;
+  }
+}
+int gpu_render(const Frame *f, const void *indices, Uint32 isize,
+               const void *fx, Uint32 fsize, const void *ui, Uint32 usize,
+               const char *shot, Driver *out) {
+  Uint64 start = out ? SDL_GetTicksNS() : 0;
+  if (out)
+    *out = (Driver){0};
+  if (pending)
+    retire(f->queue, out);
+  REQUIRE(present_mode(f->vsync));
+  Uint64 ready = out ? SDL_GetTicksNS() : 0;
+  SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(dev);
+  REQUIRE(cmd);
+  Uint64 command = out ? SDL_GetTicksNS() : 0;
+  SDL_GPUTexture *swap = NULL;
+  Uint32 w = 0, h = 0;
+  REQUIRE(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, win, &swap, &w, &h));
+  if (!swap) {
+    REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+    SDL_Delay(8);
+    return 2;
+  }
+  Uint64 acquired = out ? SDL_GetTicksNS() : 0;
+  if (out) {
+    out->acquire = acquired - start;
+    out->command = command - ready;
+    out->swap = acquired - command;
+  }
+  Uint64 ui_start = out && usize ? SDL_GetTicksNS() : 0;
+  bool changed = usize && (usize != overlay_bytes ||
+                           memcmp(overlay_shadow, ui, usize) != 0);
+  if (out && usize)
+    out->ui_record = SDL_GetTicksNS() - ui_start;
+  if ((indices && isize) || fsize || changed) {
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
+    REQUIRE(cp);
+    if (indices && isize) {
+      // SDL cycles whole buffers. A subrange update on the same buffer
+      // would discard the opaque prefix if an earlier frame still uses it.
+      REQUIRE(f->opaque_count <= isize / sizeof(Uint32));
+      Uint32 prefix = f->opaque_count * sizeof(Uint32);
+      if (f->opaque_dirty)
+        REQUIRE(upload(cp, INDICES, indices, prefix));
+      REQUIRE(upload(cp, BLENDED, (const Uint8 *)indices + prefix,
+                     isize - prefix));
+    }
+    REQUIRE(upload(cp, PARTICLES, fx, fsize));
+    if (changed) {
+      // A failed submission must never turn a retry into a cache hit.
+      overlay_bytes = 0;
+      if (out)
+        ui_start = SDL_GetTicksNS();
+      REQUIRE(upload(cp, OVERLAY, ui, usize));
+      if (out)
+        out->ui_record += SDL_GetTicksNS() - ui_start;
+    }
+    SDL_EndGPUCopyPass(cp);
+  }
+  Uint64 copied = out ? SDL_GetTicksNS() : 0;
+  if (out) {
+    out->upload = copied - acquired;
+    out->ui_bytes = changed ? usize : 0;
+    out->fx_bytes = fsize;
+  }
+  SDL_PushGPUVertexUniformData(cmd, 0, f->view, sizeof(f->view));
+  // A 3D sky is an independent scene. Keep its colour samples but clear
+  // depth before the play area, including when multisampling is disabled.
+  const bool sky = f->count && f->draw[0].sky_layer;
+  // Don't store/reload depth and resolve colour twice unless a visible
+  // refractive material or UI blur actually samples the opaque scene.
+  bool need_opaque = false, water = false;
+  for (Uint32 j = 0; j < f->count; ++j) {
+    const Draw *d = f->draw + j;
+    if (!d->sky_layer && d->alpha && (d->mode == 3 || d->mode == 4)) {
+      need_opaque = true;
+      if (d->mode == 3) {
+        water = true;
+        break;
+      }
+    }
+  }
+  need_opaque |= f->blur != 0;
+  // Swapchain images are write-only. Resolve the last pass straight to
+  // the acquired image, except for readback, scaling or an incompatible
+  // format. Single-sample multipass scenes still need a readable target.
+  bool direct = !shot && w == W && h == H && colour_format == swap_format &&
+                (ms || (!sky && !need_opaque));
+  SDL_GPUTexture *target = direct ? swap : resolved;
+  if (out) {
+    out->passes = 1 + sky + need_opaque;
+    out->direct = direct;
+    // Record the selected mode, including the fallback, not just mat_vsync.
+    out->present_mode = current_mode == SDL_GPU_PRESENTMODE_IMMEDIATE ? 0
+                        : current_mode == SDL_GPU_PRESENTMODE_VSYNC   ? 1
+                                                                     : 2;
+  }
+  for (int layer = sky ? -1 : 0; layer <= (int)need_opaque; layer++) {
+    const bool background = layer < 0, transparent = layer == 1;
+    const bool final = !background && (transparent || !need_opaque);
+    SDL_GPUColorTargetInfo col = {
+        .texture = ms ? ms : target,
+        .load_op = transparent || (sky && !background) ? SDL_GPU_LOADOP_LOAD
+                                                       : SDL_GPU_LOADOP_CLEAR,
+        .store_op = ms && !background
+                        ? (final ? SDL_GPU_STOREOP_RESOLVE
+                                 : SDL_GPU_STOREOP_RESOLVE_AND_STORE)
+                        : SDL_GPU_STOREOP_STORE,
+        .resolve_texture = ms && !background ? (final ? target : opaque) : NULL,
+        .clear_color = {.03f, .034f, .055f, 1}};
+    SDL_GPUDepthStencilTargetInfo z = {
+        .texture = depth,
+        .clear_depth = 1,
+        .load_op = transparent ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR,
+        .store_op = layer == 0 && need_opaque ? SDL_GPU_STOREOP_STORE
+                                              : SDL_GPU_STOREOP_DONT_CARE,
+        .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
+        .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE};
+    const bool measure = layer == 0 && water && range_map;
+    SDL_GPUColorTargetInfo targets[] = {
+        col,
+        {.texture = ms ? range_ms : range_map,
+         .load_op = SDL_GPU_LOADOP_CLEAR,
+         .store_op = ms ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_STORE,
+         .resolve_texture = ms ? range_map : NULL,
+         .clear_color = {65504.f, 0, 0, 0}}};
+    SDL_GPURenderPass *pass =
+        SDL_BeginGPURenderPass(cmd, targets, measure ? 2 : 1, &z);
+    REQUIRE(pass);
+    SDL_GPUGraphicsPipeline **list = measure ? capture : pipelines;
+    int current = transparent ? ALPHA : (f->wire ? WIRE : OPAQUE);
+    SDL_BindGPUGraphicsPipeline(pass, list[current]);
+    SDL_BindGPUVertexBuffers(
+        pass, 0, &(SDL_GPUBufferBinding){streams[STATIC].buf, 0}, 1);
+    int bound_indices = -1;
+    for (Uint32 j = 0; j < f->count; j++) {
+      const Draw *d = f->draw + j;
+      if (background != d->sky_layer ||
+          (!background && need_opaque && transparent != (d->alpha != 0)))
+        continue;
+      int pipeline_id = d->mode == 12  ? (d->alpha == 2 ? GLOW : WEATHER)
+                        : d->mode == 8 ? SKY_MASK
+                        : ((Uint32)d->surface[0] & (1u << 21)) ? MODULATE
+                        : d->alpha == 2                        ? ADDITIVE
+                        : d->alpha                             ? ALPHA
+                        : f->wire                              ? WIRE
+                        : d->cutoff > 0                        ? CUTOUT
+                                                               : OPAQUE;
+      // scene::append_group reserves bit 23 for one-sided BSP faces.
+      if (d->mode != 12 && ((Uint32)d->surface[0] & (1u << 23))) {
+        switch (pipeline_id) {
+        case OPAQUE:
+          pipeline_id = BSP_OPAQUE;
+          break;
+        case ALPHA:
+          pipeline_id = BSP_ALPHA;
+          break;
+        case ADDITIVE:
+          pipeline_id = BSP_ADDITIVE;
+          break;
+        case CUTOUT:
+          pipeline_id = BSP_CUTOUT;
+          break;
+        }
+      }
+      if (pipeline_id != current) {
+        current = pipeline_id;
+        SDL_BindGPUGraphicsPipeline(pass, list[current]);
+      }
+      bind_world(cmd, pass, f, d);
+      int stream_id = d->first < f->opaque_count ? INDICES : BLENDED;
+      if (bound_indices != stream_id) {
+        bound_indices = stream_id;
+        SDL_BindGPUIndexBuffer(
+            pass, &(SDL_GPUBufferBinding){streams[stream_id].buf, 0},
+            SDL_GPU_INDEXELEMENTSIZE_32BIT);
+      }
+      Uint32 first = d->first - (stream_id == BLENDED ? f->opaque_count : 0);
+      SDL_DrawGPUIndexedPrimitives(pass, d->count, 1, first, 0, 0);
+    }
+    if (final && fsize) {
+      SDL_BindGPUGraphicsPipeline(pass, pipelines[ALPHA]);
+      bind_world(cmd, pass, f,
+                 &(Draw){.normal = 1, .frames = 1, .mode = 5, .alpha = 1});
+      SDL_BindGPUVertexBuffers(
+          pass, 0, &(SDL_GPUBufferBinding){streams[PARTICLES].buf, 0}, 1);
+      SDL_DrawGPUPrimitives(pass, fsize / SCENE_STRIDE, 1, 0, 0);
+    }
+    if (final && usize) {
+      if (out)
+        ui_start = SDL_GetTicksNS();
+      float sz[] = {W, H, 0, 0};
+      SDL_PushGPUVertexUniformData(cmd, 0, sz, sizeof(sz));
+      SDL_BindGPUGraphicsPipeline(pass, pipelines[UI]);
+      SDL_GPUTextureSamplerBinding bindings[] = {
+          {images[f->font], samplers[2]},
+          {need_opaque ? opaque : images[0], samplers[2]}};
+      SDL_BindGPUFragmentSamplers(pass, 0, bindings, 2);
+      SDL_BindGPUVertexBuffers(
+          pass, 0, &(SDL_GPUBufferBinding){streams[OVERLAY].buf, 0}, 1);
+      SDL_DrawGPUPrimitives(pass, 4, usize / 64, 0, 0);
+      if (out)
+        out->ui_record += SDL_GetTicksNS() - ui_start;
+    }
+    SDL_EndGPURenderPass(pass);
+    if (!ms && !layer && need_opaque)
+      blit(cmd, resolved, opaque, W, H);
+  }
+  if (!direct)
+    blit(cmd, resolved, swap, w, h);
+  Uint64 recorded = out ? SDL_GetTicksNS() : 0;
+  if (out)
+    out->encode = recorded - copied;
+  if (!shot) {
+    if (out && f->queue && pending < COUNT(outstanding)) {
+      SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+      REQUIRE(fence);
+      outstanding[pending].fence = fence;
+      outstanding[pending++].sent = SDL_GetTicksNS();
+    } else {
+      REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
+    }
+    if (out)
+      out->present = SDL_GetTicksNS() - recorded;
+    if (changed)
+      remember_overlay(ui, usize);
+    if (out)
+      out->submit = SDL_GetTicksNS() - recorded;
+    return 1;
+  }
+  SDL_GPUTransferBuffer *readback = transfer(W * H * 4, true);
+  REQUIRE(readback);
+  SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
+  REQUIRE(cp);
+  SDL_DownloadFromGPUTexture(
+      cp, &(SDL_GPUTextureRegion){.texture = resolved, .w = W, .h = H, .d = 1},
+      &(SDL_GPUTextureTransferInfo){.transfer_buffer = readback});
+  SDL_EndGPUCopyPass(cp);
+  Uint64 submitting = out ? SDL_GetTicksNS() : 0;
+  SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+  REQUIRE(fence);
+  Uint64 submitted = out ? SDL_GetTicksNS() : 0;
+  REQUIRE(SDL_WaitForGPUFences(dev, true, &fence, 1));
+  if (out) {
+    out->present = submitted - submitting;
+    out->readback_wait = SDL_GetTicksNS() - submitted;
+  }
+  if (changed)
+    remember_overlay(ui, usize);
+  SDL_ReleaseGPUFence(dev, fence);
+  void *pixels = SDL_MapGPUTransferBuffer(dev, readback, false);
+  REQUIRE(pixels);
+  SDL_Surface *surf = SDL_CreateSurfaceFrom(
+      W, H,
+      colour_format == BGRA ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32,
+      pixels, 4 * W);
+  REQUIRE(surf);
+  bool ok = SDL_SavePNG(surf, shot);
+  SDL_DestroySurface(surf);
+  SDL_UnmapGPUTransferBuffer(dev, readback);
+  SDL_ReleaseGPUTransferBuffer(dev, readback);
+  if (out)
+    out->submit = SDL_GetTicksNS() - recorded;
+  REQUIRE(ok);
+  return 1;
+}
+// One SDL-mapped gamepad at a time. Never poll live axes here: the event
+// timestamp determines which simulation tick first sees a change.
+static bool gamepads_enabled;
+static SDL_Gamepad *gamepad;
+static SDL_JoystickID gamepad_id;
+
+static void open_gamepad(SDL_JoystickID id) {
+  gamepad = SDL_OpenGamepad(id);
+  if (gamepad)
+    gamepad_id = id;
+  else
+    fprintf(stderr, "gamepad: %s\n", SDL_GetError());
+}
+static void close_gamepad(void) {
+  if (gamepad)
+    SDL_CloseGamepad(gamepad);
+  gamepad = NULL;
+  gamepad_id = 0;
+}
+static void replace_gamepad(void) {
+  close_gamepad();
+  int count = 0;
+  SDL_JoystickID *ids = SDL_GetGamepads(&count);
+  for (int i = 0; ids && i < count && !gamepad; i++)
+    open_gamepad(ids[i]);
+  SDL_free(ids);
+}
+int gpu_gamepad_init(void) {
+  // SDL also sends GAMEPAD_ADDED for devices present at initialization.
+  REQUIRE(SDL_InitSubSystem(SDL_INIT_GAMEPAD));
+  gamepads_enabled = true;
+  return 1;
+}
+void gpu_close(void) {
+  close_gamepad();
+  gamepads_enabled = false;
+  if (dev) {
+    gpu_abort();
+    SDL_WaitForGPUIdle(dev);
+    retire(false, NULL);
+    for (unsigned i = 0; i < BUFFERS; i++)
+      release_stream(&streams[i]);
+    // images[] contains borrowed references, owned and released by Video.
+    SDL_GPUTexture *targets[] = {ms,       depth,    opaque,
+                                 resolved, range_ms, range_map};
+    for (unsigned i = 0; i < COUNT(targets); i++)
+      if (targets[i])
+        SDL_ReleaseGPUTexture(dev, targets[i]);
+    for (unsigned i = 0; i < COUNT(samplers); i++)
+      if (samplers[i])
+        SDL_ReleaseGPUSampler(dev, samplers[i]);
+    for (int i = 0; i < PIPELINES; i++) {
+      if (pipelines[i])
+        SDL_ReleaseGPUGraphicsPipeline(dev, pipelines[i]);
+      if (capture[i])
+        SDL_ReleaseGPUGraphicsPipeline(dev, capture[i]);
+    }
+    SDL_ReleaseWindowFromGPUDevice(dev, win);
+    SDL_DestroyGPUDevice(dev);
+  }
+  SDL_DestroyWindow(win);
+  SDL_Quit();
+  dev = NULL;
+  win = NULL;
+  ms = depth = opaque = resolved = range_ms = range_map = NULL;
+  memset(capture, 0, sizeof(capture));
+  copies = NULL;
+  loading = NULL;
+  memset(images, 0, sizeof(images));
+  memset(samplers, 0, sizeof(samplers));
+  memset(pipelines, 0, sizeof(pipelines));
+  memset(streams, 0, sizeof(streams));
+  overlay_bytes = 0;
+  current_vsync = -1;
+}
+// Bake the three WOS faces once. Each cell has a gutter for filtering.
+typedef struct {
+  float u, v, w, h, x, y, advance;
+} Glyph;
+int gpu_fonts(Glyph *glyphs, Uint32 count, Uint8 *bitmap, Uint32 width,
+              Uint32 height, const Shader *fonts) {
+  FT_Library ft;
+  REQUIRE(!FT_Init_FreeType(&ft));
+  // Built-in WOS fonts, hinted once per physical pixel size. Pack only
+  // meter symbols at large sizes, not a full ASCII alphabet per digit row.
+  FT_Face faces[3] = {0};
+  bool ok = false;
+  for (int i = 0; i < 3; ++i)
+    if (FT_New_Memory_Face(ft, fonts[i].code, fonts[i].len, 0, &faces[i]))
+      goto done;
+  Uint32 x = 1, y = 1, row_height = 0;
+  for (Uint32 i = 0; i < count / 96; ++i) {
+    int role = i < 27 ? 0 : i < 42 ? 1 : 2;
+    int px = role == 0 ? 12 + i : role == 1 ? 14 + i - 27 : 16 + i - 42;
+    FT_Face face = faces[role];
+    if (FT_Set_Pixel_Sizes(face, 0, px))
+      goto done;
+    for (int ch = 32; ch <= 126; ++ch) {
+      if (role == 2 && px != 48 && !strchr(" +-0123456789", ch))
+        continue;
+      if (FT_Load_Char(face, ch, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT))
+        goto done;
+      FT_GlyphSlot g = face->glyph;
+      FT_Bitmap b = g->bitmap;
+      Uint32 idx = i * 96 + ch - 32;
+      if (x + b.width + 1 > width) {
+        x = 1;
+        y += row_height + 2;
+        row_height = 0;
+      }
+      if (idx >= count || x + b.width >= width || y + b.rows >= height)
+        goto done;
+      glyphs[idx] = (Glyph){x,
+                            y,
+                            b.width,
+                            b.rows,
+                            g->bitmap_left,
+                            -g->bitmap_top,
+                            g->advance.x / 64.f};
+      for (unsigned row = 0; row < b.rows; row++)
+        memcpy(bitmap + (y + row) * width + x, b.buffer + row * b.pitch,
+               b.width);
+      x += b.width + 2;
+      if (b.rows > row_height)
+        row_height = b.rows;
+    }
+  }
+  ok = true;
+done:
+  for (int i = 0; i < 3; ++i)
+    if (faces[i])
+      FT_Done_Face(faces[i]);
+  FT_Done_FreeType(ft);
+  return ok;
+}
+typedef struct {
+  int type, key, ctrl, clicks;
+  float x, y, dx, dy;
+  char text[64];
+  Uint64 timestamp;
+} Event;
+_Static_assert(sizeof(Event) == 104, "video::Event");
+Uint64 gpu_ticks_ns(void) { return SDL_GetTicksNS(); }
+void gpu_focus(int console) {
+  SDL_SetWindowRelativeMouseMode(win, !console);
+  if (console)
+    SDL_StartTextInput(win);
+  else
+    SDL_StopTextInput(win);
+}
+void gpu_copy(const char *text) { SDL_SetClipboardText(text); }
+int gpu_paste(char *dest, int n) {
+  char *t = SDL_GetClipboardText();
+  if (!t)
+    return 0;
+  SDL_strlcpy(dest, t, n);
+  SDL_free(t);
+  return 1;
+}
+void gpu_cursor(int edge) {
+  if (!win)
+    return;
+  static SDL_Cursor *cursors[33];
+  int id = SDL_SYSTEM_CURSOR_DEFAULT;
+  switch (edge) {
+  case 1:
+  case 2:
+    id = SDL_SYSTEM_CURSOR_EW_RESIZE;
+    break;
+  case 4:
+  case 8:
+    id = SDL_SYSTEM_CURSOR_NS_RESIZE;
+    break;
+  case 5:
+  case 10:
+    id = SDL_SYSTEM_CURSOR_NWSE_RESIZE;
+    break;
+  case 6:
+  case 9:
+    id = SDL_SYSTEM_CURSOR_NESW_RESIZE;
+    break;
+  case 16:
+    id = SDL_SYSTEM_CURSOR_MOVE;
+    break;
+  case 32:
+    id = SDL_SYSTEM_CURSOR_POINTER;
+    break;
+  }
+  if (id >= 0 && id < 33) {
+    if (!cursors[id])
+      cursors[id] = SDL_CreateSystemCursor(id);
+    if (cursors[id])
+      SDL_SetCursor(cursors[id]);
+  }
+}
+int gpu_event(Event *out) {
+  SDL_Event e;
+  while (SDL_PollEvent(&e)) {
+    *out = (Event){.timestamp = e.common.timestamp};
+    out->ctrl = ((SDL_GetModState() & SDL_KMOD_CTRL) != 0) |
+                (((SDL_GetModState() & SDL_KMOD_SHIFT) != 0) << 1);
+    switch (e.type) {
+    case SDL_EVENT_QUIT:
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+      out->type = 1;
+      break;
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
+      out->type = e.key.down ? 2 : 3;
+      out->key = e.key.scancode;
+      out->clicks = e.key.repeat;
+      SDL_strlcpy(out->text, SDL_GetScancodeName(e.key.scancode),
+                  sizeof(out->text));
+      break;
+    case SDL_EVENT_TEXT_INPUT:
+      out->type = 4;
+      SDL_strlcpy(out->text, e.text.text, sizeof(out->text));
+      break;
+    case SDL_EVENT_MOUSE_MOTION:
+      out->type = 5;
+      out->x = e.motion.x;
+      out->y = e.motion.y;
+      out->dx = e.motion.xrel;
+      out->dy = e.motion.yrel;
+      break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+      out->type = e.button.down ? 6 : 7;
+      out->key = e.button.button;
+      out->clicks = e.button.clicks;
+      out->x = e.button.x;
+      out->y = e.button.y;
+      break;
+    case SDL_EVENT_MOUSE_WHEEL:
+      out->type = 8;
+      out->dy = e.wheel.y;
+      break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+      out->type = 9;
+      break;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+      if (!gamepads_enabled)
+        continue;
+      out->type = 10;
+      break;
+    case SDL_EVENT_GAMEPAD_ADDED:
+      if (gamepads_enabled && !gamepad)
+        open_gamepad(e.gdevice.which);
+      continue;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+      if (!gamepad || e.gaxis.which != gamepad_id ||
+          e.gaxis.axis > SDL_GAMEPAD_AXIS_RIGHTY)
+        continue;
+      out->type = 11;
+      out->key = e.gaxis.axis; // left x/y, right x/y
+      out->dx = e.gaxis.value;
+      break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+      if (!gamepad || e.gbutton.which != gamepad_id ||
+          e.gbutton.button > SDL_GAMEPAD_BUTTON_EAST)
+        continue;
+      out->type = e.gbutton.down ? 12 : 13;
+      out->key = e.gbutton.button; // south, east
+      break;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+    case SDL_EVENT_GAMEPAD_REMAPPED:
+      if (!gamepad || e.gdevice.which != gamepad_id)
+        continue;
+      if (e.type == SDL_EVENT_GAMEPAD_REMOVED)
+        replace_gamepad();
+      out->type = 14;
+      break;
+    default:
+      continue;
+    }
+    if (out->type >= 5 && out->type <= 7) {
+      int w, h;
+      SDL_GetWindowSize(win, &w, &h);
+      out->x *= W / (float)SDL_max(w, 1);
+      out->y *= H / (float)SDL_max(h, 1);
+    }
+    return 1;
+  }
+  // Fall back only after draining the queue, so an unplug never cancels
+  // earlier input when its removal event is available.
+  if (gamepad && !SDL_GamepadConnected(gamepad)) {
+    *out = (Event){.type = 14, .timestamp = SDL_GetTicksNS()};
+    replace_gamepad();
+    return 1;
+  }
+  return 0;
+}

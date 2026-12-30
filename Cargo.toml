@@ -1,0 +1,20 @@
+[package]
+name = "wosnext"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+
+[features]
+# Ahead-of-time native loader kernels only. No compiler needed by default.
+goose = []
+
+[profile.release]
+debug = 1
+overflow-checks = true
+
+# Keep symbols in the development release build. Packaging is opt-in.
+[profile.distribution]
+inherits = "release"
+debug = 0
+strip = "symbols"

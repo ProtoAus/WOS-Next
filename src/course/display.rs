@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! A read-only view of the simulation. Never time runs from render frames.
+use super::{Course, Phase};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Display {
+    pub elapsed_ms: u64,
+    pub stage_ms: Option<u64>,
+    pub stage: usize,
+    pub stages: usize,
+    pub track: usize,
+    pub single: bool,
+    pub gates: usize,
+    pub gates_total: usize,
+    pub split_ms: Option<u64>,
+    pub previous_ms: Option<u64>,
+    pub status: &'static str,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Zone {
+    Start,
+    Stage,
+    Checkpoint,
+    End,
+}
+
+fn ms(s: f64) -> u64 {
+    (s * 1000.).round() as u64
+}
+
+impl Course {
+    pub(crate) fn display(&self, split_seconds: f32) -> Display {
+        let r = &self.run;
+        let route = &self.tracks[r.track];
+        let split = r
+            .split
+            .filter(|t| ms(r.elapsed - t) < ms(f64::from(split_seconds)));
+        let stage_ms = (!r.stage_only && route.starts.len() > 1).then(|| {
+            if r.segment == 0 {
+                ms(r.elapsed)
+            } else {
+                ms(r.stage_clock.elapsed(r.elapsed))
+            }
+        });
+        Display {
+            elapsed_ms: ms(r.elapsed),
+            stage_ms,
+            stage: r.segment + 1,
+            stages: route.starts.len(),
+            track: r.track,
+            single: r.stage_only,
+            gates: r.gates,
+            gates_total: route.checkpoints.len(),
+            split_ms: split.map(ms),
+            previous_ms: split.and(r.previous).map(ms),
+            status: match r.phase {
+                Phase::Idle => "IDLE",
+                Phase::Armed => "ARMED",
+                Phase::Running => "RUNNING",
+                Phase::Handover | Phase::Finished => "FINISHED",
+            },
+        }
+    }
+
+    // Visit the actual collision rings. Alternate checkpoint polygons are
+    // distinct volumes of the same gate; neither convexify nor join them.
+    pub(crate) fn outlines(&self, mut emit: impl FnMut(Zone, bool, &[[f32; 2]], [f32; 2])) {
+        for (index, track) in self.tracks.iter().enumerate() {
+            let mut push = |kind, region: &super::region::Region| {
+                let (points, z) = region.outline();
+                emit(kind, index != 0, points, z);
+            };
+            for (i, start) in track.starts.iter().enumerate() {
+                push(
+                    if i == 0 { Zone::Start } else { Zone::Stage },
+                    &start.region,
+                );
+            }
+            for checkpoint in &track.checkpoints {
+                for region in &checkpoint.0 {
+                    push(Zone::Checkpoint, region);
+                }
+            }
+            for region in &track.ends {
+                push(Zone::End, region);
+            }
+        }
+    }
+}

@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+use crate::{material::Texture, pack::*, scene::*};
+mod cache;
+mod residency;
+use residency::Image;
+use std::{
+    ffi::{CString, c_char, c_void},
+    rc::Rc,
+};
+#[repr(C)]
+struct Shader {
+    data: *const u8,
+    len: usize,
+}
+#[repr(C)]
+struct Frame {
+    view: [[f32; 4]; 4],
+    time: f32,
+    wire: i32,
+    bright: i32,
+    specular: i32,
+    vsync: i32,
+    atmosphere: crate::scene::Atmosphere,
+    draw: *const Draw,
+    count: u32,
+    atlas: u32,
+    font: u32,
+    blur: i32,
+    queue: i32,
+    ldr_page: i32,
+    opaque_count: u32,
+    opaque_dirty: u32,
+}
+pub const ATLAS_W: u32 = 2048;
+pub const ATLAS_H: u32 = 4096;
+// 12–38 Roboto, 14–28 Google Sans Medium, 16–120 Bebas Neue digits.
+pub const GLYPHS: usize = 96 * (27 + 15 + 105);
+#[repr(C)]
+#[derive(Default, Copy, Clone)]
+pub struct Glyph {
+    pub u: f32,
+    pub v: f32,
+    pub w: f32,
+    pub h: f32,
+    pub x: f32,
+    pub y: f32,
+    pub advance: f32,
+}
+#[repr(C)]
+pub struct Event {
+    pub kind: i32,
+    pub key: i32,
+    pub ctrl: i32,
+    pub clicks: i32,
+    pub x: f32,
+    pub y: f32,
+    pub dx: f32,
+    pub dy: f32,
+    text: [u8; 64],
+    pub timestamp: u64,
+}
+const _: () = assert!(std::mem::size_of::<Event>() == 104);
+impl Event {
+    #[cfg(test)]
+    pub fn sample(timestamp: u64, kind: i32, key: &str) -> Self {
+        let mut event: Self = unsafe { std::mem::zeroed() };
+        event.timestamp = timestamp;
+        event.kind = kind;
+        event.text[..key.len()].copy_from_slice(key.as_bytes());
+        event
+    }
+    pub fn name(&self) -> String {
+        String::from_utf8_lossy(self.text.split(|&x| x == 0).next().unwrap()).into_owned()
+    }
+}
+pub type Quad = [f32; 16];
+unsafe extern "C" {
+    fn gpu_open(codes: *const Shader, validation: i32, aa: i32, vsync: i32, raw: i32) -> i32;
+    fn gpu_stage(vb: u32, ib: u32, blended: u32) -> i32;
+    fn gpu_abort();
+    fn gpu_release(image: *mut c_void);
+    fn gpu_texture(
+        out: *mut *mut c_void,
+        w: u32,
+        h: u32,
+        fmt: u32,
+        n: u32,
+        levels: *const Shader,
+        size: u32,
+    ) -> i32;
+    fn gpu_ready(v: *const Vertex, bindings: *const *mut c_void, count: u32) -> i32;
+    fn gpu_render(
+        f: *const Frame,
+        idx: *const u32,
+        isize: u32,
+        fx: *const Vertex,
+        fsize: u32,
+        ui: *const Quad,
+        usize: u32,
+        shot: *const c_char,
+        metrics: *mut crate::telemetry::Driver,
+    ) -> i32;
+    fn gpu_copy(text: *const c_char);
+    fn gpu_paste(out: *mut u8, n: i32) -> i32;
+    fn gpu_cursor(edge: i32);
+    fn gpu_close();
+    fn gpu_fonts(
+        g: *mut Glyph,
+        count: u32,
+        map: *mut u8,
+        width: u32,
+        height: u32,
+        fonts: *const Shader,
+    ) -> i32;
+    fn gpu_canvas(size: *mut u32);
+    fn gpu_wait_before_input() -> i32;
+    fn gpu_event(out: *mut Event) -> i32;
+    fn gpu_ticks_ns() -> u64;
+    fn gpu_focus(console: i32);
+}
+pub fn ticks_ns() -> u64 {
+    unsafe { gpu_ticks_ns() }
+}
+pub fn copy(s: &str) {
+    if let Ok(t) = CString::new(s) {
+        unsafe {
+            gpu_copy(t.as_ptr());
+        }
+    }
+}
+pub fn paste() -> String {
+    let mut b = [0; 2048];
+    unsafe {
+        gpu_paste(b.as_mut_ptr(), 2048);
+    }
+    String::from_utf8_lossy(b.split(|&x| x == 0).next().unwrap_or_default()).into_owned()
+}
+pub fn cursor(edge: u8) {
+    unsafe { gpu_cursor(edge as i32) }
+}
+pub struct Video {
+    pub glyphs: Vec<Glyph>,
+    size: [u32; 2],
+    pub blur: bool,
+    pub queue: bool,
+    pub index_bytes: usize,
+    pub visibility_ms: f64,
+    pub metrics: Option<crate::telemetry::Driver>,
+    font: u32,
+    ldr_page: bool,
+    dirty: bool,
+    active: Vec<Rc<Image>>,
+    cache: cache::Cache<Rc<Image>>,
+}
+fn size<T>(slice: &[T]) -> u32 {
+    std::mem::size_of_val(slice) as u32
+}
+impl Drop for Video {
+    fn drop(&mut self) {
+        self.active.clear();
+        self.cache = cache::Cache::new(0);
+        unsafe { gpu_close() }
+    }
+}
+#[derive(Default)]
+pub struct View {
+    pub eye: V,
+    pub pitch: f32,
+    pub yaw: f32,
+    pub fov: f32,
+    pub t: f32,
+    pub wire: bool,
+    pub bright: bool,
+    pub specular: bool,
+    pub vsync: bool,
+    pub lock: bool,
+    pub world: bool,
+    pub props: bool,
+    pub particles: bool,
+}
+impl Video {
+    pub fn new(
+        s: &mut Scene,
+        validation: bool,
+        aa: i32,
+        vsync: bool,
+        raw: bool,
+        budget: usize,
+    ) -> Result<Self> {
+        macro_rules! spv {
+            ($n:literal) => {{
+                let b = include_bytes!(concat!(env!("OUT_DIR"), "/", $n, ".spv"));
+                Shader {
+                    data: b.as_ptr(),
+                    len: b.len(),
+                }
+            }};
+        }
+        let shaders = [
+            spv!("world.vert"),
+            spv!("world.frag"),
+            spv!("ui.vert"),
+            spv!("ui.frag"),
+            spv!("solid.frag"),
+            spv!("particles.vert"),
+            spv!("particles.frag"),
+            spv!("capture.frag"),
+            spv!("capture_solid.frag"),
+        ];
+        let mut gpu = Self {
+            glyphs: vec![Glyph::default(); GLYPHS],
+            size: [1920, 1200],
+            blur: false,
+            queue: false,
+            metrics: None,
+            index_bytes: 0,
+            visibility_ms: 0.,
+            font: 0,
+            ldr_page: false,
+            dirty: true,
+            active: vec![],
+            cache: cache::Cache::new(budget),
+        };
+        check(
+            unsafe {
+                gpu_open(
+                    shaders.as_ptr(),
+                    validation as i32,
+                    aa,
+                    vsync as i32,
+                    raw as i32,
+                )
+            } != 0,
+            "SDL GPU startup failed",
+        )?;
+        let fonts = [
+            include_bytes!("../assets/fonts/Roboto.ttf").as_slice(),
+            include_bytes!("../assets/fonts/GoogleMed.ttf").as_slice(),
+            include_bytes!("../assets/fonts/BebasNeueRegular.ttf").as_slice(),
+        ]
+        .map(|f| Shader {
+            data: f.as_ptr(),
+            len: f.len(),
+        });
+        let mut bitmap = vec![0; (ATLAS_W * ATLAS_H) as usize];
+        check(
+            unsafe {
+                gpu_fonts(
+                    gpu.glyphs.as_mut_ptr(),
+                    GLYPHS as u32,
+                    bitmap.as_mut_ptr(),
+                    ATLAS_W,
+                    ATLAS_H,
+                    fonts.as_ptr(),
+                )
+            } != 0,
+            "cannot rasterize the embedded WOS font atlas",
+        )?;
+        gpu.upload(
+            s,
+            Some(Texture {
+                w: ATLAS_W,
+                h: ATLAS_H,
+                fmt: 1,
+                levels: vec![bitmap],
+            }),
+        )?;
+        Ok(gpu)
+    }
+    pub fn canvas(&mut self) -> [f32; 2] {
+        unsafe {
+            gpu_canvas(self.size.as_mut_ptr());
+        }
+        self.size.map(|v| v as f32)
+    }
+    pub fn wait_before_input(&mut self) -> Result<()> {
+        check(
+            unsafe { gpu_wait_before_input() } != 0,
+            "swapchain wait failed",
+        )
+    }
+    pub fn event(&self) -> Option<Event> {
+        let mut ev = unsafe { std::mem::zeroed() };
+        (unsafe { gpu_event(&mut ev) } != 0).then_some(ev)
+    }
+    pub fn focus(&self, console: bool) {
+        unsafe { gpu_focus(console as i32) }
+    }
+    pub fn render(
+        &mut self,
+        files: &Files,
+        s: &mut Scene,
+        v: &View,
+        ui: &[Quad],
+        shot: Option<&str>,
+    ) -> Result<bool> {
+        let (sp, cp) = v.pitch.to_radians().sin_cos();
+        let (sy, cy) = v.yaw.to_radians().sin_cos();
+        let fwd = [cp * cy, cp * sy, -sp];
+        let right = [sy, -cy, 0.];
+        let up = [sp * cy, sp * sy, cp];
+        // FTE scr_fov_mode 4: horizontal angle at 4:3, padded at 16:10.
+        let aspect = self.size[0] as f32 / self.size[1] as f32;
+        let tx = (v.fov.to_radians() * 0.5).tan() * (0.75 * aspect);
+        let camera = Frustum::new(v.eye, fwd, right, up, tx, aspect, self.size[0] as f32);
+        let layers = Layers {
+            world: v.world,
+            props: v.props,
+            particles: v.particles,
+        };
+        // The startup picker has a UI and device, but no BSP or visibility tree.
+        let visibility = self.metrics.is_some().then(std::time::Instant::now);
+        if !s.indices.is_empty() {
+            self.dirty |= s.update(files, v.eye, v.lock, layers, Some(camera))?;
+        }
+        if let Some(start) = visibility {
+            self.visibility_ms = start.elapsed().as_secs_f64() * 1000.;
+        }
+        s.effects.clear();
+        s.draw_zones(camera);
+        let expand = |a: V, w: f32| [a[0], a[1], a[2], w];
+        let view = [
+            expand(v.eye, 0.),
+            expand(fwd, 0.),
+            expand(right, 1. / tx),
+            expand(up, aspect / tx),
+        ];
+        let f = Frame {
+            view,
+            time: v.t,
+            wire: v.wire as i32,
+            bright: v.bright as i32,
+            specular: v.specular as i32,
+            vsync: v.vsync as i32,
+            atmosphere: s.atmosphere_for_view(),
+            draw: s.draws.as_ptr(),
+            count: s.draws.len() as u32,
+            atlas: s.atlas,
+            font: self.font,
+            blur: self.blur as i32,
+            queue: self.queue as i32,
+            ldr_page: self.ldr_page as i32,
+            opaque_count: s.opaque_count() as u32,
+            opaque_dirty: s.opaque_dirty as u32,
+        };
+        let shot = shot.map(CString::new).transpose()?;
+        self.index_bytes = if self.dirty {
+            size(&s.visible[if s.opaque_dirty { 0 } else { s.opaque_count() }..]) as usize
+        } else {
+            0
+        };
+        let ok = unsafe {
+            gpu_render(
+                &f,
+                if self.dirty {
+                    s.visible.as_ptr()
+                } else {
+                    std::ptr::null()
+                },
+                size(&s.visible),
+                s.effects.as_ptr(),
+                size(&s.effects),
+                ui.as_ptr(),
+                size(ui),
+                shot.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                self.metrics
+                    .as_mut()
+                    .map_or(std::ptr::null_mut(), std::ptr::from_mut),
+            )
+        };
+        check(ok != 0, "render failed")?;
+        self.dirty = ok == 2;
+        s.opaque_dirty = self.dirty;
+        Ok(ok == 1)
+    }
+}
