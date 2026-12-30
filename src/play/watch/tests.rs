@@ -2,15 +2,17 @@
 use super::{Look, Looks};
 use crate::{
     console::Console,
-    course::Kind,
+    course::{Kind, display_tests::walk},
+    input::Input,
     play::{
         Game, MOVER, Player,
         record::{
-            file::{Item, Run, same},
+            file::{Item, Run, Time, same},
             tests::{Hand, game},
         },
     },
     scene::{V, add, dot, scale},
+    video::Event,
 };
 use std::time::Duration;
 
@@ -133,9 +135,9 @@ fn practice_a_watched_run_shows_each_moment_and_moves_evenly() {
     let finish = seen.last().unwrap();
     assert!(apart(add(finish.pos, [0., 0., finish.eye]), old.eye) < 1e-3);
     // The line leads from the clock's start to the finish.
-    let line = &g.run_line.as_ref().unwrap().1;
-    assert!(same(*line.points.last().unwrap(), finish.pos));
-    assert!(line.breaks.is_empty() && line.points.len() > 30);
+    let line = &g.run_line.as_ref().unwrap().1.parts;
+    assert!(same(*line[0].points.last().unwrap(), finish.pos));
+    assert!(line.len() == 1 && line[0].breaks.is_empty() && line[0].points.len() > 30);
     // Around it with the mouse and away with the keys: nothing of that may
     // reach the player's own try or its recording.
     c.watch.look = true;
@@ -207,12 +209,230 @@ fn practice_a_run_of_another_movement_is_drawn_from_its_path() {
     assert!(!g.watching() && c.board.open && c.board.note.is_some());
 }
 
+/// Round and round the hall for as long as it takes, at `rate` mouse reports a
+/// second, jumping now and then. The clock runs all the time.
+struct Lap {
+    q: Input,
+    at: u64,
+    seed: u64,
+    from: V,
+    rate: u64,
+}
+impl Lap {
+    fn new(g: &mut Game, rate: u64) -> Self {
+        let from = g.player.pos;
+        g.course = Some(walk(from, from[0] + 50_000., "hall"));
+        Self {
+            q: Input::new(0),
+            at: 0,
+            seed: 1,
+            from,
+            rate,
+        }
+    }
+    fn chance(&mut self, n: u64) -> u64 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        self.seed % n
+    }
+    fn go(&mut self, g: &mut Game, c: &mut Console, seconds: u64, mut seen: impl FnMut(&Game)) {
+        let end = self.at + seconds * 1_000_000_000;
+        let step = 1_000_000_000 / self.rate;
+        let mut events = vec![];
+        let key = |at, kind, name, code| {
+            let mut e = Event::sample(at, kind, name);
+            (e.key, e.device) = (code, 3);
+            e
+        };
+        let mut space = false;
+        while self.at < end {
+            // Around a point well past the start, to the left.
+            let p = g.player;
+            let off = [self.from[0] + 330. - p.pos[0], self.from[1] - p.pos[1]];
+            let away = off[0].hypot(off[1]);
+            let wish =
+                off[1].atan2(off[0]).to_degrees() - 90. + ((away - 130.) * 0.6).clamp(-60., 90.);
+            let turn = super::wrap(wish - p.yaw).clamp(-6., 6.);
+            // Half a sensitivity times m_yaw of 0.022: 90 counts a degree.
+            let counts = -turn * 90.;
+            let n = 4_000_000 / step;
+            for _ in 0..n {
+                let dx = counts / n as f32 + self.chance(5) as f32 * 0.5 - 1.;
+                let dy = self.chance(3) as f32 - 1. - (p.pitch * 0.5).clamp(-1., 1.);
+                self.at += step - 4000 + self.chance(9) * 1000;
+                let mut e = Event::sample(self.at, 5, "");
+                e.device = 7;
+                (e.dx, e.dy) = (dx.round(), dy.round());
+                events.push(e);
+            }
+            if self.chance(60) == 0 {
+                space = !space;
+                events.push(key(self.at, if space { 2 } else { 3 }, "Space", 44));
+            }
+            let mut due = events.drain(..);
+            self.q.poll(|| due.next());
+            drop(due);
+            self.q.frame(self.at, c, g, false, |g, c| {
+                g.tick(c);
+                seen(g);
+                true
+            });
+            // The first jump lets go of the forward key.
+            if g.player.speed() < 100. && self.chance(20) == 0 {
+                events.push(key(self.at, 3, "W", 26));
+                events.push(key(self.at, 2, "W", 26));
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
+fn practice_a_long_run_plays_at_once_and_is_all_there() {
+    const MINUTES: u64 = 15;
+    let _guard = MOVER.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("wosnext-long-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut g = game();
+    let mut c = Console::new("surf_anubis", false);
+    g.saves.open_in("surf_anubis", &dir.join("saves"));
+    g.record.open("surf_anubis", false);
+    g.record.dir = Some(dir.join("runs"));
+    let mut lap = Lap::new(&mut g, 8000);
+    g.restart();
+    let mut seen = vec![];
+    for _ in 0..MINUTES {
+        lap.go(&mut g, &mut c, 60, |g| seen.push(g.player));
+        act(&mut g, &mut c, "sl_save");
+        assert_eq!(g.saves.note().map(|n| n.1), Some(false));
+    }
+    let walked = seen.iter().filter(|p| p.speed() > 100.).count();
+    assert!(walked > seen.len() * 3 / 4, "{walked} of {}", seen.len());
+    let clock = g.course.as_ref().unwrap().attempt().clock().unwrap();
+    g.record_keep().unwrap();
+    g.record.writer.finish();
+    // One copy of what they share, though each save has all of it.
+    let size = |dir: &std::path::Path| {
+        let files = std::fs::read_dir(dir).unwrap().flatten();
+        let sizes = files.map(|e| e.metadata().unwrap());
+        sizes.filter(|m| m.is_file()).map(|m| m.len()).sum::<u64>()
+    };
+    let saves = dir.join("saves/surf_anubis");
+    let once = size(&dir.join("runs")) + size(&dir.join("runs/parts"));
+    assert!(size(&saves.join("parts")) < once * 5 / 4, "{once}");
+    let mut runs = std::fs::read_dir(dir.join("runs")).unwrap().flatten();
+    let path = runs.find(|e| e.path().is_file()).unwrap().path();
+    // As after a new start of the game.
+    g.saves.forget_memory();
+    act(&mut g, &mut c, "sl_load 7");
+    let on = g.record.kept_now(&g.player).unwrap();
+    assert_eq!(
+        on.ticks as usize,
+        g.saves.list[6].head.tape.unwrap().1 as usize
+    );
+    act(&mut g, &mut c, "sl_delall");
+    act(&mut g, &mut c, "sl_delall");
+    g.record.writer.finish();
+    assert!(!saves.join("parts").exists());
+
+    let run = Run::read(&path).unwrap();
+    let ticks = run.ticks;
+    let before = seen.len() - ticks as usize;
+    let from = ticks - (clock / 0.015).round() as u32;
+    let time = |ticks: u32| Time {
+        seconds: f64::from(ticks) * 0.015,
+        ..Time::default()
+    };
+    let shows = |g: &mut Game, c: &mut Console, tick: u32| {
+        let w = g.watch.as_mut().unwrap();
+        w.playing = false;
+        w.seek(f64::from(tick));
+        for _ in 0..4000 {
+            frame(g, c, 4.);
+            let w = g.watch.as_ref().unwrap();
+            if w.posed == Some(w.at) {
+                break;
+            }
+        }
+        let want = &seen[before + tick as usize - 1];
+        assert_eq!(state(&g.player)[..6], state(want)[..6], "tick {tick}");
+        // A stage has a clock of its own.
+        let clock = g.course.as_ref().unwrap().attempt().clock().unwrap();
+        let w = g.watch.as_ref().unwrap();
+        let off = clock - w.clock()[0];
+        assert!(w.from > 1000. || off.abs() < 0.0151, "tick {tick}: {off}");
+    };
+    g.watch_run(run.clone(), time(ticks - from), ticks).unwrap();
+    frame(&mut g, &mut c, 4.);
+    let w = g.watch.as_ref().unwrap();
+    assert!(
+        w.loading().is_none() && w.reached() < w.end * 0.1,
+        "at once"
+    );
+    // It plays on while the rest is prepared, and every moment is right.
+    for _ in 0..200 {
+        frame(&mut g, &mut c, 4.);
+    }
+    let w = g.watch.as_ref().unwrap();
+    assert!(w.loader.is_some() && w.at > w.begin + 45., "{}", w.at);
+    shows(&mut g, &mut c, 400);
+    // What is not there yet comes when it is; until then the picture stays.
+    let far = ticks * 2 / 3;
+    let w = g.watch.as_mut().unwrap();
+    w.seek(f64::from(far));
+    assert!(w.reached() < f64::from(far));
+    let still = state(&g.player);
+    frame(&mut g, &mut c, 4.);
+    assert_eq!(state(&g.player), still);
+    shows(&mut g, &mut c, far);
+    assert!(g.watch.as_ref().unwrap().loader.is_some());
+    shows(&mut g, &mut c, 700);
+    // Paused all the while: neither the clock nor anything else may move.
+    let paused = g.course.as_ref().unwrap().attempt().clock();
+    while g.watch.as_ref().unwrap().loader.is_some() {
+        frame(&mut g, &mut c, 40.);
+        assert_eq!(g.course.as_ref().unwrap().attempt().clock(), paused);
+    }
+    for tick in [ticks, 300, ticks / 2, ticks / 2 + 1, ticks - 1, 511, 513] {
+        shows(&mut g, &mut c, tick);
+    }
+    let w = g.watch.as_ref().unwrap();
+    assert_eq!((w.reached(), w.samples.len() as u32), (w.end, ticks + 1));
+    let size = w.samples.size() + w.looks.0.size();
+    assert!(size < MINUTES as usize * 1_100_000, "{size} bytes");
+    // The line leads from the first moment to the last, without a gap.
+    let line = &g.run_line.as_ref().unwrap().1.parts;
+    let at = |tick: u32| seen[before + tick as usize - 1].pos;
+    assert!(apart(line[0].points[0], at(from + 1)) < 1e-3);
+    assert!(same(
+        *line.last().unwrap().points.last().unwrap(),
+        at(ticks)
+    ));
+    for two in line.array_windows::<2>() {
+        assert_eq!(two[0].points.last(), two[1].points.first());
+    }
+    // A stage near the end: flown to first, and not to the end of the run.
+    g.watch_run(run, time(3000), ticks - 2000).unwrap();
+    frame(&mut g, &mut c, 4.);
+    let mut old = 0.;
+    while let Some(done) = g.watch.as_ref().unwrap().loading() {
+        assert!((old..=1.).contains(&done), "{old} {done}");
+        old = done;
+        frame(&mut g, &mut c, 4.);
+    }
+    shows(&mut g, &mut c, ticks - 4000);
+    act(&mut g, &mut c, "viewer close");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn the_view_glides_between_samples_and_jumps_only_where_the_player_did() {
-    let mut w = Looks(vec![Look {
+    let mut w = Looks::default();
+    w.0.push(Look {
         at: 0.,
         angles: [0., 170.],
-    }]);
+    });
     w.add(1., [0., 176.]);
     w.add(1.5, [2., -178.]);
     let near = |a: [f32; 2], b: [f32; 2]| {

@@ -13,7 +13,7 @@ const DATE: f32 = 106.;
 const CLOCK: f32 = 46.;
 const PARTS: f32 = 44.;
 const BEHIND: f32 = 78.;
-const TIME: f32 = 84.;
+const TIME: f32 = 96.;
 
 fn base([_, y, _, h]: [f32; 4]) -> f32 {
     (y + h * 0.5).round() + 6.

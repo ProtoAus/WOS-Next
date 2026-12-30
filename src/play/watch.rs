@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Watching a recorded run. It is flown again once, quickly and unseen, and
 //! every tick of that is kept. Any moment can then be shown at once, in either
-//! direction and between two ticks, with the HUD as the player had it.
+//! direction and between two ticks, with the HUD as the player had it. A run
+//! may take hours: showing begins at once and stays behind the flying.
+mod store;
+
 use super::{
     Console, Game, Player, V,
     history::{Local, Slot},
@@ -9,19 +12,22 @@ use super::{
         check::{Replay, Seen},
         file::{self, Run, Time},
     },
-    saves::Line,
+    saves::Track,
 };
 use crate::{course::Kind, pack::*, scene::*, telemetry::STEP};
-use std::{
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
+use store::Store;
 
 const TICK_US: f64 = STEP.as_micros() as f64;
 /// Shown before the clock starts: a second and a half.
 const LEAD: u32 = 100;
-/// Spent on a frame while the run is being prepared.
+/// Spent on a frame while the moment to show is not there yet. Later a
+/// quarter of each frame's time, within these.
 const SLICE: Duration = Duration::from_millis(25);
+const SHARE: [Duration; 2] = [Duration::from_millis(1), Duration::from_millis(8)];
+/// So many ticks the flying has to be ahead: the view between two of them needs
+/// the mouse after them.
+const AHEAD: f64 = 8.;
 /// View samples: about one a millisecond is more than any screen shows.
 const FINE: f64 = 1. / 15.;
 /// The free camera, in units per second.
@@ -35,6 +41,7 @@ pub struct Camera {
 }
 
 /// The state after one tick.
+#[derive(Clone, Copy)]
 struct Sample {
     player: Player,
     local: Local,
@@ -53,17 +60,17 @@ struct Look {
 }
 
 /// Where the player looked, oldest first.
-struct Looks(Vec<Look>);
+#[derive(Default)]
+struct Looks(Store<Look, 4096>);
 impl Looks {
     fn add(&mut self, at: f64, now: [f32; 2]) {
-        let n = self.0.len();
         let at = self.0.last().map_or(at, |l| at.max(l.at));
         if self.0.last().is_some_and(|l| l.angles == now) {
             return;
         }
         let next = Look { at, angles: now };
-        match self.0[n.saturating_sub(2)..] {
-            [a, ref mut b] if b.at > a.at && at - a.at < FINE => *b = next,
+        match &mut self.0.end()[..] {
+            [.., a, b] if b.at > a.at && at - a.at < FINE => *b = next,
             _ => self.0.push(next),
         }
     }
@@ -73,14 +80,14 @@ impl Looks {
             return;
         };
         let at = at.max(last.at);
-        self.0
-            .extend([Look { at, ..last }, Look { at, angles: now }]);
+        self.0.push(Look { at, ..last });
+        self.0.push(Look { at, angles: now });
     }
 
-    fn at(&self, at: f64) -> [f32; 2] {
+    fn at(&mut self, at: f64) -> [f32; 2] {
         let next = self.0.partition_point(|l| l.at <= at);
-        let Some(a) = next.checked_sub(1).map(|i| self.0[i]) else {
-            return self.0.first().map_or([0.; 2], |l| l.angles);
+        let Some(a) = next.checked_sub(1).and_then(|i| self.0.get(i)) else {
+            return self.0.get(0).map_or([0.; 2], |l| l.angles);
         };
         let Some(b) = self.0.get(next) else {
             return a.angles;
@@ -104,6 +111,9 @@ struct Loader {
     phase: Option<f64>,
     turn: [f32; 2],
     jump: bool,
+    /// The game where the flying stopped, while it shows another moment. The
+    /// mover itself is only ever used by the flying.
+    state: Option<(Player, Player, Local, bool)>,
 }
 
 /// What was going on before the replay, to go back to.
@@ -118,7 +128,7 @@ pub struct Watch {
     pub time: Time,
     loader: Option<Loader>,
     first: u32,
-    samples: Vec<Sample>,
+    samples: Store<Sample, 512>,
     looks: Looks,
     /// In ticks: where showing begins, the clock starts, and all ends.
     pub begin: f64,
@@ -134,6 +144,10 @@ pub struct Watch {
     pub drawn: bool,
     pub camera: Option<Camera>,
     shown: Option<u32>,
+    /// The moment on screen. None before the first one is ready.
+    posed: Option<f64>,
+    /// The flying has used the game since then.
+    flown: bool,
     angles: [f32; 2],
     turn: f32,
     normal: Option<V>,
@@ -161,10 +175,26 @@ impl Loader {
 }
 
 impl Watch {
-    /// 0 to 1 while the run is being prepared.
+    /// 0 to 1 while there is nothing to show yet: a stage late in a run is
+    /// flown to from the start of that run.
     pub fn loading(&self) -> Option<f32> {
-        let l = self.loader.as_ref()?;
-        Some(l.replay.ticks as f32 / l.to.max(1) as f32)
+        let l = self.loader.as_ref().filter(|_| self.posed.is_none())?;
+        Some(l.replay.ticks as f32 / f64::from(l.to).min(self.at + AHEAD) as f32)
+    }
+    /// Up to where any moment can be shown.
+    pub fn reached(&self) -> f64 {
+        let ticks = f64::from(self.first) + self.samples.len() as f64;
+        match self.loader {
+            Some(_) => (ticks - AHEAD).clamp(self.begin, self.end),
+            None => self.end,
+        }
+    }
+    fn ready(&self) -> bool {
+        self.loader.as_ref().is_none_or(|l| self.ready_at(l))
+    }
+    fn ready_at(&self, l: &Loader) -> bool {
+        let need = (self.at + AHEAD).min(f64::from(l.to) + 1.);
+        f64::from(self.first) + self.samples.len() as f64 >= need
     }
     /// The run's clock, and what it stops at.
     pub fn clock(&self) -> [f64; 2] {
@@ -177,10 +207,13 @@ impl Watch {
         ((at - self.begin) / (self.end - self.begin)).clamp(0., 1.) as f32
     }
     fn view(&self) -> Option<Camera> {
-        self.loader.as_ref().map(|_| self.live.view).or(self.camera)
+        match self.posed {
+            None => Some(self.live.view),
+            Some(_) => self.camera,
+        }
     }
 
-    fn keep(&mut self, g: &Game, l: &mut Loader) {
+    fn keep(&mut self, g: &mut Game, l: &mut Loader) {
         let p = &g.player;
         let ticks = l.replay.ticks;
         if let Some(last) = self.looks.0.last().map(|l| l.angles)
@@ -193,6 +226,12 @@ impl Watch {
         if ticks < self.first {
             return;
         }
+        let run = f64::from(ticks) - self.from;
+        if run >= 0.
+            && let Some((_, line)) = &mut g.run_line
+        {
+            line.fly(p.pos, jump && run > 0.);
+        }
         self.samples.push(Sample {
             player: *p,
             local: Local::from_game(g),
@@ -202,16 +241,24 @@ impl Watch {
         });
     }
 
-    /// Fly on for a while. True once all that will be shown is there.
-    fn load(&mut self, g: &mut Game) -> Result<bool> {
+    /// Fly on for so long, or until the moment to show is there.
+    fn load(&mut self, g: &mut Game, most: Duration) -> Result<()> {
         let Some(mut l) = self.loader.take() else {
-            return Ok(true);
+            return Ok(());
         };
+        if let Some((player, prev, local, warped)) = l.state.take() {
+            local.apply(g);
+            (g.player, g.prev, g.warped) = (player, prev, warped);
+        }
+        self.flown = true;
         let began = Instant::now();
+        let waiting = !self.ready_at(&l);
         while self.first + (self.samples.len() as u32) <= l.to {
-            if l.replay.ticks % 32 == 31 && began.elapsed() > SLICE {
+            if l.replay.ticks % 32 == 31 && (began.elapsed() > most || waiting && self.ready_at(&l))
+            {
+                l.state = Some((g.player, g.prev, Local::from_game(g), g.warped));
                 self.loader = Some(l);
-                return Ok(false);
+                return Ok(());
             }
             let before = angles(&g.player);
             match l.replay.next(g)? {
@@ -249,7 +296,7 @@ impl Watch {
                         yaw: g.player.yaw,
                         ..g.prev
                     };
-                    if let Some(s) = self.samples.pop() {
+                    if let Some(s) = self.samples.end().pop() {
                         (l.turn, l.jump) = (s.turn, s.jump);
                     }
                     if let Some(s) = self.samples.last() {
@@ -262,7 +309,7 @@ impl Watch {
                     g.step_drawn(&l.replay, pos);
                     self.keep(g, &mut l);
                 }
-                Seen::Cut(_) => self.cuts.push(f64::from(l.replay.ticks) + 1.),
+                Seen::Cut(_) => {}
                 Seen::Retry => {
                     l.jump = true;
                     self.looks
@@ -270,21 +317,10 @@ impl Watch {
                 }
             }
         }
-        self.cuts.retain(|&c| c > self.from && c < self.end);
-        Ok(true)
-    }
-
-    /// The way of the feet while the clock ran.
-    fn line(&self) -> Line {
-        let mut line = Line::default();
-        let from = (self.from as u32).saturating_sub(self.first) as usize;
-        for (i, s) in self.samples.iter().enumerate().skip(from) {
-            line.fly(s.player.pos, s.jump && i > from);
+        if let Some((_, line)) = &mut g.run_line {
+            line.end(self.samples.last().map(|s| s.player.pos));
         }
-        if let Some(s) = self.samples.last() {
-            line.reach(s.player.pos);
-        }
-        line
+        Ok(())
     }
 
     fn seek(&mut self, at: f64) {
@@ -365,24 +401,28 @@ impl Game {
             .filter(|s| time.leg == (0, 0) && s.tick < tick)
             .map(|s| (s.time.leg.1 + 1, f64::from(s.tick) + 1.))
             .collect();
+        let cuts = run.cuts.iter().filter(|&&c| c > from && c < tick);
+        let cuts = cuts.map(|&c| f64::from(c) + 1.).collect();
         let mut watch = Box::new(Watch {
             player: run.player.clone(),
             time,
             loader: None,
             first: begin,
-            samples: Vec::with_capacity((tick - begin) as usize + 1),
-            looks: Looks(vec![]),
+            samples: Store::default(),
+            looks: Looks::default(),
             begin: f64::from(begin) + 1.,
             from: f64::from(from) + 1.,
             end: f64::from(tick) + 1.,
             stages,
-            cuts: vec![],
+            cuts,
             at: f64::from(begin) + 1.,
             playing: true,
             speed: 1.,
             drawn: false,
             camera: None,
             shown: None,
+            posed: None,
+            flown: false,
             angles: [0.; 2],
             turn: 0.,
             normal: None,
@@ -390,6 +430,8 @@ impl Game {
         });
         self.ticks = 0;
         self.noclip = false;
+        let id = self.run_line.as_ref().map_or(0, |l| l.0) + 1;
+        self.run_line = Some((id, Track::default()));
         match Replay::begin(run, self) {
             Ok(replay) => {
                 watch.looks.0.push(Look {
@@ -403,6 +445,7 @@ impl Game {
                     phase: None,
                     turn: [0.; 2],
                     jump: true,
+                    state: None,
                 };
                 if begin == 0 {
                     watch.keep(self, &mut loader);
@@ -447,7 +490,7 @@ impl Game {
 
     /// The commands of the viewer's keys and buttons.
     pub(super) fn watch_command(&mut self, args: &str) {
-        let Some(w) = self.watch.as_mut().filter(|w| w.loader.is_none()) else {
+        let Some(w) = self.watch.as_mut().filter(|w| w.posed.is_some()) else {
             return;
         };
         let (word, value) = args.split_once(' ').unwrap_or((args, ""));
@@ -484,7 +527,7 @@ impl Game {
     /// The mouse in the free camera, in degrees.
     pub(super) fn watch_look(&mut self, [pitch, yaw]: [f32; 2]) {
         let now = self.camera_now(None);
-        if let Some(w) = self.watch.as_mut().filter(|w| w.loader.is_none()) {
+        if let Some(w) = self.watch.as_mut().filter(|w| w.posed.is_some()) {
             let cam = w.camera.get_or_insert(now);
             cam.pitch = (cam.pitch + pitch).clamp(-89., 89.);
             cam.yaw = (cam.yaw + yaw) % 360.;
@@ -520,24 +563,38 @@ impl Game {
     /// degrees of yaw and pitch.
     pub fn watch_frame(&mut self, c: &mut Console, elapsed: Duration) -> Option<[f32; 2]> {
         c.watch.show(self.watch.is_some());
+        c.watch.hours = (self.watch.as_ref()).is_some_and(|w| w.time.seconds >= 3600.);
         let mut w = self.watch.take()?;
         if w.loader.is_some() {
-            match w.load(self) {
-                Ok(false) => {
-                    self.watch = Some(w);
-                    return Some([0.; 2]);
+            let most = if w.ready() {
+                (elapsed / 4).clamp(SHARE[0], SHARE[1])
+            } else {
+                SLICE
+            };
+            // Teleports of the flying are not those of the picture.
+            let epoch = self.strafe_epoch;
+            let done = w.load(self, most);
+            self.strafe_epoch = epoch;
+            if let Err(e) = done {
+                self.back(w.live);
+                c.watch.show(false);
+                c.log(&format!("error: {e}"));
+                c.board_failed(&e.to_string());
+                return None;
+            }
+            if !w.ready() {
+                // The last moment stays on screen until the wanted one is there.
+                let wanted = w.at;
+                let posed = w.posed.inspect(|&at| w.at = at);
+                self.watch = Some(w);
+                if posed.is_some() {
+                    self.pose_watch();
+                    self.watch_fly(c, elapsed.as_secs_f32());
                 }
-                Ok(true) => {
-                    let id = self.run_line.as_ref().map_or(0, |l| l.0) + 1;
-                    self.run_line = Some((id, Rc::new(w.line())));
+                if let Some(w) = &mut self.watch {
+                    w.at = wanted;
                 }
-                Err(e) => {
-                    self.back(w.live);
-                    c.watch.show(false);
-                    c.log(&format!("error: {e}"));
-                    c.board_failed(&e.to_string());
-                    return None;
-                }
+                return Some([0.; 2]);
             }
         }
         let steady = w.shown.is_some();
@@ -571,12 +628,10 @@ impl Game {
         let tick = (w.at.floor() as u32).saturating_sub(w.first) as usize;
         let i = tick.clamp(0, last);
         let part = (w.at - f64::from(w.first) - i as f64).clamp(0., 1.) as f32;
-        let s = &w.samples[i];
+        let before = i.checked_sub(1).and_then(|i| w.samples.get(i));
+        let Some(s) = w.samples.get(i) else { return };
         self.player = s.player;
-        self.prev = match i.checked_sub(1) {
-            Some(before) if !s.jump => w.samples[before].player,
-            _ => s.player,
-        };
+        self.prev = before.filter(|_| !s.jump).map_or(s.player, |b| b.player);
         let [pitch, yaw] = w.looks.at(w.at);
         w.angles = [
             pitch - s.turn[0] * (1. - part),
@@ -585,8 +640,11 @@ impl Game {
         [self.player.pitch, self.player.yaw] = w.angles;
         self.render_alpha = part;
         let now = w.first + i as u32;
-        if w.shown != Some(now) {
+        w.posed = Some(w.at);
+        if std::mem::take(&mut w.flown) || w.shown != Some(now) {
             s.local.apply(self);
+        }
+        if w.shown != Some(now) {
             self.live_turn = None;
             self.hud_revision = self.hud_revision.wrapping_add(1);
             let from = w
@@ -594,7 +652,8 @@ impl Game {
                 .filter(|&old| old < now)
                 .map_or(0, |old| (old + 1).saturating_sub(w.first) as usize);
             // A seek or a teleport: nothing leads from there to here.
-            if from == 0 || w.samples[from..=i].iter().any(|s| s.jump) {
+            let mut jumped = |i| w.samples.get(i).is_none_or(|s| s.jump);
+            if from == 0 || i - from > 512 || (from..=i).any(&mut jumped) {
                 self.reset_strafe();
             }
             w.shown = Some(now);

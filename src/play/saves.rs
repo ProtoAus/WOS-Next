@@ -14,7 +14,7 @@ use super::{
     surf,
 };
 use crate::{console::Console, course::Kind, pack::*};
-pub use line::Line;
+pub use line::{Line, Track, joined};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -243,11 +243,14 @@ impl Saves {
     }
 }
 
-/// "0:52.110", the timer's own format.
+/// "0:52.110" or "1:02:52.110", the timer's own format.
 pub fn clock(seconds: f64) -> String {
     let ms = (seconds * 1000.).round() as u64;
     let (m, s, ms) = (ms / 60_000, ms / 1000 % 60, ms % 1000);
-    format!("{m}:{s:02}.{ms:03}")
+    match m / 60 {
+        0 => format!("{m}:{s:02}.{ms:03}"),
+        h => format!("{h}:{:02}:{s:02}.{ms:03}", m % 60),
+    }
 }
 
 impl Save {
@@ -267,6 +270,9 @@ impl Game {
         }
         for note in self.saves.open(map, disk.then_some(Path::new("saves"))) {
             c.log(&note);
+        }
+        if let Some(dir) = &self.saves.dir {
+            self.record.writer.send(Job::Sweep(dir.clone()));
         }
     }
 
@@ -299,6 +305,7 @@ impl Game {
             s.failed = false;
         }
         s.trail.fly(self.player.pos, self.warped && !back);
+        s.trail.shorten();
     }
 
     pub(super) fn line_rewound(&mut self, ticks: u32) {

@@ -110,6 +110,12 @@ impl Frustum {
         let near = (dot(p, p).sqrt() - CELL).max(0.);
         b.radius * pixels >= near * self.tangent
     }
+    /// How many pixels a length covers at most, anywhere in these bounds.
+    pub(super) fn size(&self, b: &Bound, length: f32) -> f32 {
+        let p = add(b.centre, scale(self.eye, -1.));
+        let near = (dot(p, p).sqrt() - b.radius).max(1.);
+        length * self.width / (2. * self.tangent * near)
+    }
     pub(super) fn visible(&self, b: &Bound, max_dist: f32) -> bool {
         let p = add(b.centre, scale(self.eye, -1.));
         if max_dist > 0. && dot(p, p) > (b.radius + CELL + max_dist).powi(2) {

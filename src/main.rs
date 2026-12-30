@@ -19,6 +19,7 @@ mod telemetry;
 mod transition;
 mod ui;
 mod video;
+mod zstd;
 use crate::{console::Console, pack::*, replay::Replay, scene::Scene, video::Video};
 use std::{
     fs,

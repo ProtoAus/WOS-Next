@@ -117,7 +117,7 @@ pub struct Game {
     pub times: board::Times,
     pub watch: Option<Box<watch::Watch>>,
     /// The way of the last watched run, and its number.
-    pub run_line: Option<(u64, std::rc::Rc<saves::Line>)>,
+    pub run_line: Option<(u64, saves::Track)>,
     // The last tick ended in a map teleport.
     warped: bool,
     pub gamepad: crate::input::Gamepad,

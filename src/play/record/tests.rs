@@ -86,10 +86,9 @@ fn sample() -> Run {
 #[test]
 fn recording_keeps_everything_and_refuses_damage() {
     let run = sample();
-    let mut file = run.text(&["mouse 33e4:3617 C".into()]).into_bytes();
-    let text = file.len();
-    file.extend(run.data.since(0));
-    let back = Run::parse(&file).unwrap();
+    let file = run.file(&["mouse 33e4:3617 C".into()], None).unwrap();
+    let text = file.windows(6).position(|w| w == b"\ndata ").unwrap();
+    let back = Run::parse(&file, None).unwrap();
     assert_eq!(back.items().unwrap(), ALL);
     // NaN-free comparison above treats -0 as 0: check its bits as well.
     let Item::Mouse(_, [x, _]) = back.items().unwrap()[9] else {
@@ -105,13 +104,13 @@ fn recording_keeps_everything_and_refuses_damage() {
     assert_eq!(back.keys, run.keys);
     assert_eq!(name(&run, 5), "5-main-48.930-segmented");
     for n in (0..file.len()).step_by(3) {
-        assert!(Run::parse(&file[..n]).is_err(), "{n} bytes");
+        assert!(Run::parse(&file[..n], None).is_err(), "{n} bytes");
     }
     for i in 0..file.len() {
         for b in [0, b'9', b'\n', 0xff] {
             let mut bad = file.clone();
             bad[i] = b;
-            if let Ok(run) = Run::parse(&bad) {
+            if let Ok(run) = Run::parse(&bad, None) {
                 let _ = run.items(); // an answer or an error, never a panic
             }
         }
@@ -120,27 +119,145 @@ fn recording_keeps_everything_and_refuses_damage() {
 }
 
 #[test]
-fn a_recording_of_the_first_version_still_counts() {
+fn recordings_of_the_earlier_versions_still_count() {
+    // Both had the bytes as they are behind the text.
+    let old = |run: &Run| {
+        let text = String::from_utf8_lossy(&run.file(&[], None).unwrap()).into_owned();
+        let text = text.split_inclusive('\n');
+        let text = text
+            .take_while(|l| !l.starts_with("part "))
+            .collect::<String>();
+        text + &format!("data {}\n", run.data.len())
+    };
     let mut run = sample();
+    let second = old(&run).replace("WOS-NEXT-RUN 3", "WOS-NEXT-RUN 2");
+    let mut file = second.into_bytes();
+    file.extend(run.data.since(0));
+    let back = Run::parse(&file, None).unwrap();
+    assert_eq!((back.time, back.items().unwrap()), (run.time, ALL.to_vec()));
     run.data = Default::default();
     ALL[..17].iter().for_each(|i| i.put(run.data.tail()));
-    let new = run.text(&[]);
+    let new = old(&run);
     let old = new
         .lines()
         .filter(|l| {
             let word = l.split(' ').next().unwrap();
             !["player", "time", "split", "cuts", "kind"].contains(&word)
         })
-        .map(|l| l.replace("WOS-NEXT-RUN 2", "WOS-NEXT-RUN 1") + "\n")
+        .map(|l| l.replace("WOS-NEXT-RUN 3", "WOS-NEXT-RUN 1") + "\n")
         .collect::<String>();
     let mut file = old.into_bytes();
     file.extend(run.data.since(0));
-    let back = Run::parse(&file).unwrap();
+    let back = Run::parse(&file, None).unwrap();
     let time = back.time.unwrap();
     assert_eq!((time.leg, time.kind), ((0, 0), Kind::Clean));
     assert_eq!((time.seconds, time.at), (48.93, 1_798_600_048));
     assert_eq!(back.start.attempt.unwrap().kinds(), [Kind::Clean; 2]);
     assert_eq!(back.items().unwrap(), ALL[..17]);
+}
+
+/// Input nobody can shorten much, in `n` full pieces.
+fn noise(run: &mut Run, seed: u64, n: usize) {
+    let mut x = seed;
+    for _ in 0..n {
+        while !run.data.full() {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let d = [(x % 90) as f32, (x >> 40) as f32 % 90.];
+            Item::Mouse((x >> 20) as i64 % 9000, d).put(run.data.tail());
+        }
+        run.data.seal();
+    }
+}
+
+#[test]
+fn long_recordings_share_their_pieces_and_leave_none_behind() {
+    let dir = Folder::new("parts");
+    let parts = || {
+        let found = fs::read_dir(dir.0.join("parts"));
+        found.map_or(0, |d| d.count())
+    };
+    let at = |n: u32| dir.0.join(format!("{n:04}.run"));
+    let mut w = super::writer::Writer::default();
+    let mut run = sample();
+    let all = |run: &Run| run.data.since(0);
+    // Short: everything in its own file.
+    w.send(super::Job::Save(run.clone(), at(1)));
+    let mut kept = vec![(1, all(&run))];
+    for n in 2..=5 {
+        noise(&mut run, n.into(), 3);
+        w.send(super::Job::Save(run.clone(), at(n)));
+        kept.push((n, all(&run)));
+        w.finish();
+        assert_eq!(parts(), 3 * (n as usize - 1), "after {n}");
+    }
+    // Another way on from the third one.
+    let mut other = Run::read(&at(3)).unwrap();
+    noise(&mut other, 99, 1);
+    w.send(super::Job::Save(other.clone(), at(6)));
+    kept.push((6, all(&other)));
+    w.finish();
+    assert_eq!(parts(), 13);
+    let size = |n| fs::metadata(at(n)).unwrap().len();
+    assert!((2..=6).all(|n| size(n) < 4096), "only lists");
+    for (n, bytes) in &kept {
+        assert_eq!(Run::read(&at(*n)).unwrap().data.since(0), *bytes, "{n}");
+        assert_eq!(Run::head(&at(*n)).unwrap().1, bytes.len(), "{n}");
+    }
+    // Each goes with the last one that needs it, whatever the order.
+    for (gone, left) in [(4, 13), (5, 7), (3, 7), (2, 7)] {
+        w.send(super::Job::Remove(at(gone)));
+        w.finish();
+        assert_eq!(parts(), left, "without {gone}");
+    }
+    assert_eq!(Run::read(&at(6)).unwrap().data.since(0), all(&other));
+    // Saved over by something short.
+    w.send(super::Job::Save(sample(), at(6)));
+    w.finish();
+    assert!(!dir.0.join("parts").exists());
+    // One is missing: an error, and never another run in its place.
+    w.send(super::Job::Save(other.clone(), at(7)));
+    w.finish();
+    drop((run, other));
+    let name = Run::parts(&at(7)).unwrap().remove(2);
+    fs::remove_file(dir.0.join("parts").join(name)).unwrap();
+    let error = Run::read(&at(7)).err().unwrap().to_string();
+    assert!(error.contains("missing"), "{error}");
+}
+
+#[test]
+fn leftover_pieces_go_but_never_those_that_may_be_needed() {
+    let dir = Folder::new("leftover");
+    let parts = dir.0.join("parts");
+    let path = dir.0.join("5-main-1.000.run");
+    let mut run = sample();
+    noise(&mut run, 5, 3);
+    run.write(&path).unwrap();
+    let age = |name: &str, seconds: u64| {
+        let path = parts.join(name);
+        fs::write(&path, "x").unwrap();
+        let f = fs::File::options().write(true).open(&path).unwrap();
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
+        f.set_modified(then).unwrap();
+        path
+    };
+    let old = [age("abc-1", 9000), age("abc-2.tmp", 9000)];
+    let stays = [age("abc-3", 5), age("holiday.txt", 9000)];
+    let sweep = || {
+        let mut w = super::writer::Writer::default();
+        w.send(super::Job::Sweep(dir.0.clone()));
+        w.finish();
+    };
+    // Nobody can say what a damaged one needs.
+    let bad = dir.0.join("9-main-1.000.run");
+    fs::write(&bad, "WOS-NEXT-RUN 9\n").unwrap();
+    sweep();
+    assert!(old.iter().all(|p| p.exists()));
+    fs::remove_file(bad).unwrap();
+    sweep();
+    assert!(!old.iter().any(|p| p.exists()) && stays.iter().all(|p| p.exists()));
+    assert_eq!(Run::read(&path).unwrap().data.since(0), run.data.since(0));
 }
 
 #[test]

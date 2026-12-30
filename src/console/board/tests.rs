@@ -149,3 +149,12 @@ fn dates_are_words() {
     assert!(day.ends_with(" Dec 2026"), "{day}");
     assert_eq!((hour.len(), &hour[2..3]), (5, ":"));
 }
+
+#[test]
+fn hours_fit_where_seconds_do() {
+    use crate::play::saves::clock;
+    let texts = [52.11, 3599.9996, 9784.0].map(clock);
+    assert_eq!(texts, ["0:52.110", "1:00:00.000", "2:43:04.000"]);
+    let texts = [0., 4.25, 64.25, 3600., 38_137.98].map(super::behind);
+    assert_eq!(texts, ["", "+4.250", "+1:04.250", "+1:00:00", "+10:35:37"]);
+}

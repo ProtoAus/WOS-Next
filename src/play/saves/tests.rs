@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::{Game, LIMIT, Line, file, line::POINTS};
+use super::{Game, LIMIT, Line, file, joined, line::POINTS};
 use crate::{
     console::Console,
     course::{Attempt, Kind, display_tests::fixture},
@@ -169,7 +169,8 @@ fn line_cuts_at_teleports_stays_short_and_simplifies() {
     for i in 0..200 {
         l.fly([0., 9000. + i as f32 * 20., 0.], false);
     }
-    let s = l.segments();
+    let segments = |l: &Line| joined(&l.pairs(), 0.75, 16);
+    let s = segments(&l);
     assert!(s.len() < 20, "{} segments for two straights", s.len());
     for [a, b] in &s {
         assert!((a[1] < 1.) == (b[1] < 1.), "drawn through the teleport");
@@ -180,7 +181,7 @@ fn line_cuts_at_teleports_stays_short_and_simplifies() {
         let a = i as f32 * 0.01;
         bend.fly([1000. * a.cos(), 1000. * a.sin(), 0.], false);
     }
-    for [a, b] in bend.segments() {
+    for [a, b] in segments(&bend) {
         let m = [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.];
         assert!(1000. - m[0].hypot(m[1]) < 1.5);
     }
@@ -194,6 +195,7 @@ fn line_cuts_at_teleports_stays_short_and_simplifies() {
     let mut long = Line::default();
     for i in 0..POINTS * 2 + 200 {
         long.fly([i as f32 * 5., 0., 0.], i == POINTS * 2 - 1);
+        long.shorten();
     }
     assert!(long.points.len() <= POINTS);
     let b = long.breaks[0] as usize;

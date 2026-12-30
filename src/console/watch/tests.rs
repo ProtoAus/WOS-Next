@@ -123,7 +123,7 @@ fn the_bar_fits_every_size_beside_the_key_display() {
             false,
         ),
     ] {
-        let l = Layout::new(size, &pads);
+        let l = Layout::new(size, &pads, true);
         let [x, y, w, h] = l.panel;
         assert!(x >= 0. && x + w <= size[0] && y + h <= size[1], "{size:?}");
         let covers = |p: &[f32; 4]| p[0] < x + w && p[0] + p[2] > x && p[1] + p[3] > y;
@@ -144,6 +144,6 @@ fn the_bar_fits_every_size_beside_the_key_display() {
         }
         assert!(l.line[2] > 250.);
     }
-    let middle = Layout::new([1920., 1200.], &[]).panel;
+    let middle = Layout::new([1920., 1200.], &[], false).panel;
     assert_eq!(middle[0] + middle[2] * 0.5, 960.);
 }

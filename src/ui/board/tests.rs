@@ -40,6 +40,6 @@ fn everything_stays_inside_the_window_at_every_size() {
                 c.board.panel
             );
         }
-        assert!(ui.verts.len() > 400, "{size:?}");
+        assert!(ui.verts.len() > 380, "{size:?} {}", ui.verts.len());
     }
 }

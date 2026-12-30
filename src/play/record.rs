@@ -185,6 +185,9 @@ impl Recorder {
             .and_then(|(_, path)| Ok(std::fs::metadata(path)?.len()))
             .unwrap_or(0);
         self.dir = disk.then(|| Path::new("runs").join(map));
+        if let Some(dir) = &self.dir {
+            self.writer.send(Job::Sweep(dir.clone()));
+        }
     }
 
     fn new_tape(&mut self, start: Head, mute: bool) -> Tape {
@@ -290,7 +293,9 @@ impl Recorder {
     pub fn copy(&mut self, p: &Player) -> Option<Tape> {
         let at = self.now;
         let tape = self.tape.as_mut()?;
-        tape.run.data.seal();
+        if let Some(piece) = tape.run.data.seal() {
+            self.writer.send(Job::Pack(piece));
+        }
         let mut copy = tape.clone();
         copy.mark(at, p);
         copy.run.data.seal();
@@ -533,6 +538,11 @@ impl Game {
             t.put(path);
             if t.run.ticks.is_multiple_of(MARK) {
                 t.mark(r.now, &p);
+            }
+            if t.run.data.full()
+                && let Some(piece) = t.run.data.seal()
+            {
+                r.writer.send(Job::Pack(piece));
             }
         }
         let Some(course) = self.course.as_ref().filter(|_| !self.noclip) else {

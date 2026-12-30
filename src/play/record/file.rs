@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! One recorded run: text lines first, then what happened, in order. Enough to
 //! play the run again and to see which device sent what, and when.
-use super::data::Data;
+pub use super::data::Spot;
+use super::data::{self, Data, Piece};
 use crate::{
     course::{Attempt, Kind},
     pack::*,
@@ -11,19 +12,22 @@ use crate::{
     },
     scene::V,
 };
-use std::{
-    fmt::Write as _,
-    fs,
-    io::{Read, Write as _},
-    path::Path,
-};
+use std::{fmt::Write as _, fs, io::Read, path::Path};
 
-const MAGIC: &str = "WOS-NEXT-RUN 2";
+const MAGIC: &str = "WOS-NEXT-RUN 3";
+/// All bytes as they are, in the file itself.
+const SECOND: &str = "WOS-NEXT-RUN 2";
 /// Without the player's name, the result and the items after FocusLost.
 const FIRST: &str = "WOS-NEXT-RUN 1";
-/// Over an hour with an ordinary mouse. Longer is not a run.
-pub const LONGEST: usize = 64 << 20;
-const TEXT: usize = 64 << 10;
+/// Unpacked. 15 hours of a hand that never rests, at 8000 reports a second.
+pub const LONGEST: usize = 2 << 30;
+const TEXT: usize = 4 << 20;
+/// Packed. A longer recording keeps its pieces in files of their own, shared
+/// with the others in its folder, but for the smallest.
+const WHOLE: usize = 2 << 20;
+const SMALL: usize = 4 << 10;
+/// The folder of those.
+pub const PARTS: &str = "parts";
 /// The movement's sources, from build.rs. Another version may fly differently.
 pub const MOTION: &str = env!("MOTION_ID");
 
@@ -393,23 +397,50 @@ pub struct Run {
     pub data: Data,
 }
 
-/// Where a reader is: chunk and byte.
-pub type Spot = (usize, usize);
+/// A piece as the text of a file has it: its own file's name, how long it is
+/// and how long packed.
+struct Part {
+    name: Option<String>,
+    len: usize,
+    packed: usize,
+}
+impl Part {
+    fn parse(s: &str) -> Option<Self> {
+        let f = s.split(' ').collect::<Vec<_>>();
+        let [name, len, packed] = f[..] else {
+            return None;
+        };
+        let part = Self {
+            name: (name != "-").then(|| name.to_owned()),
+            len: len.parse().ok()?,
+            packed: packed.parse().ok()?,
+        };
+        let named = part.name.as_deref().is_none_or(data::named);
+        let fits = part.len <= data::PIECE && (1..=part.len).contains(&part.packed);
+        (named && fits).then_some(part)
+    }
+}
+
+/// All of a file but the bytes behind the text.
+struct Header {
+    run: Run,
+    text: usize,
+    inside: usize,
+    parts: Vec<Part>,
+    all: usize,
+}
 
 impl Run {
-    /// The next item and where the one after it is. None at the end.
+    /// The next item, and on to the one after it. None at the end.
     pub fn next(&self, spot: &mut Spot) -> Result<Option<Item>> {
-        while let Some(chunk) = self.data.chunk(spot.0) {
-            let mut r = Reader(&chunk[spot.1..]);
-            if r.0.is_empty() {
-                *spot = (spot.0 + 1, 0);
-                continue;
-            }
-            let item = r.item().ok_or("damaged recording")?;
-            spot.1 = chunk.len() - r.0.len();
-            return Ok(Some(item));
-        }
-        Ok(None)
+        let Some(rest) = spot.rest(&self.data)? else {
+            return Ok(None);
+        };
+        let mut r = Reader(rest);
+        let item = r.item().ok_or("damaged recording")?;
+        let used = rest.len() - r.0.len();
+        spot.skip(used);
+        Ok(Some(item))
     }
 
     #[cfg(test)]
@@ -419,7 +450,7 @@ impl Run {
     }
 
     /// `connected`: the mice this system lists, whoever moved.
-    pub fn text(&self, connected: &[String]) -> String {
+    fn text(&self, connected: &[String]) -> String {
         let mut t = format!(
             "{MAGIC}\nmap {} {}\ngame {} {} {}\nplayer {}\n",
             self.map,
@@ -456,8 +487,45 @@ impl Run {
         for (kind, code, command) in &self.keys {
             writeln!(t, "key {kind} {code} {}", plain(command)).unwrap();
         }
-        writeln!(t, "data {}", self.data.len()).unwrap();
         t
+    }
+
+    /// The whole file. What gets a file of its own is written on the way.
+    pub fn file(&self, connected: &[String], parts: Option<&Path>) -> Result<Vec<u8>> {
+        let mut text = self.text(connected);
+        let mut body = vec![];
+        let sealed = self.data.pieces();
+        let long = sealed.iter().map(|p| p.pack().len()).sum::<usize>() > WHOLE;
+        let mut add = |len: usize, bytes: &[u8], name: &str| {
+            let own = parts.filter(|_| long && bytes.len() >= SMALL && name != "-");
+            let name = match own {
+                Some(dir) => {
+                    store(&dir.join(name), bytes)?;
+                    name
+                }
+                None => {
+                    body.extend(bytes);
+                    "-"
+                }
+            };
+            writeln!(text, "part {name} {len} {}", bytes.len()).unwrap();
+            Ok::<_, std::io::Error>(())
+        };
+        for p in sealed {
+            add(p.len, &p.pack(), &p.name)?;
+        }
+        let rest = self.data.rest();
+        if !rest.is_empty() {
+            add(
+                rest.len(),
+                crate::zstd::pack(rest).as_deref().unwrap_or(rest),
+                "-",
+            )?;
+        }
+        writeln!(text, "data {}", body.len()).unwrap();
+        let mut out = text.into_bytes();
+        out.append(&mut body);
+        Ok(out)
     }
 
     pub fn read(path: &Path) -> Result<Self> {
@@ -466,16 +534,26 @@ impl Run {
             info.is_file() && info.len() <= (LONGEST + TEXT) as u64,
             "not a run recording",
         )?;
-        Self::parse(&fs::read(path)?)
+        Self::parse(&fs::read(path)?, Some(&path.with_file_name(PARTS)))
     }
 
     /// Everything but the input, and how much of that there is: for a list.
     pub fn head(path: &Path) -> Result<(Self, usize)> {
+        let h = Self::header(path)?;
+        Ok((h.run, h.all))
+    }
+    /// The files beside this one that it needs.
+    pub fn parts(path: &Path) -> Result<Vec<String>> {
+        let parts = Self::header(path)?.parts;
+        Ok(parts.into_iter().filter_map(|p| p.name).collect())
+    }
+
+    fn header(path: &Path) -> Result<Header> {
         let mut file = fs::File::open(path)?;
         let info = file.metadata()?;
         check(info.is_file(), "not a run recording")?;
         let mut bytes = Vec::with_capacity(4096);
-        for size in [4096, TEXT as u64] {
+        for size in [4096, 64 << 10, TEXT as u64] {
             Read::by_ref(&mut file)
                 .take(size - bytes.len() as u64)
                 .read_to_end(&mut bytes)?;
@@ -485,24 +563,51 @@ impl Run {
                 break;
             }
         }
-        let (run, used, data) = Self::lines(&bytes)?;
+        let h = Self::lines(&bytes)?;
         check(
-            info.len() == (used + data) as u64,
+            info.len() == (h.text + h.inside) as u64,
             "cut or changed recording",
         )?;
-        Ok((run, data))
+        Ok(h)
     }
 
-    pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let (mut run, used, data) = Self::lines(bytes)?;
-        check(bytes.len() == used + data, "cut or changed recording")?;
-        run.data = bytes[used..].to_vec().into();
+    pub fn parse(bytes: &[u8], dir: Option<&Path>) -> Result<Self> {
+        let h = Self::lines(bytes)?;
+        let mut run = h.run;
+        check(bytes.len() == h.text + h.inside, "cut or changed recording")?;
+        let mut inside = &bytes[h.text..];
+        if h.parts.is_empty() {
+            run.data = inside.to_vec().into();
+        }
+        for p in h.parts {
+            let piece = match &p.name {
+                None => {
+                    let (piece, rest) = inside.split_at(p.packed);
+                    inside = rest;
+                    Piece::stored(None, p.len, piece.to_vec())
+                }
+                Some(name) => match Piece::known(name).filter(|k| k.len == p.len) {
+                    Some(piece) => piece,
+                    None => {
+                        let missing = "a part of this recording is missing";
+                        let path = dir.ok_or(missing)?.join(name);
+                        let info = fs::symlink_metadata(&path).map_err(|_| missing)?;
+                        check(
+                            info.is_file() && info.len() == p.packed as u64,
+                            "cut or changed recording",
+                        )?;
+                        Piece::stored(Some(name), p.len, fs::read(path)?)
+                    }
+                },
+            };
+            run.data.push(piece);
+        }
         Ok(run)
     }
 
-    /// The text part, its length and the length of the data after it.
-    fn lines(bytes: &[u8]) -> Result<(Self, usize, usize)> {
+    fn lines(bytes: &[u8]) -> Result<Header> {
         let mut run = Self::default();
+        let mut parts = Vec::<Part>::new();
         let mut mapped = false;
         let mut version = None;
         let mut at = 0;
@@ -517,7 +622,7 @@ impl Run {
             at += n + 1;
             let Some(version) = version else {
                 check(
-                    line == MAGIC || line == FIRST,
+                    [MAGIC, SECOND, FIRST].contains(&line),
                     "recording of another game version",
                 )?;
                 version = Some(line);
@@ -535,7 +640,7 @@ impl Run {
                 "game" => run.motion = v.rsplit(' ').next().unwrap_or("").into(),
                 "player" => run.player = v.into(),
                 "time" => run.time = Some(Time::parse(v).ok_or_else(bad)?),
-                "split" if run.splits.len() < 256 => {
+                "split" if run.splits.len() < 4096 => {
                     let (tick, time) = v.split_once(' ').ok_or_else(bad)?;
                     let time = Time::parse(time).ok_or_else(bad)?;
                     let tick = tick.parse()?;
@@ -558,9 +663,18 @@ impl Run {
                     run.keys
                         .push((kind.parse()?, code.parse()?, command.into()));
                 }
+                "part" => parts.push(Part::parse(v).ok_or_else(bad)?),
                 "data" => {
-                    let data = v.parse::<usize>()?;
-                    check(data <= LONGEST, &bad())?;
+                    let inside = v.parse::<usize>()?;
+                    let own = parts.iter().filter(|p| p.name.is_none());
+                    let (all, listed) = if version == MAGIC {
+                        let all = parts.iter().map(|p| p.len).sum::<usize>();
+                        (all, own.map(|p| p.packed).sum())
+                    } else {
+                        parts.clear();
+                        (inside, inside)
+                    };
+                    check(all <= LONGEST && inside == listed, &bad())?;
                     let whole = mapped && run.start.whole() && run.start.carried.is_some();
                     check(whole, "incomplete recording")?;
                     if version == FIRST {
@@ -576,7 +690,13 @@ impl Run {
                             })
                         });
                     }
-                    return Ok((run, at, data));
+                    return Ok(Header {
+                        run,
+                        text: at,
+                        inside,
+                        parts,
+                        all,
+                    });
                 }
                 _ => run.start.line(k, v)?, // or a later version's extra
             }
@@ -584,20 +704,30 @@ impl Run {
     }
 
     pub fn write(&self, path: &Path) -> Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("tmp");
-        let done = fs::File::create(&tmp)
-            .and_then(|mut f| {
-                f.write_all(self.text(&connected_mice()).as_bytes())?;
-                self.data.chunks().try_for_each(|c| f.write_all(c))
-            })
-            .and_then(|()| fs::rename(&tmp, path));
-        if done.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        Ok(done?)
+        let parts = path.with_file_name(PARTS);
+        let file = self.file(&connected_mice(), Some(&parts))?;
+        Ok(put(path, &file)?)
+    }
+}
+
+/// Never half a file under the real name.
+fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    // Not the name the save itself uses, which may be written right now.
+    let tmp = path.with_added_extension("tmp");
+    let done = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+/// Once: a piece never changes.
+fn store(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(info) if info.is_file() && info.len() == bytes.len() as u64 => Ok(()),
+        _ => put(path, bytes),
     }
 }
 

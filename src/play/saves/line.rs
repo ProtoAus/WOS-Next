@@ -3,12 +3,11 @@
 //! timing, loading or checking ever reads it.
 use crate::scene::{V, add, dot, scale};
 
-/// 12 minutes of constant motion. A longer line loses its oldest quarter.
+/// 12 minutes of constant motion. The line of a save is no longer: its oldest
+/// quarter goes. That of a watched run always is all of it.
 pub const POINTS: usize = 24_000;
-// Drawn segments: how far they may leave the path, and how many points one
-// may replace.
-const LOOSE: f32 = 0.75;
-const JOIN: usize = 16;
+/// A long line is drawn in stretches of this many points.
+const PART: usize = 64;
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Line {
@@ -38,6 +37,10 @@ impl Line {
         } else if self.ticks & 1 == 0 || self.points.is_empty() {
             self.reach(pos);
         }
+    }
+
+    /// Not above POINTS, for a line that belongs to a save.
+    pub fn shorten(&mut self) {
         if self.points.len() > POINTS {
             let n = POINTS / 4;
             self.points.drain(..n);
@@ -91,37 +94,107 @@ impl Line {
         }
     }
 
-    /// Segments to draw: a straight stretch needs one, not dozens.
-    pub fn segments(&self) -> Vec<[V; 2]> {
-        let mut out = vec![];
+    /// The same line in stretches. Each begins where the one before it ends.
+    pub fn parts(&self) -> Vec<Self> {
+        let mut track = Track::default();
         let mut breaks = self.breaks.iter().map(|&b| b as usize).peekable();
-        let p = &self.points;
-        let mut a = 0;
-        while a + 1 < p.len() {
-            while breaks.next_if(|&b| b <= a).is_some() {}
-            let stop = breaks.peek().map_or(p.len(), |&b| b.min(p.len()));
-            if a + 1 >= stop {
-                a = stop;
-                continue;
+        for (i, &p) in self.points.iter().enumerate() {
+            let mut jumped = false;
+            while breaks.next_if(|&b| b <= i).is_some() {
+                jumped = true;
             }
-            let mut b = a + 1;
-            while b + 1 < stop && b - a < JOIN && straight(&p[a..=b + 1]) {
-                b += 1;
+            track.point(p, jumped && i > 0);
+        }
+        track.end(None);
+        track.parts
+    }
+
+    /// Each point with the next, but for the breaks.
+    pub fn pairs(&self) -> Vec<[V; 2]> {
+        let mut breaks = self.breaks.iter().map(|&b| b as usize).peekable();
+        let mut out = Vec::with_capacity(self.points.len());
+        for (i, p) in self.points.array_windows::<2>().enumerate() {
+            while breaks.next_if(|&b| b <= i).is_some() {}
+            if breaks.peek() != Some(&(i + 1)) {
+                out.push(*p);
             }
-            out.push([p[a], p[b]]);
-            a = b;
         }
         out
     }
 }
 
-fn straight(p: &[V]) -> bool {
+/// Fewer segments, nowhere further than `loose` from the ones given: a
+/// straight stretch needs one, not dozens. `most`: how many one may replace.
+pub fn joined(segments: &[[V; 2]], loose: f32, most: usize) -> Vec<[V; 2]> {
+    let mut out = vec![];
+    let mut points = vec![];
+    let mut rest = segments;
+    while let [[a, b], more @ ..] = rest {
+        points.clear();
+        points.extend([*a, *b]);
+        let mut n = 0;
+        for [from, to] in more.iter().take(most - 1) {
+            let on = *from == points[n + 1] && {
+                points.push(*to);
+                straight(&points, loose)
+            };
+            if !on {
+                break;
+            }
+            n += 1;
+        }
+        out.push([*a, points[n + 1]]);
+        rest = &more[n..];
+    }
+    out
+}
+
+fn straight(p: &[V], loose: f32) -> bool {
     let [a, .., b] = p else { return true };
     let along = sub(*b, *a);
     let len2 = dot(along, along).max(1e-6);
     p.iter().all(|&q| {
         let v = sub(q, *a);
         let off = sub(v, scale(along, (dot(v, along) / len2).clamp(0., 1.)));
-        dot(off, off) <= LOOSE * LOOSE
+        dot(off, off) <= loose * loose
     })
+}
+
+/// A line of any length, in stretches that do not change once they are there.
+#[derive(Default)]
+pub struct Track {
+    pub parts: Vec<Line>,
+    open: Line,
+}
+impl Track {
+    /// Once per tick, as Line::fly.
+    pub fn fly(&mut self, pos: V, jumped: bool) {
+        self.open.fly(pos, jumped);
+        self.close(PART);
+    }
+    fn point(&mut self, pos: V, jumped: bool) {
+        if jumped {
+            self.open.breaks.push(self.open.points.len() as u32);
+        }
+        self.open.points.push(pos);
+        self.close(PART);
+    }
+    /// Nothing follows. `pos`: end exactly here.
+    pub fn end(&mut self, pos: Option<V>) {
+        if let Some(pos) = pos {
+            self.open.reach(pos);
+        }
+        self.close(1);
+        self.open = Line::default();
+    }
+    fn close(&mut self, most: usize) {
+        if self.open.points.len() > most {
+            let next = Line {
+                points: self.open.points.last().copied().into_iter().collect(),
+                breaks: vec![],
+                ticks: self.open.ticks,
+            };
+            self.parts.push(std::mem::replace(&mut self.open, next));
+        }
+    }
 }

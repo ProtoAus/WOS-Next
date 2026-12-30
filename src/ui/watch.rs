@@ -109,6 +109,11 @@ impl Ui {
         let at = |t: f64| lx + lw * w.along(t);
         let now = at(w.at);
         self.rect(lx, mid - 3., lw, 6., 3., HOVER);
+        // How far the run is prepared, as long as it is not all of it.
+        let ready = lw * w.along(w.reached());
+        if ready < lw {
+            self.rect(lx, mid - 3., ready, 6., 3., alpha(INK, 0.3));
+        }
         self.rect(lx, mid - 3., now - lx, 6., 3., GREEN);
         // The start of the clock, then each stage; the loads in gold.
         for &from in std::iter::once(&w.from).chain(w.stages.iter().map(|(_, t)| t)) {

@@ -6,10 +6,6 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
 };
-#[link(name = "zstd")]
-unsafe extern "C" {
-    fn ZSTD_decompress(dst: *mut u8, capacity: usize, src: *const u8, len: usize) -> usize;
-}
 
 pub(crate) fn material_path(path: &str, ext: &str) -> String {
     let path = key(path.trim());
@@ -677,13 +673,7 @@ impl Texture {
                 };
                 let raw = if aux.is_some() {
                     check(bytes <= n * 32768, "VTF AXC size")?;
-                    let mut buf = vec![0; bytes];
-                    check(
-                        unsafe { ZSTD_decompress(buf.as_mut_ptr(), bytes, src.as_ptr(), n) }
-                            == bytes,
-                        "VTF AXC",
-                    )?;
-                    Cow::Owned(buf)
+                    Cow::Owned(crate::zstd::unpack(src, bytes).ok_or("VTF AXC")?)
                 } else {
                     Cow::Borrowed(src)
                 };

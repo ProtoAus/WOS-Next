@@ -51,7 +51,7 @@ def craft(kept):
     whole = (ticks - 100) * .015
 
     def add(n, name, times, playable=True):
-        out = list(lines)
+        out = [x for x in lines if playable or not x.startswith('part ')]
         out[player] = 'player ' + name
         out[player + 1:player + 1] = times
         body = data if playable else b''

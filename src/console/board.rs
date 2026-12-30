@@ -177,6 +177,19 @@ pub fn date(unix: u64) -> [String; 2] {
     }
 }
 
+/// "+4.250", "+1:04.250"; from an hour on without the thousandths.
+fn behind(seconds: f64) -> String {
+    match seconds {
+        s if s <= 0. => String::new(),
+        s if s < 60. => format!("+{s:.3}"),
+        s if s < 3600. => format!("+{}", clock(s)),
+        s => {
+            let text = clock(s.floor());
+            format!("+{}", text.split('.').next().unwrap_or(""))
+        }
+    }
+}
+
 impl Board {
     pub(super) fn layout(&mut self, panel: Rect) {
         let [x, y, w, h] = panel;
@@ -391,11 +404,7 @@ impl Board {
                 Line {
                     player: f.head.player.clone(),
                     time: clock(row.time.seconds),
-                    behind: if row.behind > 0. {
-                        format!("+{:.3}", row.behind)
-                    } else {
-                        String::new()
-                    },
+                    behind: behind(row.behind),
                     parts: match row.time.kind {
                         Kind::Clean => String::new(),
                         _ => row.time.segments.to_string(),

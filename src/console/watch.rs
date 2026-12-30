@@ -36,7 +36,9 @@ pub struct Layout {
 }
 impl Layout {
     /// In the widest space beside `pads`, or over them if none is enough.
-    pub fn new([w, h]: [f32; 2], pads: &[Rect]) -> Self {
+    /// `hours`: the two times beside the timeline are that long.
+    pub fn new([w, h]: [f32; 2], pads: &[Rect], hours: bool) -> Self {
+        let times = if hours { 206. } else { 150. };
         let mut pads = pads
             .iter()
             .filter(|p| p[2] > 0. && p[1] + p[3] > h - 2. * EDGE - HEIGHT)
@@ -77,7 +79,7 @@ impl Layout {
             speed,
             faster,
             camera,
-            line: [from, y + 51., end - 150. - from, 12.],
+            line: [from, y + 51., end - times - from, 12.],
         }
     }
     fn hit(&self, x: f32, y: f32) -> Hit {
@@ -109,6 +111,8 @@ pub struct Bar {
     speed: usize,
     /// The key and the mouse display, as last drawn.
     pub pads: [Rect; 2],
+    /// The run shown takes an hour or more.
+    pub hours: bool,
 }
 impl Default for Bar {
     fn default() -> Self {
@@ -120,6 +124,7 @@ impl Default for Bar {
             drag: false,
             speed: 3,
             pads: Default::default(),
+            hours: false,
         }
     }
 }
@@ -143,7 +148,7 @@ impl Bar {
 
 impl Console {
     pub fn watch_layout(&self) -> Layout {
-        Layout::new(self.screen(), &self.watch.pads)
+        Layout::new(self.screen(), &self.watch.pads, self.watch.hours)
     }
 
     pub(super) fn close_watch(&mut self) {
