@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 
 #[cfg(test)]
 mod rain_tests;
+#[cfg(test)]
+mod ribbon_tests;
 
 const MAX_SEEDS: usize = 32768;
 const MAX_SYSTEMS: usize = 512;
@@ -201,12 +203,21 @@ impl Scene {
     fn ribbon(&mut self, s: &System, job: &Job) {
         let origin = add(job.origin, s.origin.mid);
         let n = job.count;
+        // One picture runs along the whole ribbon. Started again in every
+        // segment, its first and last row show as a line at each joint: the
+        // smaller copies used from afar are blurred there.
+        let image = self.lib.materials[job.material].diffuse as usize;
+        let repeat = (image != 0).then(|| self.lib.textures[image].h as f32 * s.texel);
         for i in 0..n {
             let first = self.vertices.len() as u32;
-            for uv in CORNERS {
+            for mut uv in CORNERS {
                 let age = (i as f32 + uv[1]) / n as f32;
+                let rise = -0.5 * s.surface.params[1] * (age * s.life[1]).powi(2);
                 let mut pos = origin;
-                pos[2] -= 0.5 * s.surface.params[1] * (age * s.life[1]).powi(2);
+                pos[2] += rise;
+                if let Some(repeat) = repeat {
+                    uv[1] = rise.abs() / repeat;
+                }
                 self.vertices.push(Vertex {
                     pos,
                     uv,

@@ -147,6 +147,8 @@ pub(super) struct System {
     pub shell: [f32; 2],
     pub bias: V,
     pub radial: [f32; 2],
+    /// Units of a ribbon that one texel covers.
+    pub texel: f32,
     pub approximate: bool,
 }
 impl Element<'_> {
@@ -433,6 +435,7 @@ pub(super) fn compile(doc: &[Element<'_>], e: &Element<'_>) -> Option<System> {
         shell: range("distance_min", "distance_max"),
         bias: from_fn(|i| bias[i].clamp(-8., 8.)),
         radial: range("speed_min", "speed_max"),
+        texel: renderer.num("texel_size", 4.).clamp(0.01, 10000.),
         approximate,
     })
 }

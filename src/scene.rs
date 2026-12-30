@@ -102,6 +102,15 @@ struct Group {
     start: usize,
     end: usize,
 }
+impl Group {
+    // Refracting models (ice, bottles) show the finished solid scene and
+    // nothing else, so they can keep depth like solid ones. That settles
+    // their own walls and what is in front of them pixel by pixel. Panes in
+    // the map stay in the sorted list: a mask may make them invisible.
+    fn keeps_depth(&self, m: &Material) -> bool {
+        self.prop && m.mode == 4 && !m.additive
+    }
+}
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Draw {
@@ -873,8 +882,13 @@ impl Scene {
             // The sky pass is rendered separately, but it still needs its
             // own blend order (e.g. overlapping grids in miniature worlds).
             let old = *key;
-            *key = dot(v, v);
-            let mat = &self.lib.materials[self.groups[*id].material];
+            let group = &self.groups[*id];
+            let mat = &self.lib.materials[group.material];
+            *key = if group.keeps_depth(mat) {
+                f32::INFINITY // before everything that has to blend over it
+            } else {
+                dot(v, v)
+            };
             if !rebuild && mat.mode == 14 && mat.surface.sequence > 1 {
                 rebind |=
                     Self::shield_frame(&mat.surface, old) != Self::shield_frame(&mat.surface, *key);
@@ -912,18 +926,18 @@ impl Scene {
         &self,
         id: usize,
         eye: V,
-        last: &mut Option<(usize, bool, bool)>,
+        last: &mut Option<(usize, bool, bool, bool)>,
         draws: &mut Vec<Draw>,
         visible: &mut Vec<u32>,
     ) {
         let g = &self.groups[id];
         let m = self.lib.materials[g.material];
-        // Only ordinary BSP polygons: keep $nocull, decals, water, sky,
-        // models, weather and billboards on their existing pipelines.
-        let cull = !g.prop
-            && matches!(m.mode, 0 | 1 | 4 | 7 | 13 | 14)
+        // World faces and models show one side only, unless $nocull says
+        // otherwise. Decals, water, sky, weather and billboards show both.
+        let cull = matches!(m.mode, 0 | 1 | 2 | 4 | 7 | 13 | 14)
             && m.surface.params[0] as u32 & ((1 << 22) | (1 << 21)) == 0;
-        let key = (g.material, g.sky_layer, cull);
+        let glass = g.keeps_depth(&m);
+        let key = (g.material, g.sky_layer, cull, glass);
         let flipbook = m.mode == 14 && m.surface.sequence > 1 && m.surface.emission[0] > 0.;
         if *last != Some(key) || flipbook {
             let mut surface = m.surface;
@@ -946,7 +960,13 @@ impl Scene {
                 frames: m.frames,
                 mode: m.mode,
                 point: m.point as u32,
-                alpha: if m.additive { 2 } else { m.alpha as u32 },
+                alpha: if glass {
+                    3
+                } else if m.additive {
+                    2
+                } else {
+                    m.alpha as u32
+                },
                 second: if flipbook { base } else { m.second },
                 sky_layer: g.sky_layer as u32,
                 tint: m.tint,

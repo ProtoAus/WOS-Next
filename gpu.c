@@ -33,10 +33,12 @@ enum {
   WEATHER,
   GLOW,
   MODULATE,
-  BSP_OPAQUE,
-  BSP_ALPHA,
-  BSP_ADDITIVE,
-  BSP_CUTOUT,
+  FRONT_OPAQUE,
+  FRONT_ALPHA,
+  FRONT_ADDITIVE,
+  FRONT_CUTOUT,
+  GLASS,
+  FRONT_GLASS,
   LAMP,
   LAMP_ADDITIVE,
   PIPELINES
@@ -91,7 +93,7 @@ static struct {
   Uint32 w, h;
   bool failed;
 } mirror;
-static SDL_GPUSampler *samplers[3];
+static SDL_GPUSampler *samplers[4];
 static SDL_GPUGraphicsPipeline *pipelines[PIPELINES], *capture[PIPELINES];
 static SDL_GPUCommandBuffer *loading;
 static SDL_GPUCopyPass *copies;
@@ -169,13 +171,14 @@ static void remember_overlay(const void *ui, Uint32 size) {
 static int pipeline(int id, SDL_GPUShader *vert, SDL_GPUShader *frag,
                     bool write_range) {
   bool ui = id == UI;
-  bool cull = id >= BSP_OPAQUE && id <= BSP_CUTOUT;
+  bool cull = (id >= FRONT_OPAQUE && id <= FRONT_CUTOUT) || id == FRONT_GLASS;
   bool lamp = id == LAMP || id == LAMP_ADDITIVE;
+  bool glass = id == GLASS || id == FRONT_GLASS;
   int slot = id;
-  id = id == BSP_ALPHA || id == LAMP               ? ALPHA
-       : id == BSP_ADDITIVE || id == LAMP_ADDITIVE ? ADDITIVE
-       : id == BSP_CUTOUT                          ? CUTOUT
-       : id == BSP_OPAQUE                          ? OPAQUE
+  id = id == FRONT_ALPHA || id == LAMP || glass      ? ALPHA
+       : id == FRONT_ADDITIVE || id == LAMP_ADDITIVE ? ADDITIVE
+       : id == FRONT_CUTOUT                          ? CUTOUT
+       : id == FRONT_OPAQUE                          ? OPAQUE
                                                    : id;
   bool blend = id == ALPHA || id == ADDITIVE || id == WEATHER || id == GLOW ||
                id == MODULATE || ui;
@@ -237,7 +240,7 @@ static int pipeline(int id, SDL_GPUShader *vert, SDL_GPUShader *frag,
       .multisample_state = {.sample_count = samples},
       .depth_stencil_state = {.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
                               .enable_depth_test = !ui && !lamp,
-                              .enable_depth_write = !blend},
+                              .enable_depth_write = !blend || glass},
       .target_info = {.color_target_descriptions = targets,
                       .num_color_targets = write_range ? 2 : 1,
                       .depth_stencil_format = DEPTH,
@@ -386,20 +389,21 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw) {
   for (int i = 0; i < PIPELINES; i++) {
     int j = i == UI ? 2 : i == WEATHER || i == GLOW ? 5 : 0;
     const int frag =
-        (i == OPAQUE || i == BSP_OPAQUE || i == SKY_MASK) ? 4 : j + 1;
+        (i == OPAQUE || i == FRONT_OPAQUE || i == SKY_MASK) ? 4 : j + 1;
     const bool lamp = i == LAMP || i == LAMP_ADDITIVE;
     REQUIRE(pipeline(i, sh[lamp ? 9 : j], sh[frag], false));
     if (range_map && (i == OPAQUE || i == SKY_MASK || i == WIRE ||
-                      i == CUTOUT || i == BSP_OPAQUE || i == BSP_CUTOUT)) {
+                      i == CUTOUT || i == FRONT_OPAQUE || i == FRONT_CUTOUT)) {
       REQUIRE(pipeline(i, sh[0], sh[frag == 4 ? 8 : 7], true));
       pipeline_count++;
     }
   }
   for (size_t i = 0; i < COUNT(sh); i++)
     SDL_ReleaseGPUShader(dev, sh[i]);
-  for (int i = 0; i < 3; i++) {
+  // The last one is for ribbons: it repeats along them, not across.
+  for (int i = 0; i < 4; i++) {
     SDL_GPUSamplerAddressMode wrap =
-        i == 2 ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
+        i >= 2 ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
                : SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
     samplers[i] = SDL_CreateGPUSampler(
         dev, &(SDL_GPUSamplerCreateInfo){
@@ -408,7 +412,8 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw) {
                      i == 1 ? SDL_GPU_FILTER_NEAREST : SDL_GPU_FILTER_LINEAR,
                  .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR,
                  .address_mode_u = wrap,
-                 .address_mode_v = wrap,
+                 .address_mode_v =
+                     i == 3 ? SDL_GPU_SAMPLERADDRESSMODE_REPEAT : wrap,
                  .address_mode_w = wrap,
                  .max_lod = 16,
                  .enable_anisotropy = i == 0,
@@ -558,11 +563,10 @@ static void bind_world(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
     system[20] = f->time;
     memcpy(system + 24, d->tint, sizeof(d->tint));
     SDL_PushGPUVertexUniformData(cmd, 1, system, sizeof(system));
+    const int wrap = d->surface[2] >= 7.f ? 0 : d->surface[0] == -2.f ? 3 : 2;
     SDL_BindGPUFragmentSamplers(
         pass, 0,
-        &(SDL_GPUTextureSamplerBinding){images[d->base],
-                                        samplers[d->surface[2] >= 7.f ? 0 : 2]},
-        1);
+        &(SDL_GPUTextureSamplerBinding){images[d->base], samplers[wrap]}, 1);
     return;
   }
   Uint32 tex = d->normal;
@@ -653,25 +657,29 @@ static void draw_list(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
                       : ((Uint32)d->surface[0] & (1u << 21)) ? MODULATE
                       : transparent && lamps && is_lamp(d)
                           ? (d->alpha == 2 ? LAMP_ADDITIVE : LAMP)
+                      : d->alpha == 3 ? GLASS
                       : d->alpha == 2 ? ADDITIVE
                       : d->alpha      ? ALPHA
                       : f->wire       ? WIRE
                       : d->cutoff > 0 ? CUTOUT
                                       : OPAQUE;
-    // scene::append_group reserves bit 23 for one-sided BSP faces.
+    // scene::append_group reserves bit 23 for one-sided faces.
     if (d->mode != 12 && ((Uint32)d->surface[0] & (1u << 23))) {
       switch (pipeline_id) {
       case OPAQUE:
-        pipeline_id = BSP_OPAQUE;
+        pipeline_id = FRONT_OPAQUE;
         break;
       case ALPHA:
-        pipeline_id = BSP_ALPHA;
+        pipeline_id = FRONT_ALPHA;
         break;
       case ADDITIVE:
-        pipeline_id = BSP_ADDITIVE;
+        pipeline_id = FRONT_ADDITIVE;
         break;
       case CUTOUT:
-        pipeline_id = BSP_CUTOUT;
+        pipeline_id = FRONT_CUTOUT;
+        break;
+      case GLASS:
+        pipeline_id = FRONT_GLASS;
         break;
       }
     }

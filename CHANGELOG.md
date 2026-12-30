@@ -6,6 +6,9 @@
 - One water level is mirrored at a time, the largest in view. Water hidden behind walls costs nothing.
 - Cubemap reflections now fit the room they were taken in, so they stay in place on floors and walls as you move. The size of each room is measured while the map loads. Cubemaps without a clear room stay as they were. `r_cubeparallax 0` turns this off.
 - The sea in a 3D sky no longer turns white.
+- Icicles and other refracting models no longer look inside-out, and no longer vanish behind a glass ramp they hang in front of. They keep depth like solid models and are drawn before everything else that is see-through.
+- Models show only their outside, as in Source, unless their material says `$nocull`.
+- Light beams made of particle ribbons (the end of surf_boreas) have no lines across them from a distance: one picture runs along the whole beam, at the size its author set.
 - **Edit HUD** (`hud_edit`, F3 in the map picker, or a key you set): one switch for each part of the HUD, and a few settings behind the arrow where they are useful. Drag a part to move it, right-click to put it back, "Reset all" for everything. Settings that are not in the menu are still in the console.
 - Parts snap to the edges and corners of the screen, to its centre and to each other; hold Shift to move freely. A part at an edge stays there when the window changes size. The timer shows its split above itself at the bottom of the screen.
 - FPS, net graph and frame graphs can be moved too: `hud_fps_x`, `hud_net_x`, `hud_frametime_x`, `hud_budget_x`, `hud_pipeline_x`, and the same with `_y`. No part of the HUD can leave the screen any more.

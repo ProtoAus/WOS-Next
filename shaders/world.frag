@@ -189,7 +189,8 @@ void main(){
  vec3 I=unit(ray);
  vec3 N=unit(geometryNormal);
 #ifndef SOLID
- if(has(1048576)&&!has(4194304)&&dot(N,I)>0.)discard;
+ // Where the pipeline shows one side only, smooth normals have no say in it.
+ if(has(1048576)&&!has(4194304)&&!has(8388608)&&dot(N,I)>0.)discard;
 #endif
  if(dot(N,I)>0.)N=-N;
  if(kind==9 && has(4)){

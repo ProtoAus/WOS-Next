@@ -383,7 +383,7 @@ fn face_culling_is_per_draw_and_honours_nocull() {
     let plain = s.lib.get(&files, "plain").unwrap();
     let both = s.lib.get(&files, "both").unwrap();
     triangle(&mut s, plain, 0., 0, false);
-    triangle(&mut s, plain, 1., 0, true); // shared material, different pipeline
+    triangle(&mut s, plain, 1., 0, true); // a model: the same rule
     triangle(&mut s, both, 2., 0, false);
     s.cluster = 0;
     let layers = Layers {
@@ -396,11 +396,55 @@ fn face_culling_is_per_draw_and_honours_nocull() {
         .iter()
         .map(|d| (d.surface.params[0] as u32 >> 22) & 3)
         .collect();
-    assert_eq!(flags, [2, 0, 1]); // bit 23: cull, bit 22: authored $nocull
+    assert_eq!(flags, [2, 1]); // bit 23: cull, bit 22: authored $nocull
+    assert_eq!(s.draws[0].count, 6);
     assert_eq!(
         s.lib.materials[plain].surface.params[0] as u32 & (1 << 23),
         0
     );
+}
+
+#[test]
+fn ice_models_keep_depth_and_come_before_what_blends_over_them() {
+    let files = Files::from([
+        ("materials/ice.vmt".into(), b"Refract { $model 1 }".to_vec()),
+        (
+            "materials/ramp.vmt".into(),
+            b"VertexLitGeneric { $translucent 1 }".to_vec(),
+        ),
+    ]);
+    let mut s = Scene::menu();
+    let ice = s.lib.get(&files, "ice").unwrap();
+    let ramp = s.lib.get(&files, "ramp").unwrap();
+    // The middle of a long ramp can be farther away or nearer than the ice.
+    for eye in [-30., 30.] {
+        s.groups.clear();
+        s.bounds.clear();
+        s.indices.clear();
+        triangle(&mut s, ramp, -12., 0, true);
+        triangle(&mut s, ice, 0., 0, false); // a pane of the map
+        triangle(&mut s, ice, 12., 0, true);
+        s.cluster = 0;
+        s.layers.particles = !s.layers.particles; // forget the last list
+        let layers = Layers {
+            particles: !s.layers.particles,
+            ..Layers::ALL
+        };
+        assert!(s.update(&files, [eye, 0., 0.], true, layers, None).unwrap());
+        let kinds: Vec<_> = s.draws.iter().map(|d| (d.mode, d.alpha)).collect();
+        assert_eq!(kinds[0], (4, 3)); // the model, with depth
+        assert_eq!(kinds.len(), 3);
+        assert!(kinds.contains(&(4, 1)), "{kinds:?}");
+        assert!(
+            kinds.contains(&(s.lib.materials[ramp].mode, 1)),
+            "{kinds:?}"
+        );
+        // The rest stays sorted from far to near.
+        assert_eq!(
+            s.visible[3..6],
+            if eye < 0. { [3, 4, 5] } else { [0, 1, 2] }
+        );
+    }
 }
 
 fn visibility_lump(n: usize) -> Vec<u8> {
