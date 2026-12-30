@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! In-memory, map-local practice. No file format or external snapshot input.
-//! Reserve native slots while loading; a live tick only overwrites one slot.
+//! In-memory, map-local rewind and exact saves. No file format or external
+//! snapshot input: saves.rs keeps a pose on disk, never this state. The ring
+//! is reserved while loading; a live tick only overwrites one slot.
 use super::{Board, Cmd, Game, Player, V};
 use crate::{course::Attempt, pack::Result, telemetry::STEP};
 use std::{ffi::c_void, ptr::NonNull};
 
-const BOOKMARKS: usize = 8;
 const CAPACITY: usize = 10_000_u128.div_ceil(STEP.as_millis()) as usize;
 
 unsafe extern "C" {
@@ -19,7 +19,7 @@ unsafe extern "C" {
 // trigger events and contacts. This half owns Rust's tick-relative state. No
 // immutable course geometry, input devices, user settings or wall clock.
 #[derive(Clone, Copy)]
-struct Local {
+pub(super) struct Local {
     cmd: Cmd,
     ticks: u64,
     noclip: bool,
@@ -35,7 +35,7 @@ struct Local {
 }
 
 impl Local {
-    fn from_game(g: &Game) -> Self {
+    pub(super) fn from_game(g: &Game) -> Self {
         Self {
             cmd: g.cmd,
             ticks: g.ticks,
@@ -52,7 +52,7 @@ impl Local {
         }
     }
 
-    fn restore(self, g: &mut Game) {
+    pub(super) fn restore(self, g: &mut Game) {
         g.prev = g.player; // never interpolate across a placement
         g.cmd = self.cmd;
         g.ticks = self.ticks;
@@ -61,6 +61,7 @@ impl Local {
         g.noclip = self.noclip;
         if let (Some(course), Some(attempt)) = (&mut g.course, self.attempt) {
             course.restore(attempt);
+            course.practice();
             course.write_label(&mut g.course_label);
         }
         g.board = self.board;
@@ -74,13 +75,13 @@ impl Local {
     }
 }
 
-struct Slot {
+pub(super) struct Slot {
     native: NonNull<c_void>,
     local: Option<Local>,
 }
 
 impl Slot {
-    fn reserve(player: &Player) -> Result<Self> {
+    pub(super) fn reserve(player: &Player) -> Result<Self> {
         let native = NonNull::new(unsafe { motion_save(player) })
             .ok_or("could not reserve practice history")?;
         Ok(Self {
@@ -89,7 +90,7 @@ impl Slot {
         })
     }
 
-    fn capture(&mut self, player: &Player, local: Local) -> bool {
+    pub(super) fn capture(&mut self, player: &Player, local: Local) -> bool {
         // SAFETY: this slot owns a live native allocation; the bridge also
         // checks the map generation before copying either half of the state.
         let ok = unsafe { motion_capture(self.native.as_ptr(), player) } != 0;
@@ -97,7 +98,7 @@ impl Slot {
         ok
     }
 
-    fn load(&self, player: &mut Player) -> Result<Local> {
+    pub(super) fn load(&self, player: &mut Player) -> Result<Local> {
         let local = self.local.ok_or("empty practice slot")?;
         if unsafe { motion_load(player, self.native.as_ptr()) } == 0 {
             return Err("expired practice snapshot".into());
@@ -114,7 +115,7 @@ impl Drop for Slot {
 }
 
 pub(super) struct History {
-    slots: Vec<Slot>, // ring, then manual saves; disjoint lifetimes
+    slots: Vec<Slot>,
     next: usize,
     available: usize,
 }
@@ -122,14 +123,14 @@ pub(super) struct History {
 impl Game {
     pub fn try_history(&mut self, c: &mut super::Console) {
         if let Err(err) = self.enable_history() {
-            c.log(&format!("Rewind and practice saves unavailable: {err}"));
+            c.log(&format!("Rewind unavailable: {err}"));
         }
     }
 
     pub fn enable_history(&mut self) -> Result<()> {
         let mut slots = Vec::new();
-        slots.try_reserve_exact(CAPACITY + BOOKMARKS)?;
-        for _ in 0..CAPACITY + BOOKMARKS {
+        slots.try_reserve_exact(CAPACITY)?;
+        for _ in 0..CAPACITY {
             slots.push(Slot::reserve(&self.player)?);
         }
         self.history = Some(History {
@@ -158,54 +159,30 @@ impl Game {
         }
     }
 
-    pub(super) fn practice(&mut self, cmd: &str, args: &str) -> Result<String> {
-        let current = Local::from_game(self);
-        let h = self
-            .history
-            .as_mut()
-            .ok_or("practice memory requires live movement")?;
-        if cmd == "rewind" {
-            let seconds = if args.is_empty() {
-                3.
-            } else {
-                args.parse::<f64>().unwrap_or(0.)
-            };
-            if !(seconds > 0. && seconds <= 10.) {
-                return Err("rewind expects seconds in (0, 10]".into());
-            }
-            if h.available == 0 {
-                return Err("no practice history yet".into());
-            }
-            let count = ((seconds / STEP.as_secs_f64()).round() as usize).clamp(1, h.available);
-            let index = (h.next + CAPACITY - count) % CAPACITY;
-            let saved = h.slots[index].load(&mut self.player)?;
-            // Discard the abandoned future but preserve older history.
-            h.next = index;
-            h.available -= count;
-            saved.restore(self);
-            return Ok(format!(
-                "Rewound {:.3} s",
-                count as f64 * STEP.as_secs_f64()
-            ));
-        }
-        let n = if args.is_empty() {
-            1
+    pub(super) fn rewind(&mut self, args: &str) -> Result<String> {
+        let h = self.history.as_mut().ok_or("rewind needs a course map")?;
+        let seconds = if args.is_empty() {
+            3.
         } else {
-            args.parse::<usize>().unwrap_or(0)
+            args.parse::<f64>().unwrap_or(0.)
         };
-        if !(1..=BOOKMARKS).contains(&n) {
-            return Err("expected a practice slot from 1 to 8".into());
+        if !(seconds > 0. && seconds <= 10.) {
+            return Err("rewind expects seconds in (0, 10]".into());
         }
-        let slot = &mut h.slots[CAPACITY + n - 1];
-        if cmd == "savepos" {
-            if !slot.capture(&self.player, current) {
-                return Err("could not save practice slot".into());
-            }
-            return Ok(format!("Saved practice slot {n}"));
+        if h.available == 0 {
+            return Err("no practice history yet".into());
         }
-        let saved = slot.load(&mut self.player)?;
-        h.available = 0;
+        let count = ((seconds / STEP.as_secs_f64()).round() as usize).clamp(1, h.available);
+        let index = (h.next + CAPACITY - count) % CAPACITY;
+        let saved = h.slots[index].load(&mut self.player)?;
+        // Discard the abandoned future but preserve older history.
+        h.next = index;
+        h.available -= count;
         saved.restore(self);
-        Ok(format!("Loaded practice slot {n}"))
+        self.line_rewound(count as u32);
+        Ok(format!(
+            "Rewound {:.3} s",
+            count as f64 * STEP.as_secs_f64()
+        ))
     }
 }

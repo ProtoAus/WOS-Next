@@ -55,6 +55,8 @@ impl Course {
             split_ms: split.map(ms),
             previous_ms: split.and(r.previous).map(ms),
             status: match r.phase {
+                Phase::Handover | Phase::Finished if r.practice => "PRACTICE END",
+                _ if r.practice => "PRACTICE",
                 Phase::Idle => "IDLE",
                 Phase::Armed => "ARMED",
                 Phase::Running => "RUNNING",

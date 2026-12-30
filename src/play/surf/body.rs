@@ -31,6 +31,8 @@ unsafe extern "C" {
     fn motion_local_create() -> *mut c_void;
     fn motion_local_reset(body: *mut c_void);
     fn motion_local_destroy(body: *mut c_void);
+    fn motion_local_copy(to: *mut c_void, from: *const c_void);
+    fn motion_local_pose(body: *mut c_void, player: *const Player);
     fn motion_local_step(
         body: *mut c_void,
         player: *mut Player,
@@ -87,6 +89,12 @@ impl Body {
     }
     pub fn reset(&mut self) {
         unsafe { motion_local_reset(self.0.as_ptr()) };
+    }
+    pub fn copy(&mut self, from: &Self) {
+        unsafe { motion_local_copy(self.0.as_ptr(), from.0.as_ptr()) };
+    }
+    pub fn pose(&mut self, p: &Player) {
+        unsafe { motion_local_pose(self.0.as_ptr(), p) };
     }
     pub fn step(&mut self, hulls: &Hulls, p: &mut Player, c: &Cmd, carry: V, ramp: &mut V) -> bool {
         // SAFETY: unique live body, disjoint input/output. Neither callback

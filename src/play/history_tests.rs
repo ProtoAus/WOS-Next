@@ -30,7 +30,8 @@ fn prestrafe_waits_for_real_takeoff_and_keeps_the_launch_command() {
         let floor = g.player;
         if native {
             g.enable_history().unwrap();
-            g.practice("savepos", "1").unwrap();
+            g.saves.live();
+            g.save_command("savepos", "1", false).unwrap();
         }
         c.run("bind x \"+forward;+moveright\"");
         g.player.pos[2] += 32.;
@@ -63,7 +64,7 @@ fn prestrafe_waits_for_real_takeoff_and_keeps_the_launch_command() {
         g.tick(&mut c);
         assert!(g.player.vel[2] > 200. && c.down("+forward"));
         if native {
-            g.practice("loadpos", "1").unwrap();
+            g.save_command("loadpos", "1", false).unwrap();
             c.wheel = true;
             g.tick(&mut c);
             assert!(!c.down("+forward"));
@@ -96,6 +97,7 @@ fn practice_rewind() {
     let _guard = MOVER.lock().unwrap();
     let mut game = Game::new(MAP, None).unwrap();
     game.enable_history().unwrap();
+    game.saves.live();
     let mut console = Console::new("surf_anubis", false);
     let run = |g: &mut Game, c: &mut Console, command: &str| {
         c.run(command);
@@ -118,7 +120,7 @@ fn practice_rewind() {
     }
     assert_ne!(frames[700].3, frames[899].3);
     let before_rewind = game.hud_revision;
-    run(&mut game, &mut console, "savepos 8;rewind");
+    run(&mut game, &mut console, "savepos;rewind");
     assert_ne!(game.hud_revision, before_rewind);
     assert_eq!(sample(&game), frames[700]);
     assert_eq!(game.prev.pos, game.player.pos);
@@ -141,10 +143,10 @@ fn practice_rewind() {
     assert_eq!(sample(&game), frames[900 - 667]);
     run(&mut game, &mut console, "rewind");
     assert_eq!(sample(&game), frames[900 - 667]);
-    run(&mut game, &mut console, "loadpos 8;rewind");
+    run(&mut game, &mut console, "loadpos 1;rewind");
     assert_eq!(game.ticks, 900);
     let before_restore = game.hud_revision;
-    run(&mut game, &mut console, "loadpos 8");
+    run(&mut game, &mut console, "loadpos");
     assert_eq!(game.ticks, 900);
     assert_ne!(game.hud_revision, before_restore);
     run(&mut game, &mut console, "restart;+forward");
@@ -152,14 +154,9 @@ fn practice_rewind() {
         game.tick(&mut console);
     }
     let before = sample(&game);
-    run(&mut game, &mut console, "sv_cheats 0");
-    for command in ["savepos", "loadpos 8", "rewind 0.3"] {
-        run(&mut game, &mut console, command);
-        assert_eq!(sample(&game), before);
-    }
-    run(&mut game, &mut console, "sv_cheats 1;loadpos");
+    run(&mut game, &mut console, "sv_cheats 0;rewind 0.3;loadpos 2");
     assert_eq!(sample(&game), before);
-    run(&mut game, &mut console, "rewind 0.3");
+    run(&mut game, &mut console, "sv_cheats 1;rewind 0.3");
     assert_eq!(game.ticks, before.0 - 20);
 }
 
@@ -199,6 +196,7 @@ fn practice_timer_restores_route_and_attempt() {
         g.points = maps::viewpoints(&files)?;
         g.course = Some(Course::load(level)?);
         g.enable_history()?;
+        g.saves.live();
         let mut c = Console::new(level, true);
         g.place(0, 5, true)?;
         let pose = g.player.pos;
@@ -218,19 +216,23 @@ fn practice_timer_restores_route_and_attempt() {
             g.player.teleports
         );
         let at_save = (g.player.pos, g.player.vel);
-        g.practice("savepos", "4")?;
+        g.save_command("savepos", "", false)?;
         g.place(3, 1, true)?;
         assert!(g.course_label.contains("Bonus 3"));
-        g.practice("loadpos", "4")?;
+        assert!(!g.course.as_ref().unwrap().attempt().practice());
+        g.save_command("loadpos", "1", false)?;
+        // The same moment and clock, but it no longer counts.
+        let timed = timed.replace("running", "running from a save");
         assert_eq!(g.course_label, timed);
         assert_eq!((g.player.pos, g.player.vel), at_save);
         g.tick(&mut c);
-        g.practice("rewind", "0.015")?;
+        g.rewind("0.015")?;
         assert_eq!(g.course_label, timed);
         assert_eq!((g.player.pos, g.player.vel), at_save);
         g.restart();
         assert_eq!(g.player.pos, pose);
         assert!(g.course_label.contains("Stage 5 armed"));
+        assert!(!g.course.as_ref().unwrap().attempt().practice());
         Ok(())
     }
     let _guard = MOVER.lock().unwrap();

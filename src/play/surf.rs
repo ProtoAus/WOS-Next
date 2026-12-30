@@ -56,7 +56,38 @@ pub(crate) struct Surf {
     touched: Vec<usize>,
     doors: Vec<Door>,
 }
+/// Everything a tick changes here, for an exact practice save.
+pub(crate) struct Moment {
+    body: Body,
+    carry: V,
+    contacts: Vec<i32>,
+    touched: Vec<usize>,
+    ramp_normal: V,
+}
 impl Surf {
+    pub fn moment(&self) -> Result<Moment> {
+        let mut body = Body::new()?;
+        body.copy(&self.body);
+        Ok(Moment {
+            body,
+            carry: self.carry,
+            contacts: self.contacts.clone(),
+            touched: self.touched.clone(),
+            ramp_normal: self.ramp_normal,
+        })
+    }
+    pub fn resume(&mut self, m: &Moment) {
+        self.body.copy(&m.body);
+        self.carry = m.carry;
+        self.contacts.clone_from(&m.contacts);
+        self.touched.clone_from(&m.touched);
+        self.ramp_normal = m.ramp_normal;
+    }
+    /// Someone else's pose: no events pending, nothing touched yet.
+    pub fn pose(&mut self, p: &Player) {
+        self.restart();
+        self.body.pose(p);
+    }
     pub fn read(files: &Files) -> Result<Self> {
         let ents = entities(files)?;
         let legacy = crate::maps::version(files) == 30;

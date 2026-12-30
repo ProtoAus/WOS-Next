@@ -21,15 +21,17 @@ def require(ok, what):
 
 
 positions = [(i, 100 + i, -200 - i) for i in range(1, 9)]
-save = [f'setpos {x} {y} {z};savepos {x}' for x, y, z in positions]
+save = [f'setpos {x} {y} {z};savepos' for x, y, z in positions]
 load = [f'loadpos {x};getpos' for x, _, _ in reversed(positions)]
 log = run(';'.join(['loadpos', 'rewind', *save, 'restart', *load,
-                    'setpos 9 8 7', 'savepos', 'restart', 'loadpos 1', 'getpos']))
-require('error: empty practice slot' in log and 'error: no practice history yet' in log,
+                    'setpos 9 8 7', 'savepos 1', 'restart', 'loadpos 1', 'getpos',
+                    'sl_del 1', 'sl_first', 'getpos', 'sl_delall', 'sl_delall', 'loadpos']))
+require(log.count('error: no saves on this map yet') == 2 and
+        'error: no practice history yet' in log,
         'empty memory must not make up a position')
 actual = [tuple(map(float, line.split(';')[0].split()[1:]))
           for line in log if line.startswith('setpos ')]
-require(actual == [*reversed(positions), (9, 8, 7)], 'slot isolation or default slot')
+require(actual == [*reversed(positions), (9, 8, 7), positions[1]], 'list order, replace or remove')
 
 invalid = [f'{action} {arg}' for action in ('savepos', 'loadpos')
            for arg in ('0', '-1', '9', '1.5', 'text', '2 3', '999999999999999999999')]
@@ -38,7 +40,8 @@ log = run(';'.join(['getpos', *invalid, 'getpos']))
 require(sum(s.startswith('error:') for s in log) == len(invalid), 'invalid argument accepted')
 poses = [line for line in log if line.startswith('setpos ')]
 require(len(poses) == 2 and poses[0] == poses[1], 'invalid command changed position')
-for action in ('savepos', 'loadpos', 'rewind'):
-    log = run(f'sv_cheats 0;{action}', '--commands')
-    require(any('requires sv_cheats 1' in line for line in log), action)
-print('PASS practice memory: eight slots, default, empty, invalid args, sv_cheats 0')
+log = run('sv_cheats 0;rewind', '--commands')
+require(any('requires sv_cheats 1' in line for line in log), 'rewind')
+log = run('sv_cheats 0;savepos;loadpos', '--commands')
+require(not any('error' in line or 'requires' in line for line in log), 'saves need no cheats')
+print('PASS practice saves: order, replace, remove, delete all, empty, invalid args, sv_cheats 0')

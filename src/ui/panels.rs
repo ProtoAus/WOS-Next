@@ -12,11 +12,11 @@ pub(super) struct Panels {
     scratch: String,
 }
 const GREEN: Colour = [0.47, 0.94, 0.70, 1.];
-const RED: Colour = [1., 0.43, 0.39, 1.];
+pub(super) const RED: Colour = [1., 0.43, 0.39, 1.];
 const TRACK: Colour = [0.20, 0.27, 0.34, 0.78];
 const X: f32 = HUD_MARGIN;
 const FRAME_HEIGHT: f32 = 168.;
-fn graph_height(mode: u8) -> f32 {
+pub(super) fn graph_height(mode: u8) -> f32 {
     match mode {
         0 => 0.,
         1 => 70.,
@@ -26,7 +26,7 @@ fn graph_height(mode: u8) -> f32 {
 }
 const PAD: f32 = HUD_PAD;
 const WIDTH: f32 = COLS as f32 * 4.;
-const W: f32 = WIDTH + PAD * 2.;
+pub(super) const W: f32 = WIDTH + PAD * 2.;
 const LEFT: f32 = X + PAD;
 const RIGHT: f32 = LEFT + WIDTH;
 const COLUMN: f32 = 208.;
@@ -101,11 +101,11 @@ impl Ui {
     fn right(&mut self, edge: f32, y: f32, col: Colour, text: &str) {
         self.align_right(edge, y, 15., col, text);
     }
-    fn panel(&mut self, x: f32, y: f32, h: f32, title: &str, tag: &str) {
-        self.card(x, y, W, h);
+    pub(super) fn panel(&mut self, [x, y, w, h]: [f32; 4], title: &str, tag: &str) {
+        self.card(x, y, w, h);
         self.rect(x + PAD, y + 12., 3., 15., 1., ICE);
         self.label(x + PAD + 11., y + 26., 17., INK, title);
-        self.right(x + W - PAD, y + 25., ICE, tag);
+        self.right(x + w - PAD, y + 25., ICE, tag);
     }
     fn part(&mut self, x: f32, y: f32, i: usize) {
         let (name, colour) = PARTS[i];
@@ -127,7 +127,7 @@ impl Ui {
         } else {
             format!("{total:.2} ms    Uncapped")
         };
-        self.panel(X, y, h, "FRAME BUDGET", &tag);
+        self.panel([X, y, W, h], "FRAME BUDGET", &tag);
         let target = if cap >= 1. { 1000. / cap } else { 0. };
         let top = s.worst.max(target).max(0.001) * 1.06;
         let base = y + 116.;
@@ -223,7 +223,7 @@ impl Ui {
         } else {
             "CPU ms   VSync off"
         };
-        self.panel(X, y, if plot { 219. } else { 130. }, "RENDER", tag);
+        self.panel([X, y, W, if plot { 219. } else { 130. }], "RENDER", tag);
         for i in 0..4 {
             let x = LEFT + (i / 2) as f32 * COLUMN;
             let row = y + 49. + (i % 2) as f32 * 21.;
@@ -284,7 +284,7 @@ impl Ui {
         } else {
             "10 s".into()
         };
-        self.panel(x, y, FRAME_HEIGHT, "FRAME TIME", &tag);
+        self.panel([x, y, W, FRAME_HEIGHT], "FRAME TIME", &tag);
         self.grid(x, y + 36., 66.);
         for (i, b) in t.history().enumerate() {
             if b.peak == 0. {
@@ -343,7 +343,7 @@ impl Ui {
             1. / s.step.as_secs_f32()
         )
         .unwrap();
-        self.panel(X, y, h, "LOCAL TICKS", &text);
+        self.panel([X, y, W, h], "LOCAL TICKS", &text);
         for (i, (label, rate, colour)) in [("IN", s.in_hz, ICE), ("OUT", s.out_hz, GOLD)]
             .into_iter()
             .enumerate()

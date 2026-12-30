@@ -6,6 +6,7 @@ mod backend_tests;
 mod history;
 #[cfg(test)]
 mod history_tests;
+pub mod saves;
 // Serialize tests that activate the single native collision world.
 #[cfg(test)]
 pub(crate) static MOVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -88,6 +89,9 @@ struct Anchor {
 
 pub struct Game {
     history: Option<history::History>,
+    pub saves: saves::Saves,
+    // The last tick ended in a map teleport.
+    warped: bool,
     pub gamepad: crate::input::Gamepad,
     pub player: Player,
     pub prev: Player,
@@ -200,6 +204,8 @@ impl Game {
         eprintln!("spawn {:?} yaw {} dt {}", p.pos, p.yaw, c.dt);
         let mut game = Self {
             history: None,
+            saves: Default::default(),
+            warped: false,
             gamepad: Default::default(),
             player: p,
             prev: p,
@@ -272,6 +278,7 @@ impl Game {
         self.ramp = [0.; 3];
         self.hud_revision = self.hud_revision.wrapping_add(1);
         self.clear_rewind();
+        self.saves.new_line();
         if let Some(world) = &mut self.surf {
             self.player = world.restart();
         } else if let Some(spawn) = self.camera {
@@ -408,18 +415,33 @@ impl Game {
             let a = xyz.as_deref().unwrap_or_default();
             let good = a.iter().all(|x| x.abs() < 1e6);
             match cmd {
-                "savepos" | "loadpos" | "rewind" => match self.practice(cmd, args) {
-                    Ok(msg) => {
-                        if cmd != "savepos" {
-                            self.reset_strafe();
-                            c.dx = 0.;
-                            c.dy = 0.;
-                            c.wheel = false;
-                        }
-                        c.log(&msg);
+                "savepos" | "loadpos" | "rewind" | "sl_save" | "sl_load" | "sl_goto"
+                | "sl_next" | "sl_prev" | "sl_first" | "sl_last" | "sl_del" | "sl_delall" => {
+                    let epoch = self.hud_revision;
+                    let result = if cmd == "rewind" {
+                        self.rewind(args)
+                    } else {
+                        self.save_command(cmd, args, c.down("+sl_hold"))
+                    };
+                    // Moved: an older mouse step or wheel jump belongs to the past.
+                    if self.hud_revision != epoch {
+                        self.reset_strafe();
+                        c.dx = 0.;
+                        c.dy = 0.;
+                        c.wheel = false;
                     }
-                    Err(e) => c.log(&format!("error: {e}")),
-                },
+                    match result {
+                        Ok(msg) => {
+                            self.saves.say(&msg, false);
+                            c.log(&msg);
+                        }
+                        Err(e) => {
+                            let e = e.to_string();
+                            self.saves.say(&e, true);
+                            c.log(&format!("error: {e}"));
+                        }
+                    }
+                }
                 "course" if self.course.is_some() => c.log(&self.course_label),
                 "course" => c.log("No practice course on this map."),
                 "main" | "stage" | "bonus" => {
@@ -476,6 +498,7 @@ impl Game {
                         self.reset_readouts(None);
                         self.hud_revision = self.hud_revision.wrapping_add(1);
                         self.clear_rewind();
+                        self.saves.new_line();
                     } else {
                         c.log("Use spots [filter], then spot <number>");
                     }
@@ -501,6 +524,7 @@ impl Game {
                 }
                 "noclip" => {
                     self.noclip = !self.noclip;
+                    self.saves.new_line();
                     self.reset_strafe();
                     self.ramp = [0.; 3];
                     self.hud_revision = self.hud_revision.wrapping_add(1);
@@ -527,6 +551,7 @@ impl Game {
                     self.ramp = [0.; 3];
                     self.hud_revision = self.hud_revision.wrapping_add(1);
                     self.clear_rewind();
+                    self.saves.new_line();
                     if let Some(course) = &mut self.course {
                         course.reset();
                         course.write_label(&mut self.course_label);
@@ -567,6 +592,11 @@ impl Game {
         }
     }
     pub fn look(&mut self, c: &mut Console) {
+        if self.parked(c) {
+            c.dx = 0.;
+            c.dy = 0.;
+            return;
+        }
         self.player.yaw = (self.player.yaw - c.dx * c.num("sensitivity") * c.num("m_yaw")) % 360.;
         self.player.pitch =
             (self.player.pitch + c.dy * c.num("sensitivity") * c.num("m_pitch")).clamp(-89., 89.);
@@ -574,6 +604,9 @@ impl Game {
         c.dy = 0.;
     }
     pub fn tick(&mut self, c: &mut Console) {
+        if self.parked(c) {
+            return;
+        }
         self.record_boundary();
         let held = |k: &str| c.down(k) as i32;
         let dt = self.cmd.dt;
@@ -620,6 +653,7 @@ impl Game {
         if self.step_observed(cmd, None, c.on("hud_energy_ref")) && c.on("run_prestrafe") {
             c.release_forward();
         }
+        self.trail();
         self.live_turn = Some(if self.player.teleports == teleports {
             key_turn
         } else {
@@ -687,6 +721,7 @@ impl Game {
         let zero = self.energy_ref(jump_ref);
         let energy = p.mechanical_energy(cmd.gravity);
         let warp = p.teleports != self.prev.teleports;
+        self.warped = warp;
         let was_riding = self.last_contact.is_some() && self.prev.grounded == 0;
         if p.boarding != 0 {
             self.last_contact = Some(self.ticks);

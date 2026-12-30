@@ -2,7 +2,7 @@
 use super::*;
 use crate::video::{Event, GLYPHS};
 
-fn preview() -> (Ui, Console, Game) {
+pub(super) fn blank() -> Ui {
     let glyphs = (0..GLYPHS)
         .map(|i| Glyph {
             advance: 10.,
@@ -12,13 +12,12 @@ fn preview() -> (Ui, Console, Game) {
             ..Default::default()
         })
         .collect();
+    Ui::new(glyphs)
+}
+fn preview() -> (Ui, Console, Game) {
     let mut c = Console::new("ticktest", false);
     c.run("hud_speed_show 1;hud_speed_x 0.5;sv_cheats 1");
-    (
-        Ui::new(glyphs),
-        c,
-        Game::new("", Some(([0.; 3], [0.; 3]))).unwrap(),
-    )
+    (blank(), c, Game::new("", Some(([0.; 3], [0.; 3]))).unwrap())
 }
 fn draw(ui: &mut Ui, c: &Console, g: &Game) -> (u64, u64) {
     ui.verts.clear();

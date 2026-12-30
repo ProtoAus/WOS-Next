@@ -383,6 +383,9 @@ fn run() -> Result<()> {
     if mode.native() && replay.is_none() {
         g.try_history(&mut c);
     }
+    if replay.is_none() {
+        g.open_saves(&level, !has("--factory"), &mut c);
+    }
     if menu {
         c.picker.launch = true;
         c.refresh_maps();
@@ -623,6 +626,7 @@ fn run() -> Result<()> {
                     if practice || (level == "surf_anubis" && !has("--preview")) {
                         g.try_history(&mut c);
                     }
+                    g.open_saves(&level, !has("--factory"), &mut c);
                     ui.reset_level();
                     telemetry = telemetry::Telemetry::default();
                     start = Instant::now();
@@ -686,6 +690,7 @@ fn run() -> Result<()> {
         }
         let ui_start = measured.then(Instant::now);
         scene.configure_zones(&c, hud && poses.is_empty());
+        scene.configure_trails(&c, &mut g, hud && poses.is_empty());
         ui.draw(&c, &g, &scene, fps, t, hud && !level.is_empty());
         ui.foreground(&c, t, &telemetry);
         let ui_ms = telemetry::since(ui_start);

@@ -67,8 +67,7 @@ impl Scene {
                 edges,
             });
         });
-        self.effects
-            .reserve(vertices.min((3 << 20) / size_of::<Vertex>()));
+        self.effects.reserve(vertices.min(FULL));
     }
 
     pub fn configure_zones(&mut self, c: &Console, hud: bool) {
@@ -93,14 +92,8 @@ impl Scene {
         if !z.enabled || z.opacity == 0. {
             return;
         }
-        let (eye, forward, right, up, tangent) = camera.axes();
-        let lines = Lines {
-            eye,
-            forward,
-            right,
-            up,
-            half_width: z.thickness * tangent / camera.width,
-        };
+        let lines = Lines::new(camera, z.thickness);
+        let eye = lines.eye;
         for volume in &z.volumes {
             if (volume.bonus && !z.bonus)
                 || !z.types[volume.kind as usize]
@@ -138,16 +131,18 @@ impl Scene {
                 ..Vertex::default()
             };
             for &edge in &volume.edges {
-                if self.effects.len() + 6 > (3 << 20) / size_of::<Vertex>() {
+                if !lines.emit(edge, vertex, &mut self.effects) {
                     return;
                 }
-                lines.emit(edge, vertex, &mut self.effects);
             }
         }
     }
 }
 
-struct Lines {
+/// The batch's fixed upload size.
+const FULL: usize = (3 << 20) / size_of::<Vertex>();
+
+pub(super) struct Lines {
     eye: V,
     forward: V,
     right: V,
@@ -156,7 +151,22 @@ struct Lines {
 }
 
 impl Lines {
-    fn emit(&self, [mut a, mut b]: [V; 2], template: Vertex, out: &mut Vec<Vertex>) {
+    pub fn new(camera: Frustum, pixels: f32) -> Self {
+        let (eye, forward, right, up, tangent) = camera.axes();
+        Self {
+            eye,
+            forward,
+            right,
+            up,
+            half_width: pixels * tangent / camera.width,
+        }
+    }
+
+    /// False once the batch is full.
+    pub fn emit(&self, [mut a, mut b]: [V; 2], template: Vertex, out: &mut Vec<Vertex>) -> bool {
+        if out.len() + 6 > FULL {
+            return false;
+        }
         let delta = |p| add(p, scale(self.eye, -1.));
         let mut da = dot(delta(a), self.forward);
         let mut db = dot(delta(b), self.forward);
@@ -164,7 +174,7 @@ impl Lines {
         // Otherwise crossing a zone edge can invert or explode the ribbon.
         const NEAR: f32 = 1.01;
         if da < NEAR && db < NEAR {
-            return;
+            return true;
         }
         if da < NEAR || db < NEAR {
             let p = add(a, scale(add(b, scale(a, -1.)), (NEAR - da) / (db - da)));
@@ -181,7 +191,7 @@ impl Lines {
         let dy = dot(projected, self.up);
         let len2 = dx * dx + dy * dy;
         if len2 < 1e-10 {
-            return;
+            return true;
         }
         let perpendicular = scale(
             add(scale(self.right, -dy), scale(self.up, dx)),
@@ -194,5 +204,6 @@ impl Lines {
         let (a1, a2) = (vertex(a, da), vertex(a, -da));
         let (b1, b2) = (vertex(b, db), vertex(b, -db));
         out.extend_from_slice(&[a1, a2, b2, a1, b2, b1]);
+        true
     }
 }

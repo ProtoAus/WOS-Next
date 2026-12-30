@@ -183,6 +183,14 @@ void motion_restart(Player *p)
     p->eye = movevars.viewheight;
 }
 
+void motion_pose(const Player *p)
+{
+    if (!world) return;
+    Player spawn;
+    motion_restart(&spawn);
+    motion_local_pose(&motion_body, p);
+}
+
 int motion_step_observed(Player *p, const Cmd *c, Player *before)
 {
     if (!world || !(c->dt > 0 && c->dt <= 1)) return 0;

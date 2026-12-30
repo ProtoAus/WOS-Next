@@ -83,6 +83,7 @@ fn cross(a: V, b: V) -> V {
 mod atmosphere;
 mod fixtures;
 mod frustum;
+mod trails;
 mod weather;
 mod zones;
 pub(crate) use atmosphere::Atmosphere;
@@ -141,6 +142,7 @@ pub struct Scene {
     pub effects: Vec<Vertex>,
     pub sprite_count: usize,
     zones: zones::Overlay,
+    trails: trails::Trails,
     layers: Layers,
 }
 fn leaf(f: &Files, p: V) -> Result<usize> {
@@ -553,6 +555,7 @@ impl Scene {
             effects: vec![],
             sprite_count: 0,
             zones: Default::default(),
+            trails: Default::default(),
             layers: Layers::ALL,
             props_drawn: 0,
             skipped_props: 0,

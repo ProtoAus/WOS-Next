@@ -12,7 +12,7 @@ sys.path.insert(0, '.local/qa')
 from console_input import devices, words
 
 
-def probe(sock, game, log):
+def probe(sock, game, log, again):
     send = devices(sock)
     cursor = 0
 
@@ -47,6 +47,9 @@ def probe(sock, game, log):
     if os.environ.get('WOS_BINDS_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/binds_click.py')['check'](send, game, log, keys, wait, words)
+    if os.environ.get('WOS_SAVES_CHECK') == '1':
+        import runpy
+        return runpy.run_path('tests/saves_keys.py')['check'](send, game, log, words, again)
     if os.environ.get('WOS_REUSE_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/reuse.py')['check'](game, log, keys, wait)
@@ -178,12 +181,23 @@ if __name__ == '__main__':
                          '; echo OoPpQqRrSsTtUuVvWwXxYyZz 0123456789'
                          '; echo HIHIHIHIHIHIHIHIHIHIHIHIHIHIHIHI')
         args = ['target/release/wosnext', '--factory', '--load-profile', '--exec', settings]
+        if os.environ.get('WOS_SAVES_CHECK') == '1':
+            # Saves reach the disk only without --factory: never the real ones.
+            if Path('saves').exists() or Path('cfg/config.cfg').exists():
+                raise SystemExit('WOS_SAVES_CHECK needs a disposable tree')
+            args.remove('--factory')
+            args[-1] += '; bind g getpos'
         if os.environ.get('WOS_VALIDATE') == '1':
             args.append('--validate')
-        with subprocess.Popen(args,
-                              stdout=out, stderr=out) as game:
+
+        def start():
+            out.seek(0)
+            out.truncate()
+            return subprocess.Popen(args, stdout=out, stderr=out)
+
+        with start() as game:
             try:
-                probe(sock, game, log)
+                probe(sock, game, log, start)
             finally:
                 if game.poll() is None:
                     game.kill()

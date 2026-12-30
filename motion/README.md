@@ -46,7 +46,8 @@ console thread, renderer or filesystem writes are part of this library.
   the mover, player, contacts, pending boosts, delayed events, and trigger
   membership but not immutable map geometry. Slots survive restart; a map
   shutdown invalidates them. Always `motion_forget` each slot exactly once.
-  Never serialize them. They are not files or a network format. The Rust
+  Never serialize them. They are not files or a network format. Save files
+  hold a pose only; `motion_pose` resets the mover around it, crouched or not. The Rust
   practice layer separately captures timer progress and HUD history.
 
 ## Scope and parity

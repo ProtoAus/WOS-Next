@@ -11,9 +11,9 @@ use std::{
     path::Path,
 };
 use suggestions::Suggestions;
-const COMMANDS: &str = "kill exit unbindall key_listboundkeys alias differences host_writeconfig mounts mapmenu keybinds bindslot maps map spots spot stage bonus main course restart noclip quit toggleconsole clear echo help find cvarlist cmdlist bind unbind bindlist exec writeconfig toggle incrementvar set seta screenshot getpos setpos setang viewpos savepos loadpos rewind perf +forward +back +moveleft +moveright +jump +duck +speed +left +right +moveup +movedown";
-const VARS: &str = "developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 vid_vsync 0 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0 hud_timer_split 4 zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0";
-const BINDS: &str = "w +forward s +back a +moveleft d +moveright space +jump ctrl +duck shift +speed q +left e +right mouse1 +left mouse2 +right mwheelup +jump mwheeldown +jump v noclip r restart f9 screenshot f10 quit ` toggleconsole";
+const COMMANDS: &str = "kill exit unbindall key_listboundkeys alias differences host_writeconfig mounts mapmenu keybinds bindslot maps map spots spot stage bonus main course restart noclip quit toggleconsole clear echo help find cvarlist cmdlist bind unbind bindlist exec writeconfig toggle incrementvar set seta screenshot getpos setpos setang viewpos savepos loadpos rewind save_menu sl_save sl_load sl_goto sl_next sl_prev sl_first sl_last sl_del sl_delall perf +sl_hold +forward +back +moveleft +moveright +jump +duck +speed +left +right +moveup +movedown";
+const VARS: &str = "developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 vid_vsync 0 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0 hud_timer_split 4 save_line 1 zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0";
+const BINDS: &str = "w +forward s +back a +moveleft d +moveright space +jump ctrl +duck shift +speed q +left e +right mouse1 +left mouse2 +right mwheelup +jump mwheeldown +jump v noclip r restart z save_menu 1 sl_save 2 +sl_hold 4 sl_del f9 screenshot f10 quit ` toggleconsole";
 const SOURCE: &[(&str, &str)] = &[
     ("cl_maxfps", "fps_max"),
     ("vid_vsync", "mat_vsync"),
@@ -43,8 +43,6 @@ fn cheat(k: &str) -> bool {
             | "host_timescale"
             | "setpos"
             | "setang"
-            | "savepos"
-            | "loadpos"
             | "rewind"
     )
 }
@@ -106,8 +104,17 @@ fn description(k: &str) -> &'static str {
         "mounts" => {
             "List Steam mounts or look up a material/model. WOS_STEAM_ROOTS overrides Steam roots."
         }
-        "savepos" => "Save this practice tick in memory [slot 1-8, default 1].",
-        "loadpos" => "Restore a practice tick [slot 1-8, default 1].",
+        "save_menu" => "Open or close the save window. While open, 1-8 and 0 belong to it.",
+        "sl_save" | "savepos" => "Save this moment, or replace save <n>.",
+        "sl_load" | "loadpos" => "Load the selected save, or save <n>. The run becomes practice.",
+        "+sl_hold" => "Load the selected save and stay there while held.",
+        "sl_goto" => "Select and load save <n>.",
+        "sl_next" | "sl_prev" | "sl_first" | "sl_last" => "Select another save and go there.",
+        "sl_del" => "Remove the selected save, or save <n>.",
+        "sl_delall" => "Delete all saves of this map. Asks a second time.",
+        "save_line" => {
+            "Show the lines of the selected save: 0 never, 1 with the save window or after a load, 2 always."
+        }
         "rewind" => "Rewind local practice [seconds up to 10, default 3].",
         "alias" => "Define a command alias: alias name \"command; command\".",
         "bind" => "Assign a command to a key.",
@@ -224,6 +231,8 @@ pub struct Console {
     pub actions: VecDeque<String>,
     pub visible: bool,
     pub picker: picker::Picker,
+    /// The save window. Play goes on under it; only its number keys are taken.
+    pub saves: bool,
     pub lines: VecDeque<String>,
     history: Vec<String>,
     hpos: usize,
@@ -482,7 +491,7 @@ impl Console {
         let limits = match k {
             "fov" => " [40..150]",
             "cl_maxfps" => " [0..2000]",
-            "showfps" | "r_pipelinehud" => " [0,1,2]",
+            "showfps" | "r_pipelinehud" | "save_line" => " [0,1,2]",
             "r_budget" | "net_graph" => " [0,1,2,3]",
             "sv_cheats"
             | "cl_idrive"
@@ -604,13 +613,13 @@ impl Console {
                 "scr_conalpha" | "hud_bg_alpha" | "volume" => (0., 1.),
                 "sv_gravity" | "sv_maxspeed" | "sv_maxvelocity" => (1., 32000.),
                 "cl_maxfps" => (0., 2000.),
-                "net_graph" | "r_budget" | "r_frametime" | "r_pipelinehud" => {
+                "net_graph" | "r_budget" | "r_frametime" | "r_pipelinehud" | "save_line" => {
                     check(n.fract() == 0., "expected an integer mode")?;
                     (
                         0.,
                         match k {
                             "r_frametime" => 1.,
-                            "r_pipelinehud" => 2.,
+                            "r_pipelinehud" | "save_line" => 2.,
                             _ => 3.,
                         },
                     )
@@ -771,7 +780,7 @@ impl Console {
                 "help" if arg.is_empty() => {
                     self.log("maps [filter] | map <name> | restart | noclip | quit | getpos | setpos x y z | setang pitch yaw");
                     self.log("Practice: course | main | stage <n> | bonus <n> | !r | !m | !s <n> | !b <n>");
-                    self.log("Practice memory: savepos [1-8] | loadpos [1-8] | rewind [seconds, up to 10]");
+                    self.log("Saves: save_menu | sl_save | sl_load | sl_next | sl_prev | sl_del | rewind [seconds, up to 10]");
                     self.log(
                         "find hud | bind v noclip | exec name | writeconfig | toggle r_wireframe",
                     );
@@ -884,6 +893,7 @@ impl Console {
                 "toggleconsole" => self.toggle(),
                 "mapmenu" => self.toggle_picker(),
                 "keybinds" => self.open_bindings(),
+                "save_menu" => self.saves = !self.saves && !self.level.is_empty(),
                 "mounts" => {
                     for line in crate::mounts::report(arg)?.lines() {
                         self.log(line);
@@ -909,9 +919,9 @@ impl Console {
                 "!b" => self.actions.push_back(format!("bonus {arg}")),
                 "main" | "course" | "stage" | "bonus" | "map" | "spots" | "spot" | "restart"
                 | "quit" | "noclip" | "screenshot" | "getpos" | "viewpos" | "setpos" | "setang"
-                | "savepos" | "loadpos" | "rewind" | "perf" => {
-                    self.actions.push_back(format!("{word} {arg}"))
-                }
+                | "savepos" | "loadpos" | "rewind" | "sl_save" | "sl_load" | "sl_goto"
+                | "sl_next" | "sl_prev" | "sl_first" | "sl_last" | "sl_del" | "sl_delall"
+                | "perf" => self.actions.push_back(format!("{word} {arg}")),
                 k if self.aliases.contains_key(k) => {
                     self.execute(&self.aliases[k].clone(), depth + 1, left, button)?
                 }
@@ -935,6 +945,9 @@ impl Console {
                         let entry = (button.clone(), action);
                         if !self.held.contains(&entry) {
                             self.held.push(entry);
+                            if action == "+sl_hold" {
+                                self.actions.push_back("sl_load".into());
+                            }
                         }
                     } else {
                         self.held.retain(|(b, a)| b != button || *a != action);
@@ -1151,6 +1164,33 @@ impl Console {
             self.suggest(false);
         }
     }
+    /// The save window's own keys, whatever they are bound to outside it.
+    fn save_key(&mut self, e: &Event, name: &str) -> bool {
+        // Every key that takes you somewhere also holds you there.
+        let (action, holds) = match name {
+            "1" => ("sl_save", false),
+            "2" => ("sl_load", true),
+            "3" => ("sl_next", true),
+            "4" => ("sl_prev", true),
+            "5" => ("sl_first", true),
+            "6" => ("sl_last", true),
+            "7" => ("sl_del", false),
+            "8" => ("sl_delall", false),
+            "0" => ("", false),
+            _ => return false,
+        };
+        if e.clicks != 0 {
+            // A key repeat is not another press.
+        } else if action.is_empty() {
+            self.saves = false;
+        } else {
+            if holds {
+                self.held.push((Button::Key(e.key), "+sl_hold"));
+            }
+            self.actions.push_back(action.into());
+        }
+        true
+    }
     pub fn event(&mut self, e: &Event) {
         let name = key(&e.name());
         match e.kind {
@@ -1199,6 +1239,7 @@ impl Console {
                 };
                 if matches!(e.kind, 3 | 7) {
                     self.held.retain(|(owner, _)| *owner != button);
+                } else if self.saves && e.kind == 2 && self.save_key(e, &name) {
                 } else if !(e.kind == 2 && e.clicks != 0)
                     && let Some(cmd) = self.binds.get(&event_key(e, &name)).cloned()
                 {

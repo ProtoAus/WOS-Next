@@ -10,6 +10,7 @@ mod bindings;
 mod keys;
 mod panels;
 mod picker;
+mod saves;
 mod strafe;
 pub(crate) mod text;
 #[cfg(test)]
@@ -66,6 +67,7 @@ pub struct Ui {
     picker: Cached<(u64, u8, window::Look)>,
     bindings: Cached<(u64, u8, window::Look)>,
     timer: Cached<timer::Key>,
+    save_window: Cached<saves::Key>,
     timer_text: String,
     glyphs: Vec<Glyph>,
     panels: panels::Panels,
@@ -94,6 +96,7 @@ impl Ui {
             picker: Default::default(),
             bindings: Default::default(),
             timer: Default::default(),
+            save_window: Default::default(),
             timer_text: String::with_capacity(64),
             panels: panels::Panels::default(),
             simulation: Default::default(),
@@ -435,6 +438,9 @@ impl Ui {
                         );
                     },
                 );
+            }
+            if g.camera.is_none() {
+                self.saves(c, g);
             }
         } else {
             self.strafe.hide();

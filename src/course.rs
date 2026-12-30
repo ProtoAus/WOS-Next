@@ -5,6 +5,7 @@ mod display;
 #[cfg(test)]
 pub(crate) mod display_tests;
 mod region;
+mod saved;
 mod zones;
 pub(crate) use display::{Display, Zone};
 
@@ -64,7 +65,13 @@ pub(crate) struct Attempt {
     split: Option<f64>,
     previous: Option<f64>,
     stage_clock: StageClock,
+    // Came from a save or a rewind. Ends at the next real start, see tick().
+    practice: bool,
 }
+
+// SV_TimerFast and SV_TimerNotFast allow one unit above the default surf
+// walk / jump speeds (cfg/default.cfg).
+const WALK: f32 = 261.;
 
 pub struct Course {
     tracks: Vec<Track>,
@@ -215,7 +222,9 @@ impl Course {
         if self.run.phase == Phase::Idle
             && let Some((track, segment)) = self.occupied(pos)
         {
+            let practice = self.run.practice;
             self.run = Attempt::armed(track, segment, segment > 0);
+            self.run.practice = practice;
         }
     }
 
@@ -230,6 +239,18 @@ impl Course {
     /// Call once per completed local simulation tick (dt in seconds). A map
     /// teleport samples the landing, never the space between the two rooms.
     pub fn tick(&mut self, before: &Player, after: &Player, dt: f32) {
+        let practice = self.run.practice;
+        self.advance(before, after, dt);
+        // A saved speed must not be carried into a run that counts. Standing
+        // in a start zone at walking speed is as good as a restart.
+        let [vx, vy, _] = after.vel;
+        let fresh = self.run.phase == Phase::Armed
+            && after.grounded != 0
+            && vx * vx + vy * vy <= WALK * WALK;
+        self.run.practice = practice && !fresh;
+    }
+
+    fn advance(&mut self, before: &Player, after: &Player, dt: f32) {
         if !dt.is_finite()
             || dt <= 0.
             || !before.pos.iter().chain(&after.pos).all(|x| x.is_finite())
@@ -282,9 +303,7 @@ impl Course {
             .map(|(i, _)| i);
         if let Some((track, segment)) = occupied {
             let [vx, vy, vz] = after.vel;
-            // SV_TimerFast and SV_TimerNotFast allow one unit above the
-            // default surf walk / jump speeds (cfg/default.cfg).
-            let walk = vx * vx + vy * vy <= 261. * 261.;
+            let walk = vx * vx + vy * vy <= WALK * WALK;
             if track != r.track {
                 // SV_TimerCourseStart: flying through another start is not a
                 // switch. Player exposes velocity, not the server's carrier.
@@ -368,6 +387,9 @@ impl Course {
             Phase::Armed => text.push_str(" armed"),
             Phase::Running => text.push_str(" running"),
             Phase::Handover | Phase::Finished => text.push_str(" finished"),
+        }
+        if r.practice {
+            text.push_str(" from a save");
         }
         clock(text, r.elapsed);
         if !route.checkpoints.is_empty() {

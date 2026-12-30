@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Practice saves stay on disk, up to 200 for each map. 1 saves, 2 loads and holds you there until you let go, 4 removes. Z opens the save window at the left edge: 1-8 and 0 belong to it while it is open, and you keep playing. Existing binds on these keys stay as they are.
+- A save keeps position, speed, view, duck, run time, stage and the line flown to it. In the same session a load is exact to the tick; after a restart you get back everything listed here. The world shows the line to the selected save and, fainter, your last try from it (`save_line` 0, 1 or 2).
+- After a load or `rewind` the timer says PRACTICE until you start again from a start zone. `savepos` and `loadpos` use the same list, so slots 1-8 are gone. They no longer need `sv_cheats`.
 - Lamp glows are no longer cut in half by the wall behind them. While a lamp is visible, its whole glow shows in front of the world. It fades out when something covers the lamp or the lamp leaves the screen.
 - The map picker and key bindings are about half the size and show more rows. They share the console's title bar, text box, row and scrollbar style, and follow `scr_conalpha`, `con_radius` and `scr_conblur`.
 - The timer is level with the FPS counter and frame graph. Saved settings that still have the old default height move with it; your own `hud_timer_y` stays. All HUD cards have the same background, corners and margins.

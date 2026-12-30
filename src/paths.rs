@@ -74,7 +74,15 @@ pub fn screenshots() -> &'static str {
 
 pub fn prepare() -> Result<()> {
     if portable() {
-        for folder in ["maps", "fonts", "cfg", "cache", "screenshots", "logs"] {
+        for folder in [
+            "maps",
+            "fonts",
+            "cfg",
+            "saves",
+            "cache",
+            "screenshots",
+            "logs",
+        ] {
             fs::create_dir_all(folder)
                 .map_err(|e| format!("cannot create {folder}/ next to wosnext: {e}"))?;
             check(

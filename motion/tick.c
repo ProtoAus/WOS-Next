@@ -233,6 +233,18 @@ void motion_local_reset(MotionBody *body)
     }};
 }
 
+// A pose from a file has no mover history. Its box must still match: a
+// crouched player may be under a ceiling, with no room for the standing box.
+void motion_local_pose(MotionBody *body, const Player *p)
+{
+    motion_local_reset(body);
+    if (!p->ducked) return;
+    body->state.crouch = MOVER_CROUCH_DOWN;
+    body->state.low_box = 1;
+}
+
+void motion_local_copy(MotionBody *to, const MotionBody *from) { *to = *from; }
+
 MotionBody *motion_local_create(void)
 {
     MotionBody *body = malloc(sizeof *body);

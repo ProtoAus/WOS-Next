@@ -319,6 +319,7 @@ impl Video {
         }
         s.effects.clear();
         s.draw_zones(camera);
+        s.draw_trails(camera);
         let expand = |a: V, w: f32| [a[0], a[1], a[2], w];
         let view = [
             expand(v.eye, 0.),

@@ -26,6 +26,7 @@ void motion_discard(MotionMap *candidate);
 void motion_activate(MotionMap *candidate);
 int motion_init(const char *file); // absolute path, for standalone checks
 void motion_restart(Player *p);    // output at spawn, reset internal map state
+void motion_pose(const Player *p); // reset the same way, but keep p and its posture
 void motion_step(
     Player *p,
     const Cmd *cmd); // in/out. pos,vel,pitch,yaw may have changed externally
@@ -50,6 +51,8 @@ typedef void (*MotionSweep)(const void *ctx, const float from[3], const float to
                             MotionHit *hit);
 typedef int32_t (*MotionContents)(const void *ctx, const float at[3]);
 MotionBody *motion_local_create(void);
+void motion_local_copy(MotionBody *to, const MotionBody *from); // same process and build only
+void motion_local_pose(MotionBody *body, const Player *p); // reset, then take over the posture
 void motion_local_reset(MotionBody *body);
 void motion_local_destroy(MotionBody *body);
 int motion_local_step(MotionBody *body, Player *p, const Cmd *cmd, const float carry[3],

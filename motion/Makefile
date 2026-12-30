@@ -20,8 +20,8 @@ UNITS := adapter tick triggers vbsp props mod_phy runtime $(SOLVER) $(COMMON)
 OBJECTS := $(addprefix $(OBJDIR)/,$(addsuffix .o,$(UNITS)))
 EXPORTS := motion_prepare motion_activate motion_discard \
            motion_init motion_restart motion_step motion_step_observed motion_defaults motion_shutdown motion_contacts \
-           motion_ramp_normal motion_save motion_capture motion_load motion_forget \
-           motion_local_create motion_local_reset motion_local_destroy motion_local_step
+           motion_ramp_normal motion_pose motion_save motion_capture motion_load motion_forget \
+           motion_local_create motion_local_reset motion_local_destroy motion_local_step motion_local_copy motion_local_pose
 OBJCOPY ?= objcopy
 
 .PHONY: all verify

@@ -24,6 +24,7 @@ fn empty() -> (Scene, Files) {
         effects: vec![],
         sprite_count: 0,
         zones: Default::default(),
+        trails: Default::default(),
         layers: Layers::ALL,
         props_drawn: 0,
         skipped_props: 0,

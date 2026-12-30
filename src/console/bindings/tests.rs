@@ -80,19 +80,19 @@ fn alternate_does_not_displace_primary_and_can_be_cleared() {
         let mut c = Console::new("surf_live", false);
         let mut expected = c.binds.clone();
         start(&mut c);
-        for name in [select, "Return", "Z"] {
+        for name in [select, "Return", "K"] {
             tap(&mut c, name);
         }
         assert_eq!(c.binds, expected);
         apply(&mut c);
-        expected.insert("z".into(), "+forward".into());
+        expected.insert("k".into(), "+forward".into());
         assert_eq!(c.binds, expected);
         start(&mut c);
         tap(&mut c, select);
         tap(&mut c, "Delete");
         assert_eq!(c.binds, expected);
         apply(&mut c);
-        expected.remove("z");
+        expected.remove("k");
         assert_eq!(c.binds, expected);
     }
 }
