@@ -2,6 +2,13 @@
 pm_stamina.h - tiredness from jumping: slower jumps and slower ground movement
 Written from measurements in the running game (clean room, 29 Dec 2026).
 
+This program is free software; you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation; either version 2 of the License, or (at your option) any later
+version. It is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
 The pool is the time in milliseconds until the player is fully rested.
 Order in one tick: Fall, then either JumpVelocity and AfterJump, or
 GroundFactor on the flat speed after friction and before the move keys.

@@ -32,13 +32,15 @@ console thread, renderer or filesystem writes are part of this library.
   = right, up = rise), yaw and pitch in degrees. The input passes through the
   FTE short-angle representation. Position, velocity and view can be edited
   between commands. Crouch transitions and carried physics are internal.
-- `walk` = +speed. Noclip integrates a smooth velocity response (90% in
-  250 ms). +speed doubles flight speed; jump suppresses teleport touch in
-  noclip rather than providing lift.
-- `boarding` means ramp contact on this tick. On entry, `normal` and `incoming`
-  describe the first steep upward face and the velocity before impact. They
-  are zero on subsequent ticks; `motion_ramp_normal` gives the last current
-  plane. `eye` is height relative to the feet.
+- `walk` = +speed. Noclip is the mover's own free flight (`Mover_Fly`) with
+  the released game's usual weight, 90% of a change of speed in 250 ms.
+  +speed doubles flight speed; jump suppresses teleport touch in noclip
+  rather than providing lift.
+- `boarding` means ramp contact on this tick: a face that leans at least 0.1
+  and is no floor. After 80 ms or more without one, `normal` and `incoming`
+  describe the first such face and the velocity before impact. They are zero
+  on other ticks; `motion_ramp_normal` gives the last current plane. `eye` is
+  height relative to the feet, lower under a low ceiling.
 - `motion_contacts` reports brush-model IDs for all simultaneous teleport
   contacts at the last step, winner first.
 - `motion_save` allocates a tick-boundary slot. `motion_capture` overwrites
@@ -54,8 +56,9 @@ console thread, renderer or filesystem writes are part of this library.
 
 ## Scope and parity
 
-Every playable map uses the same P3042 Surf simulation. `tick.c` owns the
-single `Mover_Tick` call, settings, input, noclip and player reports. Only
+Every playable map uses the same P3046 Surf simulation. `tick.c` owns the
+single `Mover_Tick` call, the settings of the released game for Surf, the
+collision switches it sets for a player's box, input, noclip and player reports. Only
 the collision queries and map-specific effects differ. The `--preview`
 renderer camera is not a player and does not use movement physics.
 

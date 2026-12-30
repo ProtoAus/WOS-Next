@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Private pinned evidence required. Run: ./queue.sh unshare -cn python3 -B tests/step1.py
-Add --accept for the five-distinct-PASS movement gate. Diagnostic traces must
-also match the historical reference, but never count toward those five.
+Add --accept for the five-distinct-PASS movement gate. Recordings the server
+refuses, and older input it has flown again on this movement, must match every
+bit as well, but never count toward those five.
 """
 import csv, hashlib, json, math, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 QA = ROOT / '.local/qa'
+PACK = QA / 'pack-0.2.22'
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(QA))
 if not (QA / 'console_accept.py').is_file():
@@ -154,10 +156,12 @@ def trace_phases(cwd, run, rec, ref, expected_ticks):
 
 
 def recordings(pack):
-    accepted, diagnostics, seen = [], [], {}
-    for pin in json.loads((pack / 'manifest.json').read_text())['records']:
+    accepted, others, seen = [], [], {}
+    manifest = json.loads((pack / 'manifest.json').read_text())
+    check(manifest['movement'] == 26, 'answers from another movement')
+    for pin in manifest['records']:
         name = pin['id']
-        check(re.fullmatch(r'(?:open/)?r[0-9]+', name), 'unsafe recording id')
+        check(re.fullmatch(r'r[0-9]+', name), 'unsafe recording id')
         for ext, key in [('rec', 'sha256'), ('csv', 'csv_sha256')]:
             check(hashlib.sha256((pack / f'{name}.{ext}').read_bytes()).hexdigest() == pin[key], f'{name} pin')
         key = pin['sha256']
@@ -166,25 +170,23 @@ def recordings(pack):
         if key in seen:
             continue
         seen[key] = spec
-        if pin['verdict'] == 'PASS' and '/' not in name:
-            accepted.append(pin)
-        else:
-            diagnostics.append(pin)
-    # Preserve the original four checks, including their identities.
-    check({'r01','r02','r03','r04'} <= {row['id'] for row in accepted}, 'original PASS inputs missing')
-    return accepted, diagnostics
+        check((pin['kind'], pin['verdict']) in (('native', 'PASS'), ('native', 'REFUSE'), ('reflown', 'REFLOWN')),
+              f'{name} verdict')
+        (accepted if pin['verdict'] == 'PASS' else others).append(pin)
+    # Never fewer than on the day the pack was made.
+    check({f'r{i:02}' for i in range(1, 11)} <= {row['id'] for row in accepted + others}, 'recordings missing')
+    return accepted, others
 
 
 def hud(cwd, run, pin):
-    pack = QA / 'pack'
     name = pin['id']
     rec = cwd / f'{name}.rec'
-    shutil.copyfile(pack / rec.name, rec)
-    trace_phases(cwd, run, rec, pack / f'{name}.csv', pin['ticks'])
+    shutil.copyfile(PACK / rec.name, rec)
+    trace_phases(cwd, run, rec, PACK / f'{name}.csv', pin['ticks'])
     whole = lambda x: str(math.trunc(x + math.copysign(.5, x)))
     zero = last = None
     clock = count = enters = leaves = 0
-    with (pack / f'{name}.csv').open() as src, (cwd / 'logs/hud.csv').open() as dst:
+    with (PACK / f'{name}.csv').open() as src, (cwd / 'logs/hud.csv').open() as dst:
         actual = csv.reader(dst)
         check(next(actual) == 'tick speed energy enter leave'.split(), 'HUD header')
         for pre, ticks, post in packets(csv.DictReader(src)):
@@ -192,7 +194,9 @@ def hud(cwd, run, pin):
                 end = post if i+1 == len(ticks) else tick
                 if int(pre['ground']) and not int(tick['ground']) and f(tick['vz']) > 0:
                     zero = f(pre['z'])
-                if (zero is None and int(end['ground'])) or math.dist(
+                # A watched flight that starts in the air has no zero until it first
+                # stands; a teleport moves a known zero, it does not make one.
+                if int(end['ground']) if zero is None else math.dist(
                         [f(pre[k]) for k in 'xyz'], [f(end[k]) for k in 'xyz']) > 512:
                     zero = f(end['z'])
                 relative = lambda e: '--' if zero is None else whole(f(e-zero))
@@ -219,7 +223,7 @@ def hud(cwd, run, pin):
 if __name__ == '__main__':
     check(os.environ.get('WOS_LOCK_GAME_FD'), 'use ./queue.sh unshare -cn python3 -B tests/step1.py')
     check(sys.argv[1:] in ([], ['--accept']), 'usage: tests/step1.py [--accept]')
-    accepted, diagnostics = recordings(QA / 'pack')
+    accepted, others = recordings(PACK)
     with tempfile.TemporaryDirectory(prefix='step1-') as tmp:
         cwd = con.fixture(Path(tmp), SimpleNamespace(bsp=ROOT.parent/con.MAP, cache=ROOT/con.CACHE))
         # The portable catalog ignores symlinks. Copy the fixture locally;
@@ -233,13 +237,9 @@ if __name__ == '__main__':
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=20)
         logging(cwd, run)
         teleports(cwd, run)
-        for recording in accepted:
+        for recording in accepted + others:
             hud(cwd, run, recording)
-        for row in diagnostics:
-            name = row['id']
-            print('Diagnostic only:', name)
-            trace_phases(cwd, run, QA/'pack'/f'{name}.rec', QA/'pack'/f'{name}.csv', row['ticks'])
-        summary = f"{len(accepted)} distinct verifier PASS recordings, {len(diagnostics)} diagnostic only"
+        summary = f"{len(accepted)} distinct verifier PASS recordings, {len(others)} refused or flown again"
         if len(accepted) < 5:
             print('Movement acceptance pending:', summary)
             if '--accept' in sys.argv:

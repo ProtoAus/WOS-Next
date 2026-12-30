@@ -201,6 +201,9 @@ int motion_carried(float out[14])
         s->ticks_since_landing, s->climb_out_s, s->climb_out_dir[0], s->climb_out_dir[1],
     };
     memcpy(out, all, sizeof all);
+    // What a jump does to keys and legs belongs to another kind of play. None of
+    // it is in the 14 values, so a player who has any cannot be kept in them.
+    if (s->dropped || s->back_left || s->speed_on || s->legs_ms || s->from_jump || s->up_from_air) return 0;
     return motion_events_idle();
 }
 

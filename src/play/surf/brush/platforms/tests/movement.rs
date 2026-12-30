@@ -180,11 +180,21 @@ fn steep_surface_reports_entry_velocity_and_continuous_ramp() {
         &[[[-96., -96., 8.], [96., -96., 392.], [0., 96., 200.]]],
         &[],
     );
-    let mut p = Player {
+    let above = |p: Player| Player {
         pos: [0., 0., 233.],
         vel: [0., 0., -200.],
-        ..map.restart()
+        ..p
     };
+    // As in the released game, a ramp is a new board only after 80 ms without one.
+    let mut p = above(map.restart());
+    map.step(&mut p, command(), None);
+    assert_eq!((p.boarding, p.normal), (1, ZERO));
+    p.pos[2] = 2000.;
+    for _ in 0..6 {
+        map.step(&mut p, command(), None);
+        assert_eq!(p.boarding, 0);
+    }
+    p = above(p);
     map.step(&mut p, command(), None);
     assert_eq!((p.boarding, p.grounded), (1, 0));
     assert!(p.incoming[2] < -199. && p.normal[0] < -0.8);

@@ -346,8 +346,8 @@ static int Travel_NewSpeed (travel_spot_t *spot, int where, const vec3_t start, 
 
 /* Does the move end here so that the whole speed is kept for the landing at the end of the tick? The falling speed is part of
  * it, because the landing decides with it between the present flat speed and the turned one. Only a gentle uphill slope
- * met in flight does that. The caller has made sure that there was a free way in this call, and that the speed as a whole
- * leads into the face; otherwise rounding alone could make the flat speed look smaller. */
+ * met in flight does that. The caller has made sure that there was a free way in this call, unless the kind of landing needs
+ * none, and that the speed as a whole leads into the face; otherwise rounding alone could make the flat speed look smaller. */
 static int Travel_KeepForLanding (const vec3_t velocity, const mover_hit_t *hit, int where, const mover_input_t *in,
 	const mover_rules_t *r)
 {
@@ -554,7 +554,7 @@ int Mover_Travel (mover_body_t *b, float seconds, int where, const mover_input_t
 	mover_hit_t		hit;
 	vec3_t			to, before, start;
 	float			left;
-	int				tries, most, shifts, doors, progress;
+	int				tries, most, shifts, doors, progress, kept;
 	int				has_face, into, again, goes_on;
 
 	if (!(seconds > 0.0f) || Travel_IsZero (b->velocity))
@@ -580,6 +580,7 @@ int Mover_Travel (mover_body_t *b, float seconds, int where, const mover_input_t
 	shifts = 0;
 	doors = 0;
 	progress = 0;
+	kept = 0;
 
 	/* Every round uses up a try or a shift, or ends the move, so this cannot go on for ever. */
 	while (tries < most && left > 0.0f)
@@ -656,11 +657,13 @@ int Mover_Travel (mover_body_t *b, float seconds, int where, const mover_input_t
 		}
 
 		Travel_Copy (b->velocity, before);
-		if (into && progress && Travel_KeepForLanding (b->velocity, &hit, where, in, r))
+		if (into && (progress || r->landing == MOVER_LANDING_TRICK) && Travel_KeepForLanding (b->velocity, &hit, where, in, r))
 		{
 			/* Only who really flew into the slope gets here. Who touches it before any free way was lying against it already
-			 * and slides along it by the usual rules. */
+			 * and slides along it by the usual rules. With MOVER_LANDING_TRICK the way does not matter: who slides up along
+			 * a slope with the jump key held is to stand on it as soon as the rising speed allows that. */
 			Travel_NoteContact (rep, &hit, before, b->velocity, shifts);
+			kept = 1;
 			break;
 		}
 		Travel_AddFace (&spot, hit.normal);
@@ -672,8 +675,9 @@ int Mover_Travel (mover_body_t *b, float seconds, int where, const mover_input_t
 		}
 	}
 
-	/* A body that is held on all sides must not gather speed from tick to tick. */
-	if (!progress && doors == 0)
+	/* A body that is held on all sides must not gather speed from tick to tick. A speed kept for the landing is not meant by
+	 * this, also if there was no way at all: the landing at the end of the tick still needs it. */
+	if (!progress && doors == 0 && !kept)
 	{
 		Travel_Zero (b->velocity);
 		rep->went_nowhere = 1;
@@ -887,5 +891,8 @@ int Mover_Free (mover_state_t *s, const mover_rules_t *r, const mover_world_t *w
  *     once more, and rule 5 is not asked.
  * 16. A shift alone does not begin a new spot, although the body has moved. Only a share above 0 or a door does.
  * 17. For the rule for gentle faces the way up to a door is a free way too. A door passed with share 0 is none: a gentle slope
- *     touched with share 0 right behind it is treated like one at the very start of the call.
+ *     touched with share 0 right behind it is treated like one at the very start of the call. With MOVER_LANDING_TRICK this
+ *     makes no difference, because the rule needs no free way there.
+ * 18. With MOVER_LANDING_TRICK and ramp_recovery 0 the rule for gentle faces can also end the move at an answer "inside" with
+ *     share 0, since that is a usual contact (3). The velocity then stays, although the body is inside something.
  * ------------------------------------------------------------------------------------------------------------ */

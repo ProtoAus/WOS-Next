@@ -5,7 +5,7 @@
 struct MotionBody {
     mover_state_t state;
     vec3_t normal, incoming, ramp;
-    float eye;
+    float eye, off; // off: seconds since the last touch of a ramp
     int riding;
 };
 

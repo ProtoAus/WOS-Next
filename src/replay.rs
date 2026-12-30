@@ -5,6 +5,8 @@ use std::{
     fs::{self, File},
     io::{BufRead, BufReader, BufWriter, Write},
 };
+/// The number World of Surf 0.2.22 records for Surf on this movement.
+const SURF: i32 = 26;
 #[derive(Clone, Copy)]
 pub struct Move {
     p: f32,
@@ -14,11 +16,62 @@ pub struct Move {
 }
 pub struct Replay {
     pub start: Player,
+    carried: [f32; 14],
     pub inputs: Vec<Move>,
     version: i32,
     track: usize,
     leg: usize,
     start_segment: usize,
+}
+/// What the mover keeps between ticks, from the names a recording's `seed` line
+/// gives it: the order of `motion_carried`. FTE counts every change of posture
+/// down from 1000 ms, and the push of a climb is 50 u/s.
+fn carried(fields: &[&str]) -> Result<[f32; 14]> {
+    let get = |name: &str, default: f32| -> Result<f32> {
+        let Some(x) = fields
+            .iter()
+            .find_map(|s| s.strip_prefix(name)?.strip_prefix('='))
+        else {
+            return Ok(default);
+        };
+        let x = x.parse::<f32>()?;
+        check(x.abs() <= 32768., "recording bound")?;
+        Ok(x)
+    };
+    let held = get("oldbuttons", 0.)? as u32;
+    let (jump, duck) = (held & 2 != 0, held & 8 != 0);
+    let time = get("ducktime", 0.)?;
+    let low = get("ducked", 0.)?;
+    let [standing, lowering, down, rising] = [0., 1., 2., 3.];
+    let (posture, left) = if get("ducking", 0.)? != 0. {
+        let (posture, whole) = if duck {
+            (lowering, 400.)
+        } else {
+            (rising, 200.)
+        };
+        (posture, f32::max(0., whole - (1000. - time)))
+    } else if low != 0. {
+        (down, if time > 0. { 200. } else { 0. })
+    } else {
+        (standing, 0.)
+    };
+    let grip = get("surfacefriction", 1.)?;
+    Ok([
+        if grip > 0. { grip } else { 1. },
+        posture,
+        left,
+        low,
+        (jump as u32 | (duck as u32) << 1) as f32,
+        get("stamina", 0.)?,
+        get("srcladder", 0.)?,
+        get("ladnx", 0.)?,
+        get("ladny", 0.)?,
+        get("ladnz", 0.)?,
+        get("landticks", 32767.)?.clamp(0., 32767.),
+        get("wjtime", 0.)?.max(0.),
+        get("wjx", 0.)? / 50.,
+        get("wjy", 0.)? / 50.,
+    ])
 }
 impl Replay {
     pub fn read(path: &str, level: &str) -> Result<Self> {
@@ -28,6 +81,7 @@ impl Replay {
         let file = File::open(rec)?;
         check(file.metadata()?.len() <= 64 << 20, "recording too large")?;
         let mut start = None;
+        let mut mover = [0.; 14];
         let (mut track, mut leg, mut start_segment) = (0, 0, 0);
         let mut version = None;
         let mut map = false;
@@ -95,10 +149,12 @@ impl Replay {
                         .and_then(|s| s.parse::<i32>().ok())
                 }
                 b"seed" if start.is_none() => {
+                    mover = carried(&parts)?;
                     start = Some(Player {
                         pos: v(1)?,
                         vel: v(4)?,
                         grounded: num(7)? as i32,
+                        ducked: (mover[3] != 0.) as i32,
                         eye: 64.,
                         ..Default::default()
                     })
@@ -144,13 +200,19 @@ impl Replay {
             "expected complete 15ms inputs for this map",
         )?;
         let version = version.ok_or("missing movement version")?;
-        check([18, 24].contains(&version), "unsupported mover version")?;
+        check(
+            [18, 24, SURF].contains(&version),
+            "unsupported mover version",
+        )?;
         let start = start.ok_or("missing seed")?;
-        eprintln!(
-            "Legacy v{version} input on the P3042 mover: paths and teleports can differ. Diagnostic playback only, not verification."
-        );
+        if version != SURF {
+            eprintln!(
+                "Legacy v{version} input on the P3046 mover: paths and teleports can differ. Diagnostic playback only, not verification."
+            );
+        }
         Ok(Self {
             start,
+            carried: mover,
             inputs,
             version,
             track,
@@ -174,6 +236,10 @@ impl Replay {
             g.restart();
             g.player = self.start;
             g.prev = self.start;
+            // Free play keeps its own mover; it starts from the pose alone.
+            if g.surf.is_none() && !record::start(&self.start, &self.carried) {
+                eprintln!("The mover refused this recording's start state; its path will differ.");
+            }
             g.reset_readouts(Some((self.track, self.start_segment)));
         }
         let m = self.inputs[i];

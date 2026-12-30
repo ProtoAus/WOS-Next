@@ -227,6 +227,112 @@ static void Crouch_WayUp (mover_state_t *s, const mover_rules_t *r, const mover_
 	}
 }
 
+
+/* ----- legs drawn up after a jump ----- */
+
+/* For a player in the air after a jump, with a low box and the key let go. If the legs would reach a floor when stretched, the
+ * player is put on it in the tall box. Without this the low box would have to stay until the landing, since getting up in the
+ * air needs the whole crouch_feet_up below the feet.
+ * Returns 1 if it did that, 0 if there is no such floor; then nothing has changed. */
+static int Crouch_StandOnFloorBelow (mover_state_t *s, const mover_rules_t *r, const mover_world_t *w)
+{
+	mover_box_t	box;
+	mover_hit_t	hit;
+	vec3_t		to;
+	float		came_down;
+	float		still_lifted;
+	float		product;
+
+	/* Legs that are not lifted cannot be stretched, and the share below would be a division by 0. */
+	if (r->crouch_feet_up <= 0.0f)
+	{
+		return 0;
+	}
+
+	to[0] = s->origin[0];
+	to[1] = s->origin[1];
+	to[2] = s->origin[2] - r->crouch_feet_up;
+
+	Mover_Box (s, r, &box);
+	w->sweep (w->ctx, s->origin, to, &box, MOVER_WHY_FLOOR, &hit);
+	if (hit.share >= 1.0f || hit.began_inside || hit.normal[2] < r->floor_steepness)
+	{
+		return 0;
+	}
+
+	/* The way down was free for the low box only. The tall one has the same width, so its height is all that is new. */
+	box.maxs[2] = r->height_stand;
+	if (!w->fits (w->ctx, hit.end, &box))
+	{
+		return 0;
+	}
+
+	/* The eye goes on from where the legs are: the part of the lift that the floor leaves over is the part of the way up that
+	 * is still to go. Multiplied before it is divided, for the same reason as in Crouch_TurnedTime. */
+	came_down = Crouch_Rounded (s->origin[2] - hit.end[2]);
+	still_lifted = Crouch_Rounded (r->crouch_feet_up - came_down);
+	product = Crouch_Rounded (still_lifted * r->crouch_up_ms);
+
+	s->origin[2] = hit.end[2];
+	s->low_box = 0;
+	Crouch_StartUp (s, Crouch_Rounded (product / r->crouch_feet_up), r);
+
+	/* The box is tall already, so only this mark can tell the jump that the way up is not over. */
+	s->up_from_air = (s->crouch == MOVER_CROUCH_GETTING_UP);
+
+	/* The jump ends here, even if the floor is only judged later in the tick. */
+	s->legs_ms = 0.0f;
+	s->from_jump = 0;
+	return 1;
+}
+
+/* What a jump leaves behind for the crouch: legs that stay drawn up for a while, and the help with a floor close below.
+ * key_held is the crouch key as it really acts. It becomes 1 as long as the legs are drawn up, so that the rest of the crouch
+ * needs to know nothing about them.
+ * Returns 1 if the player was put on a floor and the crouch is done for this tick, otherwise 0. */
+static int Crouch_LegsAfterJump (mover_state_t *s, int *key_held, const mover_rules_t *r, const mover_world_t *w)
+{
+	float	tick_ms;
+
+	/* The mark belongs to one way up. It must not live on into the next one, which may begin on the floor. */
+	if (s->crouch != MOVER_CROUCH_GETTING_UP)
+	{
+		s->up_from_air = 0;
+	}
+
+	/* Whatever holds or carries the player ends the jump. With the rule off there is nothing to remember either. */
+	if (r->jump_lifts_legs_ms <= 0.0f || s->on_floor || s->slide || s->on_ladder || s->began_depth >= 2)
+	{
+		s->legs_ms = 0.0f;
+		s->from_jump = 0;
+		return 0;
+	}
+
+	if (s->legs_ms > 0.0f)
+	{
+		tick_ms = Crouch_Rounded (r->tick_s * 1000.0f);
+		s->legs_ms = Crouch_Rounded (s->legs_ms - tick_ms);
+
+		/* A crumb left over by rounding must not keep the legs up for one more tick. */
+		if (s->legs_ms <= 0.01f)
+		{
+			s->legs_ms = 0.0f;
+		}
+	}
+
+	/* Asked with the real key, before the time of the legs passes for a held one: a floor within reach ends that time early. */
+	if (s->from_jump && s->low_box && !*key_held && Crouch_StandOnFloorBelow (s, r, w))
+	{
+		return 1;
+	}
+
+	if (s->legs_ms > 0.0f)
+	{
+		*key_held = 1;
+	}
+	return 0;
+}
+
 void Mover_Crouch (mover_state_t *s, const mover_input_t *in, const mover_rules_t *r, const mover_world_t *w)
 {
 	int		key_held;
@@ -238,6 +344,12 @@ void Mover_Crouch (mover_state_t *s, const mover_input_t *in, const mover_rules_
 	}
 
 	key_held = (MOVER_ACTIVE_KEYS (in) & MOVER_KEY_CROUCH) != 0;
+
+	/* Who has just been put on a floor is done: on_floor still says "in the air", and that would end the way up at once. */
+	if (Crouch_LegsAfterJump (s, &key_held, r, w))
+	{
+		return;
+	}
 
 	if (!s->on_floor && !s->slide)
 	{
@@ -408,4 +520,15 @@ float Mover_KeyScale (const mover_state_t *s, unsigned keys, const mover_rules_t
  * 8. "The same on every computer": the times go through a volatile local variable, so that neither extra digits nor a joined
  *    multiplication and subtraction can change the number of ticks. Mover_CrouchShare does without it, since it is only for
  *    the eye. If the whole mover is built with settings that rule both out, Crouch_Rounded can go.
+ * 9. jump_lifts_legs_ms 0 while legs_ms or from_jump is not 0. The description says that both are always 0 then, but the rules
+ *    may change during a jump. Done here: both are set to 0 in the next call, and nothing else of the section acts.
+ * 10. The floor close below with a crouch_feet_up of 0. There is no way to sweep, and the share would be a division by 0. Done
+ *    here: no floor is looked for, and the player gets up in the air as usual.
+ * 11. The floor close below with a crouch_up_ms of 0 or less. As in question 1 the change is over at once: STANDING on the
+ *    floor, and up_from_air stays 0, because there is no way up that it could mark.
+ * 12. The floor close below while the player rises faster than leave_speed. The description asks for the help here too, but
+ *    Mover_Land will then refuse the floor. The player goes on rising from the floor with the tall box, and the next tick in
+ *    the air ends the way up: STANDING. The legs are not drawn up again, since the jump counts as over.
+ * 13. up_from_air is put back at the start of a call only, as described. So it can still be 1 after the call in which the way
+ *    up ended or turned round. That does no harm, because it only means something while the posture is GETTING_UP.
  * ------------------------------------------------------------------------------------------------------------ */

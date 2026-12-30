@@ -1,6 +1,13 @@
 /* mover.h: shared header of the player mover, with all its types, constants and functions.
  * Written from a description (clean room, 29 Dec 2026).
  *
+ * This program is free software; you can redistribute it and/or modify it under the terms of the GNU General Public
+ * License as published by the Free Software Foundation; either version 2 of the License, or (at your option) any
+ * later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+ * warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+ *
  * Units: length in units, speed in units per second (u/s), time in seconds unless the name ends in _ms,
  * angles in degrees. z is up. Positions of the player are positions of the feet.
  *
@@ -58,7 +65,9 @@ typedef vec_t vec3_t[3];
  * Enums
  * ------------------------------------------------------------------------------------------------------------ */
 
-/* Keys, as bits. The first three appear in input.keys, the first two in state.held, all of them in input.forbid. */
+/* Keys, as bits. The first three appear in input.keys and in state.held (the speed key there only with
+ * rules.speed_key_new_press 1), all of them in input.forbid. state.dropped holds only the four directions.
+ * "Only in forbid" below means: never in input.keys or state.held. */
 typedef enum
 {
 	MOVER_KEY_JUMP			= 1,	/* jump */
@@ -128,7 +137,8 @@ typedef enum
 	MOVER_JUMP_NO_FLOOR			= 4,	/* neither on a floor nor on a slide that allows a jump here, see Mover_MayJump */
 	MOVER_JUMP_KEY_STILL_HELD	= 5,	/* the key was not released since the last tick, and holding is not allowed */
 	MOVER_JUMP_PAUSE			= 6,	/* the pause between jumps is not over */
-	MOVER_JUMP_GETTING_UP		= 7		/* on the way up from a crouch with the box still low, and the rules refuse that */
+	MOVER_JUMP_GETTING_UP		= 7		/* on the way up from a crouch with the box still low, or with a tall box and up_from_air 1,
+										 * and the rules refuse that */
 } mover_jump_answer_t;
 
 /* What fills a point or what was hit, as bits. Several may be set at once, for example a ladder in water. */
@@ -178,7 +188,8 @@ typedef enum
 	MOVER_WHY_LADDER		= 3,	/* looking for a ladder */
 	MOVER_WHY_ROOM			= 4,	/* is there room, for example for a climb out of water */
 	MOVER_WHY_WAY_OUT		= 5,	/* looking for a way out of a ramp */
-	MOVER_WHY_EYE			= 6		/* only for the adapter's own eye sweeps; the mover never passes it */
+	MOVER_WHY_EYE			= 6		/* looking for a ceiling above the eye; Mover_Eye passes it, and the adapter may use it for eye
+									 * sweeps of its own */
 } mover_why_t;
 
 /* Where a move takes place, for Mover_Travel. */
@@ -208,7 +219,7 @@ typedef enum
  * A fresh state is all zero, except floor_ent = MOVER_NO_ENT, floor_normal = 0 0 1 and grip = 1.
  *
  * Must be stored between ticks: origin, velocity, on_floor, grip, crouch, crouch_ms, low_box, held, tired_ms, on_ladder,
- * ladder_normal, ticks_since_landing, climb_out_s, climb_out_dir.
+ * ladder_normal, ticks_since_landing, climb_out_s, climb_out_dir, dropped, back_left, speed_on, legs_ms, from_jump, up_from_air.
  * Need not be stored: floor_ent, floor_normal, slide, began_low_box, began_on_floor, began_depth. At the start of a tick they
  * may hold anything (the numbers of entities can change between two commands). The mover must not rely on them before it has
  * written them in the same tick.
@@ -233,13 +244,24 @@ typedef struct
 	float			crouch_ms;				/* time left in the change of posture, ms; 0 when standing; when down it is 0, or
 											 * crouch_up_ms if the player wants to get up but has no room */
 	int				low_box;				/* 1 = the box has the crouched height, 0 = the standing height; see mover_crouch_t */
-	unsigned		held;					/* MOVER_KEY_JUMP and _CROUCH as really pressed in the last tick, even if forbidden */
+	unsigned		held;					/* MOVER_KEY_JUMP and _CROUCH as really pressed in the last tick, even if forbidden;
+											 * with speed_key_new_press 1 also MOVER_KEY_SPEED */
 	float			tired_ms;				/* tired legs, ms; meaning in pm_stamina.h; not touched if rules.tired_mode is 0 */
 	int				on_ladder;				/* 1 = the ladder held the player in the last tick */
 	vec3_t			ladder_normal;			/* from the ladder towards the player, length 1; only valid if on_ladder is 1 */
 	int				ticks_since_landing;	/* 0 in the tick of landing, then +1 per tick, also in the air; has a highest value */
 	float			climb_out_s;			/* time left in the climb over a water edge, seconds; 0 = not climbing */
 	float			climb_out_dir[2];		/* flat direction (x, y) of that climb, length 1; only valid if climb_out_s > 0 */
+	unsigned		dropped;				/* movement keys taken away by a jump and not let go since: MOVER_KEY_FORWARD, _BACK,
+											 * _LEFT, _RIGHT; 0 = none */
+	int				back_left;				/* ticks for which the back key is still remembered, 0 or more; 0 = not */
+	int				speed_on;				/* 1 = the speed key acts; only used with speed_key_new_press 1 */
+	float			legs_ms;				/* time left with the legs drawn up after a jump, ms; 0 = not */
+	int				from_jump;				/* 1 = in the air since a jump and not landed yet; only used with jump_lifts_legs_ms
+											 * above 0 */
+	int				up_from_air;			/* 1 = the present MOVER_CROUCH_GETTING_UP began in the air, on a floor close below:
+											 * the box is tall already, but a jump is refused as if it was low; only means
+											 * something while the posture is GETTING_UP */
 	int				slide;					/* MOVER_SLIDE_ flags acting in this tick; for the look at the end only those of the
 											 * slide area; set by Mover_Tick, valid only inside it; not stored */
 	int				began_low_box;			/* low_box as the tick began; valid only inside a tick; not stored */
@@ -310,8 +332,10 @@ typedef struct
 	float				box_width;				/* full width of the box in x and y, units */
 	float				height_stand;			/* height of the tall box, units */
 	float				height_crouch;			/* height of the low box, units, not above height_stand */
-	float				eye_stand;				/* eye above the feet when standing, units; for the adapter and Mover_FindEdge */
-	float				eye_crouch;				/* eye above the feet when crouched, units; for the adapter and Mover_FindEdge */
+	float				eye_stand;				/* eye above the feet when standing, units; for Mover_Eye and Mover_FindEdge */
+	float				eye_crouch;				/* eye above the feet when crouched, units; for Mover_Eye and Mover_FindEdge */
+	float				eye_head_room;			/* free space the head needs above the eye, units; 0 = the eye does not mind a low
+												 * ceiling; see Mover_Eye */
 	float				crouch_feet_up;			/* how far the feet move up when crouching in the air, units, 0 or more */
 	float				crouch_down_ms;			/* time to go down, ms, 0 = at once; only on a floor or a slide, in the air always at once */
 	float				crouch_up_ms;			/* time to get up, ms, 0 = at once; only on a floor or a slide, in the air always at once */
@@ -328,6 +352,18 @@ typedef struct
 	int					tired_mode;				/* tired legs: 0 = off, other values as pm_stamina, see pm_stamina.h */
 	float				tired_jump_cost;		/* cost of a jump, as pm_staminajumpcost; unit in pm_stamina.h */
 	float				tired_recovery;			/* recovery, as pm_staminarecovery; unit in pm_stamina.h */
+
+	/* keys and legs at a jump */
+	int					jump_drops_keys;		/* 1 = a jump by a player who has stood for a moment takes the pressed movement keys
+												 * away until they are let go; 0 = no key is ever taken away and back_key_memory
+												 * has no effect either. See Mover_KeysAtJump */
+	float				jump_drops_from_speed;	/* below this flat speed, u/s, no key is taken away */
+	int					back_key_memory;		/* for so many ticks after it was let go or taken away, the back key still acts in a
+												 * jump; 0 = not */
+	float				jump_lifts_legs_ms;		/* after a jump the legs stay drawn up for this time, ms, as if the crouch key was
+												 * held; 0 = not. See Mover_Crouch */
+	int					speed_key_new_press;	/* 1 = the speed key acts only if it was newly pressed while the box was tall;
+												 * 0 = it acts whenever it is held. See Mover_KeysBegin */
 
 	/* floor */
 	mover_landing_t		landing;				/* what a touch on a slope does to the speed, one of five kinds; the kind of play
@@ -373,6 +409,12 @@ typedef struct
 	float				ladder_jump_speed;		/* speed away from the ladder when jumping off, u/s */
 	float				ladder_crouch_share;	/* factor on the climbing speed while the crouch key is pressed, 0 to 1; the same in
 												 * every kind of play (0.34) */
+
+	/* free flight */
+	float				fly_speed;				/* speed of the free flight, u/s; see Mover_Fly */
+	float				fly_fast_factor;		/* factor on fly_speed while MOVER_KEY_SPEED is pressed */
+	float				fly_smooth_s;			/* how softly the free flight starts and stops, seconds; 0 = at once. After this time
+												 * about 63 % of a change is done */
 } mover_rules_t;
 
 
@@ -580,7 +622,8 @@ int Mover_Ladder (mover_state_t *s, const mover_input_t *in, const mover_rules_t
 /* ----- crouch ----- */
 
 /* One tick of the crouch: starts, continues, turns round or ends a change of posture. Writes crouch, crouch_ms and low_box,
- * and in the air also origin[2]. The velocity is not changed. on_floor and slide must be set for this tick before.
+ * and in the air also origin[2]. It also writes legs_ms, from_jump and up_from_air. The velocity is not changed. on_floor and
+ * slide must be set for this tick before.
  * - On a floor and on any slide a change takes crouch_down_ms or crouch_up_ms, and the feet stay where they are. The box
  *   gets low at the end of going down, and tall at the end of getting up.
  * - In the air a change takes no time, in both directions: the box changes in the tick of the key, and the feet move up or
@@ -597,6 +640,10 @@ int Mover_Ladder (mover_state_t *s, const mover_input_t *in, const mover_rules_t
  *   Without room the player is DOWN at once, with the eye low, and needs the full crouch_up_ms once there is room. As long as
  *   the player wants to get up and has no room, crouch_ms is crouch_up_ms and not 0.
  * - Dead or frozen: nothing changes.
+ * - With legs_ms above 0 it counts that time down, and in the air the crouch key counts as held as long as time is left.
+ * - With from_jump 1, a low box and the crouch key not held, a floor less than crouch_feet_up below the feet is stood on at
+ *   once in the tall box.
+ * The exact rules of the last two points come with the description of the crouch file.
  * After a change of low_box in the air the floor and the grip have to be judged again, in every kind of play, also with
  * keep_air_grip 1. That is the job of Mover_Tick, not of this function. */
 void Mover_Crouch (mover_state_t *s, const mover_input_t *in, const mover_rules_t *r, const mover_world_t *w);
@@ -606,8 +653,8 @@ void Mover_Crouch (mover_state_t *s, const mover_input_t *in, const mover_rules_
  * already (low_box 0), where is the origin; in the second case the answer is 1. Changes nothing else. */
 int Mover_RoomToStand (const mover_state_t *s, const mover_rules_t *r, const mover_world_t *w, vec3_t where);
 
-/* How far down the player is, 0 standing to 1 down, even in time. For the eye; whoever wants a softer movement bends the
- * value afterwards. Uses crouch, crouch_ms and the two times of the rules, not low_box. If the time of a change is 0 in the
+/* How far down the player is, 0 standing to 1 down, even in time. For the eye, see Mover_Eye, which bends the value for a soft
+ * start and end. Uses crouch, crouch_ms and the two times of the rules, not low_box. If the time of a change is 0 in the
  * rules, the change counts as finished. For MOVER_CROUCH_DOWN the answer is 1, whatever crouch_ms holds.
  * The answer never leaves 0 to 1. */
 float Mover_CrouchShare (const mover_state_t *s, const mover_rules_t *r);
@@ -631,6 +678,35 @@ float Mover_KeyScale (const mover_state_t *s, unsigned keys, const mover_rules_t
  * posture word. Changes only out. */
 void Mover_Box (const mover_state_t *s, const mover_rules_t *r, mover_box_t *out);
 
+/* ----- eye ----- */
+
+/* Height of the eye above the feet, units: between eye_stand and eye_crouch by the posture, with a soft start and end, and
+ * lower under a low ceiling, so that the head has eye_head_room above the eye. Changes nothing.
+ * w may be NULL: then the ceiling does not count, for a drawing between two ticks and for players who fly freely. With
+ * eye_head_room 0 the ceiling does not count either. Sweeps for the ceiling are made with MOVER_WHY_EYE.
+ * The exact rules come with the description of the eye file. */
+float Mover_Eye (const mover_state_t *s, const mover_rules_t *r, const mover_world_t *w);
+
+/* ----- keys ----- */
+
+/* Which keys act in this tick. Mover_Tick calls it once per tick after Mover_Crouch, with its own copy of the input, not the
+ * caller's. s->held must still be that of the last tick.
+ * Forgets taken-away keys that were let go (s->dropped), decides whether the speed key acts (s->speed_on), and adds to
+ * in->forbid the keys that have no effect in this tick. It takes no bit out of in->forbid and leaves the rest of in alone.
+ * With jump_drops_keys 0 and speed_key_new_press 0 it changes nothing.
+ * The exact rules, also those for s->back_left, come with the description of the keys file. */
+void Mover_KeysBegin (mover_state_t *s, mover_input_t *in, const mover_rules_t *r);
+
+/* What a jump does to the keys. Called in an ordinary tick right after Mover_MayJump and before Mover_TakeOff, whether the
+ * player jumps or not. may is the answer of Mover_MayJump: MOVER_JUMP_YES = the jump happens in this tick.
+ * in is the same copy of the input as in Mover_KeysBegin, not the caller's input.
+ * Decides which keys a jump takes away, and whether a back key that is remembered acts. Changes in, which is then for
+ * Mover_TakeOff and for the move on the floor, and always fills *pull, which is for the pull of the keys in the air: a full
+ * copy of in that may differ in forward. pull must not be the same as in; what it held before does not matter.
+ * With jump_drops_keys 0 it only copies in to pull.
+ * The exact rules come with the description of the keys file. */
+void Mover_KeysAtJump (mover_state_t *s, int may, mover_input_t *in, mover_input_t *pull, const mover_rules_t *r);
+
 /* ----- jump ----- */
 
 /* May the player jump now, from a floor or from a slide that allows it? 0 (MOVER_JUMP_YES) = yes, otherwise the reason, a
@@ -642,10 +718,13 @@ void Mover_Box (const mover_state_t *s, const mover_rules_t *r, mover_box_t *out
  * So the jump key does nothing on a steep slide, and nothing in free flight inside a slide area.
  * The pause is over when ticks_since_landing * tick_s has reached hop_wait_s. The comparison needs a tolerance far below one
  * tick: a pause that is an exact number of ticks lasts exactly that many, whatever the rounding.
+ * With no_jump_getting_up 1 a jump on the way up from a crouch (MOVER_CROUCH_GETTING_UP) is refused while the box is low, and
+ * also when the box is tall but up_from_air is 1.
  * Knows nothing of water and ladders: the caller asks only when neither owns the tick. Changes nothing. */
 int Mover_MayJump (const mover_state_t *s, const mover_floor_t *f, const mover_input_t *in, const mover_rules_t *r);
 
 /* The jump itself: sets the upward speed, adds the push, sets on_floor to 0 and floor_ent to MOVER_NO_ENT.
+ * With jump_lifts_legs_ms above 0 it also sets legs_ms to that time and from_jump to 1; with 0 it leaves both alone.
  * The caller must have asked Mover_MayJump; it is not asked again.
  * With even_jumps 1 the jump starts from the floor itself: the feet may be lowered a little for that, never raised, if there
  * is room. Otherwise the origin stays.
@@ -797,16 +876,30 @@ void Mover_Deflect (const vec3_t in, const vec3_t normal, vec3_t out);
  * How it searches comes with the description of the travel file. */
 int Mover_Free (mover_state_t *s, const mover_rules_t *r, const mover_world_t *w, mover_report_t *rep);
 
+/* ----- fly ----- */
+
+/* One tick of free flight, for practice flight and watching: through walls and floors, without gravity. The caller calls it
+ * instead of Mover_Tick, not from inside it. It asks the world nothing, so the box may be inside something solid afterwards.
+ * Clears rep first, as Mover_Tick does, and copies in->view to rep->view. It enters no contacts, touched entities or doors.
+ * Forbidden keys, carry and speed limits do not count here: in->forbid takes no key away, in->carry is not added, and neither
+ * top_speed nor axis_speed_max limits the flight. The speed comes from fly_speed, fly_fast_factor and fly_smooth_s.
+ * Afterwards the player is in the air: on_floor is 0 and floor_ent is MOVER_NO_ENT. The input stays as it is.
+ * The exact rules, also what becomes of the other fields of the state, come with the description of the fly file. */
+void Mover_Fly (mover_state_t *s, const mover_input_t *in, const mover_rules_t *r, mover_report_t *rep);
+
 /* ----- tick ----- */
 
 /* Everything for one tick. Clears rep first, then changes s and fills rep. The input stays as it is; the new view after a
  * door is in rep->view only. At the end it writes held.
- * This is the only function the adapter needs for moving a player; the others are for the mover, tests, observers and TAS.
+ * This is the only function the adapter needs for moving a player who does not fly freely, see Mover_Fly; the others are for
+ * the mover, tests, observers and TAS.
  * Jobs that no other function does:
  * - It sets s->slide: the flags of in->slide_area, also in free flight, together with those of a slide brush just below,
  *   also when the player rises fast along it. 0 if rules.slides is 0. For the look at the end of the tick it sets s->slide to
  *   the flags of the slide area alone, and puts it back afterwards.
  * - It sets began_low_box, began_on_floor and began_depth right after the first look at the floor, before crouch and jump.
+ * - It makes a copy of the input for Mover_KeysBegin and Mover_KeysAtJump, and hands that copy on from there instead of the
+ *   input it was given.
  * - It decides which shares of gravity act: none on a slide with MOVER_SLIDE_NO_GRAVITY. For the tick of a take-off, for a climb
  *   out and for a slide left during the tick, the rule comes with the description of the tick.
  * - It puts the first share of gravity and the limit after it before friction, also on a floor, see Mover_LimitSpeed.
@@ -827,7 +920,8 @@ void Mover_Tick (mover_state_t *s, const mover_input_t *in, const mover_rules_t 
  * General
  *  1. Where a comment says that a rule "comes with the description" of a file, nothing is decided here. The writer of that
  *     file does not guess, but asks if the description is silent.
- *  2. No pointer may be NULL, except ctx in mover_world_t, liquid in Mover_Depth, and ahead, right and above in Mover_ViewDirs.
+ *  2. No pointer may be NULL, except ctx in mover_world_t, liquid in Mover_Depth, w in Mover_Eye, and ahead, right and above in
+ *     Mover_ViewDirs.
  *  3. crouch_weakens_air_keys and keep_air_grip are names of fields only. What the new setting for them is called is up to
  *     the adapter.
  *
@@ -838,7 +932,7 @@ void Mover_Tick (mover_state_t *s, const mover_input_t *in, const mover_rules_t 
  *     behaviour or the group, not for single names.
  *  6. rules.tired_mode, tired_jump_cost and tired_recovery hold the three settings as they are, without translation.
  *  7. report.contacts_lost: a full list is not silent. Contacts without room still act on the player.
- *  8. MOVER_WHY_EYE: so that the adapter's eye sweeps do not pass for sweeps of the mover.
+ *  8. MOVER_WHY_EYE: so that sweeps for the eye, by Mover_Eye or by the adapter, do not pass for sweeps that move the player.
  *
  * Keys and crouch
  *  9. held stores what was really pressed, forbidden or not. A jump key held through a forbidding trigger or through the pause
@@ -914,6 +1008,17 @@ void Mover_Tick (mover_state_t *s, const mover_input_t *in, const mover_rules_t 
  * 38. MOVER_CROUCH_DOWN is fully down for the eye, also with crouch_ms above 0 (14): Mover_CrouchShare answers 1.
  * 39. Mover_Free goes by free_reach alone: ramp_recovery is for seams only and has no effect on it, and with free_reach 0 nobody
  *     is moved. It enters no contacts in the report.
+ * 40. The bits that the two keys functions add to forbid exist only in the copy that Mover_Tick makes. held is still written
+ *     from the keys really pressed (9), so a key without effect does not look like a new press later.
+ * 41. Whoever calls Mover_Wish from outside a tick (TAS help, tests) with jump_drops_keys 1 or speed_key_new_press 1 first calls
+ *     Mover_KeysBegin, on a copy of the state and a copy of the input. Otherwise keys act that have no effect in the real tick.
+ * 42. up_from_air counts like a low box for the refused jump only, and so only with no_jump_getting_up 1. The height of the box
+ *     and the strength of the keys go by low_box and began_low_box as always.
+ * 43. Mover_Fly takes the place of Mover_Tick, so it is an exception to three general comments above: it clears the report and
+ *     sets rep->view itself, it reads the keys without taking the forbidden ones out, and it moves the player without
+ *     Mover_Travel. "Forbidden keys do not count" is read as: what a trigger forbids has no effect on the free flight.
+ * 44. "Free flight" in the comments on keep_air_grip, slide_area and Mover_Tick means an ordinary player in the air, not
+ *     Mover_Fly.
  * ------------------------------------------------------------------------------------------------------------ */
 
 #endif /* MOVER_H */

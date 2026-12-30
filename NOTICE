@@ -9,13 +9,13 @@ version. It comes without any warranty. See LICENSE.
 Not affiliated with or endorsed by Valve Corporation.
 
 Shared Surf simulation: motion/mover/ contains unchanged engine/common/
-mover.h, mover_*.c (P3042) and pm_stamina.h (P3034) from ProtoAus/ftequakers
-at patch-3042 (ae205f590093872806b90d1ca18972deb6b84cdf). See
-motion/mover.sha256. mover.h and pm_stamina.h carry no notice of their own;
-like the rest of that repository's engine they are GPL-2.0-or-later.
+mover.h, mover_*.c and pm_stamina.h from ProtoAus/ftequakers at patch-3046
+(4a904c7588b6e88aafe0136e3617f9230c7f6f88), GPL-2.0-or-later. See
+motion/mover.sha256.
 These are the upstream clean-room replacements, not a claim about the
-whole game. The Next binding in motion/tick.c and the FTE and Rust map
-collision and trigger adapters are outside that set.
+whole game. The Next binding in motion/tick.c follows pm_mover.c and
+pm_player.c of that patch. It and the FTE and Rust map collision and trigger
+adapters are outside that set.
 
 Collision of the six timed maps: motion/collision/ holds parts of the FTE engine
 and its HL2 plugin, from ProtoAus/ftequakers at

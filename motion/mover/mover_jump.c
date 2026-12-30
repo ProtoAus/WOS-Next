@@ -285,8 +285,10 @@ int Mover_MayJump (const mover_state_t *s, const mover_floor_t *f, const mover_i
 		return MOVER_JUMP_PAUSE;
 	}
 
-	/* The crouch of this tick is done already: a box that has just become tall no longer stands in the way of a jump. */
-	if (r->no_jump_getting_up && s->crouch == MOVER_CROUCH_GETTING_UP && s->low_box)
+	/* The crouch of this tick is done already: a box that has just become tall no longer stands in the way of a jump. The
+	 * exception is a player who got up in the air onto a floor close below: that box is tall from the start, so its height
+	 * does not tell that the player is still getting up, and up_from_air has to. */
+	if (r->no_jump_getting_up && s->crouch == MOVER_CROUCH_GETTING_UP && (s->low_box || s->up_from_air))
 	{
 		return MOVER_JUMP_GETTING_UP;
 	}
@@ -322,6 +324,15 @@ void Mover_TakeOff (mover_state_t *s, const mover_input_t *in, const mover_rules
 	/* Last, because the upward speed above still had to know whether the player stood on a floor. */
 	s->on_floor = 0;
 	s->floor_ent = MOVER_NO_ENT;
+
+	/* Only a note for Mover_Crouch, which draws the legs up from the next tick on. The box and the posture must not change
+	 * here. Where the rules do not lift the legs, both fields stay as they are, so that nothing differs for those kinds of
+	 * play. */
+	if (r->jump_lifts_legs_ms > 0.0f)
+	{
+		s->legs_ms = r->jump_lifts_legs_ms;
+		s->from_jump = 1;
+	}
 }
 
 
@@ -337,4 +348,7 @@ void Mover_TakeOff (mover_state_t *s, const mover_input_t *in, const mover_rules
  *    description says that it does not check whether the jump was allowed.
  * 4. The rule for equal results asks for a float variable. gcc may join a product and a sum even across a plain float
  *    variable, so the variable in MoverJump_Settle is volatile. If all builds switch the joining off, plain ones will do.
+ * 5. Mover_MayJump looks at up_from_air whatever jump_lifts_legs_ms is, as the description has it. So with
+ *    jump_lifts_legs_ms 0 the answers are the same as before only if up_from_air is 0 there. Mover_Crouch and the adapter
+ *    have to see to that, for example when the rules change while a player is getting up.
  * ------------------------------------------------------------------------------------------------------------ */

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Next's single-player binding to the P3042 public mover.h contract. FTE
+// Next's single-player binding to the P3046 public mover.h contract. It follows
+// the released one, engine/common/pm_mover.c and pm_player.c of that patch. FTE
 // and Rust supply alternative map queries. Neither chooses movement rules.
 #include "quakedef.h"
 #include "local.h"
+#include "com_bih_ts.h"
 #include "tick.h"
 
 // pmovetst uses the FTE thread pointers even for a single client. The map
@@ -43,6 +45,45 @@ static int fits(void *ctx, const vec3_t at, const mover_box_t *box)
     return !!PM_TestPlayerPosition(p, true);
 }
 
+static void nothing(const vec3_t end, mover_hit_t *hit)
+{
+    *hit = (mover_hit_t){.share = 1, .ent = MOVER_NO_ENT};
+    VectorCopy(end, hit->end);
+}
+
+// No face comes with this: the plane of such a trace means nothing.
+static void inside(const vec3_t from, int ent, int stayed, mover_hit_t *hit)
+{
+    *hit = (mover_hit_t){
+        .ent = ent >= 0 ? ent : 0, .contents = MOVER_CONTENTS_SOLID,
+        .began_inside = 1, .stayed_inside = stayed,
+    };
+    VectorCopy(from, hit->end);
+}
+
+static void answer(const trace_t *tr, const vec3_t from, const vec3_t to, mover_hit_t *hit)
+{
+    if (tr->startsolid || tr->allsolid) {
+        inside(from, tr->entnum, !!tr->allsolid, hit);
+        return;
+    }
+    if (!(tr->fraction < 1)) {
+        nothing(to, hit);
+        return;
+    }
+    float length = DotProduct(tr->plane.normal, tr->plane.normal);
+    if (!(fabs(length - 1) < .01f) || !isfinite(tr->endpos[0] + tr->endpos[1] + tr->endpos[2])) {
+        inside(from, tr->entnum, 0, hit);
+        return;
+    }
+    *hit = (mover_hit_t){
+        .share = bound(0, tr->fraction, 1), .plane_dist = tr->plane.dist,
+        .ent = tr->entnum >= 0 ? tr->entnum : 0, .contents = contents_mask(tr->contents),
+    };
+    VectorCopy(tr->endpos, hit->end);
+    VectorCopy(tr->plane.normal, hit->normal);
+}
+
 static void sweep(void *ctx, const vec3_t from, const vec3_t to,
                   const mover_box_t *box, int why, mover_hit_t *hit)
 {
@@ -50,29 +91,13 @@ static void sweep(void *ctx, const vec3_t from, const vec3_t to,
     VectorCopy(from, a);
     VectorCopy(to, b);
     set_box(box);
-    *hit = (mover_hit_t){.share = 1, .ent = MOVER_NO_ENT};
-    VectorCopy(b, hit->end);
-    if (why == MOVER_WHY_LADDER) {
-        int face = PM_LadderEntPlane(a, hit->normal);
-        if (face) {
-            hit->contents = MOVER_CONTENTS_LADDER;
-            hit->began_inside = face == 2;
-            hit->ent = 0;
-            hit->share = 0;
-            VectorCopy(a, hit->end);
-            return;
-        }
-    }
     trace_t tr = PM_PlayerTrace(a, b, MASK_PLAYERSOLID);
-    if (!tr.startsolid && !tr.allsolid && tr.fraction == 1) return;
-    hit->began_inside = tr.startsolid || tr.allsolid;
-    hit->stayed_inside = !!tr.allsolid;
-    hit->share = tr.allsolid ? 0 : tr.fraction;
-    hit->ent = tr.entnum < 0 ? 0 : tr.entnum;
-    hit->contents = MOVER_CONTENTS_SOLID | contents_mask(tr.contents);
-    hit->plane_dist = tr.plane.dist;
-    VectorCopy(tr.plane.normal, hit->normal);
-    VectorCopy(tr.endpos, hit->end);
+    answer(&tr, from, to, hit);
+    // The end of a sweep through triangles can lie inside one of them although
+    // the way was free.
+    if ((why == MOVER_WHY_MOVE || why == MOVER_WHY_WAY_OUT) &&
+        !hit->began_inside && hit->share > 0 && !fits(ctx, hit->end, box))
+        inside(from, hit->ent, 0, hit);
 }
 
 static int through(void *ctx, mover_body_t *body, const vec3_t to, mover_hit_t *hit)
@@ -86,6 +111,18 @@ static const mover_world_t queries = {
     .sweep = sweep, .through = through, .contents = point_contents, .fits = fits,
 };
 
+// Which state of the collision code the player's box meets. Everybody else who
+// sweeps a box, map triggers above all, gets the usual one.
+static void player_sweeps(int on)
+{
+    bih_sourceclip = on;    // box_sweep.h against brushes
+    bih_phybrushes = on;    // a prop's shape is a set of solid pieces,
+    bih_phyfix = on;        // read right when it has very many points,
+    bih_vphys = on;         // also for moving entities
+    bih_vphysmdl = on;      // and prop models
+    bih_oldscale = on && movevars.sourceversion < 19;
+}
+
 // Surf rules, in the mover's units. A legacy recording label is not an
 // instruction to dispatch to a different simulation.
 static mover_rules_t rules(const Cmd *c)
@@ -98,13 +135,13 @@ static mover_rules_t rules(const Cmd *c)
         .crouch_speed_share = .34f, .speed_key_factor = .52f,
         .rising_grip = .25f, .keep_air_grip = 1, .crouch_weakens_air_keys = 1,
         .box_width = 32, .height_stand = STAND_HEIGHT, .height_crouch = 45,
-        .eye_stand = VIEW_HEIGHT, .eye_crouch = 47, .crouch_feet_up = 8.5f,
+        .eye_stand = VIEW_HEIGHT, .eye_crouch = 47, .eye_head_room = 12, .crouch_feet_up = 8.5f,
         .crouch_down_ms = 400, .crouch_up_ms = 200,
         .jump_speed = 301.9933774f, .hold_to_jump = 1, .even_jumps = 1,
         .landing = MOVER_LANDING_SURF, .floor_steepness = .7f, .floor_gap = 2,
         .ledge_help = 1, .leave_speed = 140, .step_height = 18,
         .slides = 1, .slide_hold_reach = 64,
-        .max_contacts = 4, .ramp_recovery = 1, .free_step = 1, .free_reach = 16,
+        .max_contacts = 8, .ramp_recovery = 1, .free_step = 1, .free_reach = 16,
         .sink_speed = 60, .water_speed_share = .8f,
         .water_rise_speed = 50, .slime_rise_speed = 50, .lava_rise_speed = 50,
         .climb_out_reach = 24, .climb_out_max_fall = 180, .climb_out_speed = 256,
@@ -112,50 +149,51 @@ static mover_rules_t rules(const Cmd *c)
         .ladder_speed = 200, .ladder_catch_reach = 2, .ladder_hold_reach = 10,
         .ladder_crouch_share = .34f, .ladder_jump_speed = 270,
         .ladder_dampen = .2f, .ladder_angle = -.707f,
+        // 90% of a change of speed in 250 ms, the released game's usual weight.
+        .fly_speed = (c->noclipspeed > 0 ? c->noclipspeed : 4) * c->maxspeed,
+        .fly_fast_factor = 2, .fly_smooth_s = .25f / 2.302585093f,
     };
 }
 
-static void flight(mover_state_t *s, const mover_input_t *in, const Cmd *c)
+// The ramp under the player, as the HUD of the released game is told of it. Riding
+// on is no new board, though each tick meets the face again.
+static void observe(MotionBody *body, const mover_report_t *report, const mover_rules_t *r)
 {
-    vec3_t ahead, right, wish;
-    Mover_ViewDirs(in->view, ahead, right, NULL);
-    VectorScale(ahead, in->forward, wish);
-    VectorMA(wish, in->side, right, wish);
-    wish[2] += in->up;
-    VectorNormalize(wish);
-    float factor = c->noclipspeed > 0 ? c->noclipspeed : 4;
-    VectorScale(wish, c->maxspeed * factor * (c->walk ? 2 : 1), wish);
-    // First-order response, 90% in 250 ms. Integrate velocity over the
-    // interval; using its endpoint for the entire tick overshoots on takeoff.
-    const float rate = logf(10) / .25f;
-    float response = -expm1f(-rate * c->dt);
-    for (int i = 0; i < 3; ++i) {
-        float delta = response * (wish[i] - s->velocity[i]);
-        s->origin[i] += c->dt * wish[i] - delta / rate;
-        s->velocity[i] += delta;
-    }
-    s->on_floor = s->on_ladder = 0;
-    s->grip = 1;
-    s->climb_out_s = 0;
-}
-
-static void observe(MotionBody *body, const mover_report_t *report, float steepness)
-{
-    int riding = body->riding;
+    const float low = .1f, pause = .08f;
     body->riding = 0;
     VectorClear(body->normal);
     VectorClear(body->incoming);
     VectorClear(body->ramp);
+    body->off += r->tick_s;
     for (int i = 0; i < report->contact_count; ++i) {
         const mover_contact_t *contact = &report->contact[i];
         const float *n = contact->hit.normal;
-        if (n[2] <= 0 || n[2] >= steepness) continue;
-        if (!riding && !body->riding) {
+        if (fabsf(n[2]) < low || fabsf(n[2]) > r->floor_steepness) continue;
+        if (body->off >= pause) {
             VectorCopy(n, body->normal);
             VectorCopy(contact->before, body->incoming);
         }
+        body->off = 0;
         body->riding = 1;
         VectorCopy(n, body->ramp);
+    }
+}
+
+// Between two ticks the released game keeps the player in FTE's own fields. The
+// time of a crouch and the way of a climb can lose a last bit there.
+static void keep(mover_state_t *s, const float climb[2], const mover_rules_t *r)
+{
+    const float clock = 1000;
+    if (s->crouch == MOVER_CROUCH_GOING_DOWN || s->crouch == MOVER_CROUCH_GETTING_UP) {
+        const float whole = s->crouch == MOVER_CROUCH_GOING_DOWN ? r->crouch_down_ms : r->crouch_up_ms;
+        const float stored = clock - (whole - s->crouch_ms);
+        const float spent = clock - stored;
+        s->crouch_ms = max(0, whole - spent);
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (s->climb_out_dir[i] == climb[i]) continue;
+        const float push = s->climb_out_dir[i] * r->climb_out_flat_speed;
+        s->climb_out_dir[i] = push / r->climb_out_flat_speed;
     }
 }
 
@@ -181,18 +219,18 @@ static int advance(MotionBody *body, const Player *p, const Cmd *c,
                 (c->duck ? MOVER_KEY_CROUCH : 0),
         .view = {wire_angle(p->pitch), wire_angle(p->yaw), 0},
     };
-    mover_rules_t r = rules(c);
+    const mover_rules_t r = rules(c);
+    const float climb[2] = {s->climb_out_dir[0], s->climb_out_dir[1]};
     mover_report_t report;
-    if (c->noclip) {
-        flight(s, &in, c);
-        report.contact_count = report.jumped = 0;
-    } else {
+    if (c->noclip)
+        Mover_Fly(s, &in, &r, &report);
+    else
         Mover_Tick(s, &in, &r, world_queries, &report);
-    }
+    keep(s, climb, &r);
+    observe(body, &report, &r);
+    // Only a walking player's head needs room.
+    body->eye = Mover_Eye(s, &r, c->noclip ? NULL : world_queries);
     if (box) Mover_Box(s, &r, box);
-    observe(body, &report, r.floor_steepness);
-    float duck = Mover_CrouchShare(s, &r);
-    body->eye = r.eye_stand + (r.eye_crouch - r.eye_stand) * duck * duck * (3 - 2 * duck);
     return report.jumped;
 }
 
@@ -216,7 +254,9 @@ int motion_tick(const Cmd *c, const Player *p)
     Player start = *p;
     VectorCopy(pmove.velocity, start.vel);
     mover_box_t box;
+    player_sweeps(1);
     int jumped = advance(&motion_body, &start, &adjusted, pmove.basevelocity, &queries, &box);
+    player_sweeps(0);
     set_box(&box);
     VectorCopy(motion_body.state.origin, pmove.origin);
     VectorCopy(motion_body.state.velocity, pmove.velocity);

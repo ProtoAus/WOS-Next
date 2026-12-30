@@ -6,7 +6,7 @@ OUT ?= .
 CFLAGS ?= -O2
 FLAGS := $(CFLAGS) -std=gnu11 -fPIC -ffunction-sections -fdata-sections -fno-strict-aliasing -ffp-contract=off -MMD -MP
 INCLUDE := -I$(ROOT) -Icollision -DFTE_TLS=__thread
-SOLVER := mover_crouch mover_floor mover_forces mover_jump mover_ladder mover_swim mover_tick mover_travel
+SOLVER := mover_crouch mover_eye mover_floor mover_fly mover_forces mover_jump mover_keys mover_ladder mover_swim mover_tick mover_travel
 COMMON := pmovetst mathlib com_bih q1bsp
 # Cargo's OUT_DIR can contain spaces. Escape it for make's target parser,
 # but pass the unescaped path as one shell argument to each tool. Only run

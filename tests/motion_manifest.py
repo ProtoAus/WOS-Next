@@ -72,7 +72,8 @@ class MotionManifest(unittest.TestCase):
         sources = {}
         for base, units in (
             (motion, 'adapter sha256 tick triggers vbsp props runtime'),
-            (self.mover, 'mover_crouch mover_floor mover_forces mover_jump mover_ladder mover_swim mover_tick mover_travel'),
+            (self.mover, 'mover_crouch mover_eye mover_floor mover_fly mover_forces mover_jump mover_keys mover_ladder '
+                         'mover_swim mover_tick mover_travel'),
             (collision, 'pmovetst mathlib com_bih q1bsp mod_phy'),
         ):
             for unit in units.split():

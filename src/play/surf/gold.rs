@@ -68,7 +68,7 @@ impl Clip {
     }
     pub fn trace(&self, mut a: V, b: V, height: f32, mut hit: Hit) -> Hit {
         // Select the pre-expanded root by stance, not by the legacy hull's
-        // compiled height. P3042 standing is 62, not the old 72 units.
+        // compiled height. The mover's standing box is 62, not the old 72 units.
         let duck = height < super::STAND;
         let delta = sub(b, a);
         a[2] += if duck { 18. } else { 36. };

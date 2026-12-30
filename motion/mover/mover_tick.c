@@ -285,30 +285,12 @@ static void Tick_TakeOff (mover_state_t *s, const mover_input_t *in, const mover
 	Mover_LimitSpeed (s, r);
 }
 
-/* 1 if Mover_Walk will stop the player instead of moving. What carries the player counts as speed here.
- * The squares are volatile, because some compilers join a product and a sum even across statements, and then the last digit
- * would depend on the computer. */
-static int Tick_TooSlowToWalk (const mover_state_t *s, const mover_input_t *in, const mover_rules_t *r)
-{
-	volatile float	xx, yy;
-	float			x, y, sum, length;
-
-	x = s->velocity[0] + in->carry[0];
-	y = s->velocity[1] + in->carry[1];
-	xx = x * x;
-	yy = y * y;
-	sum = xx + yy;
-	length = (float) sqrt (sum);
-
-	return length < r->walk_min_speed;
-}
-
 static void Tick_MoveOnFloor (mover_state_t *s, const mover_input_t *in, const mover_rules_t *r, const mover_world_t *w,
 	int brush_slide, int area, mover_report_t *rep)
 {
 	vec3_t	dir;
 	float	speed, factor;
-	int		too_slow, crossed_before;
+	int		crossed_before;
 
 	/* The floor holds the player: what the first share of gravity did is of no use here. */
 	s->velocity[2] = 0.0f;
@@ -325,27 +307,28 @@ static void Tick_MoveOnFloor (mover_state_t *s, const mover_input_t *in, const m
 	speed = Mover_Wish (s, in, r, 1, dir);
 	Mover_PushFloor (s, dir, speed, r);
 
-	too_slow = Tick_TooSlowToWalk (s, in, r);
 	crossed_before = rep->crossed;
 	Mover_Walk (s, in, r, w, rep);
 
-	/* Follow a floor that drops. Behind a door the old floor means nothing, and who was not moved has nothing to follow. */
-	if (!too_slow && rep->crossed == crossed_before)
+	/* Follow a floor that drops. Behind a door the old floor means nothing. Who was too slow to be moved is settled too: who
+	 * lands straight down and stands still is then exactly on the floor one tick later, not a little above it. */
+	if (rep->crossed == crossed_before)
 	{
 		Mover_Settle (s, r, w, brush_slide, area);
 	}
 }
 
-/* Flying, falling and gliding on a slide, also right after a take-off. */
-static void Tick_MoveInAir (mover_state_t *s, const mover_input_t *in, const mover_rules_t *r, const mover_world_t *w,
-	mover_report_t *rep)
+/* Flying, falling and gliding on a slide, also right after a take-off. pull is the input for the pull of the keys alone: a
+ * back key that is remembered at a jump may act there. */
+static void Tick_MoveInAir (mover_state_t *s, const mover_input_t *in, const mover_input_t *pull, const mover_rules_t *r,
+	const mover_world_t *w, mover_report_t *rep)
 {
 	mover_body_t	b;
 	vec3_t			dir;
 	float			speed;
 	int				where;
 
-	speed = Mover_Wish (s, in, r, 1, dir);
+	speed = Mover_Wish (s, pull, r, 1, dir);
 	Mover_PushAir (s, dir, speed, r);
 
 	Tick_BodyFromState (s, r, rep, &b);
@@ -365,37 +348,45 @@ static void Tick_MoveInAir (mover_state_t *s, const mover_input_t *in, const mov
 	Tick_BodyToState (&b, s);
 }
 
-/* The tick of a player whom neither a ladder nor deep water nor a climb owns. */
-static void Tick_Ordinary (mover_state_t *s, const mover_input_t *in, const mover_rules_t *r, const mover_world_t *w,
+/* The tick of a player whom neither a ladder nor deep water nor a climb owns. keys is the tick's own copy of the input, and
+ * a jump may change it. */
+static void Tick_Ordinary (mover_state_t *s, mover_input_t *keys, const mover_rules_t *r, const mover_world_t *w,
 	mover_floor_t *f, int brush_slide, int area, mover_report_t *rep)
 {
+	mover_input_t	pull;
+	int				may;
+
 	if (!(s->slide & MOVER_SLIDE_NO_GRAVITY))
 	{
-		Mover_ApplyGravity (s, in, r, 0);
+		Mover_ApplyGravity (s, keys, r, 0);
 	}
 	Mover_LimitSpeed (s, r);
 
 	/* On a slide that allows jumps, the jump key asks for the floor once more, because there the jump and the grip belong to
 	 * the speed after the first share of gravity. Whether the player stands makes no difference. What this look finds counts
 	 * from here on, the grip too, whatever keep_air_grip says. began_on_floor still tells how the tick began. */
-	if ((s->slide & MOVER_SLIDE_JUMP) && !(s->slide & MOVER_SLIDE_HOLD) && (MOVER_ACTIVE_KEYS (in) & MOVER_KEY_JUMP))
+	if ((s->slide & MOVER_SLIDE_JUMP) && !(s->slide & MOVER_SLIDE_HOLD) && (MOVER_ACTIVE_KEYS (keys) & MOVER_KEY_JUMP))
 	{
-		Tick_Look (s, in, r, w, MOVER_WHEN_START, rep, f);
+		Tick_Look (s, keys, r, w, MOVER_WHEN_START, rep, f);
 	}
 
-	if (Mover_MayJump (s, f, in, r) == MOVER_JUMP_YES)
+	/* A jump may take movement keys away, and that counts for the take-off already. Without a jump the function is called all
+	 * the same, because it also fills the input for the pull in the air. */
+	may = Mover_MayJump (s, f, keys, r);
+	Mover_KeysAtJump (s, may, keys, &pull, r);
+	if (may == MOVER_JUMP_YES)
 	{
-		Tick_TakeOff (s, in, r, w, rep);
+		Tick_TakeOff (s, keys, r, w, rep);
 	}
 
 	/* The take-off has cleared on_floor, so who has just jumped moves in the air and feels no friction. */
 	if (s->on_floor)
 	{
-		Tick_MoveOnFloor (s, in, r, w, brush_slide, area, rep);
+		Tick_MoveOnFloor (s, keys, r, w, brush_slide, area, rep);
 	}
 	else
 	{
-		Tick_MoveInAir (s, in, r, w, rep);
+		Tick_MoveInAir (s, keys, &pull, r, w, rep);
 	}
 }
 
@@ -430,14 +421,22 @@ static void Tick_AfterMove (mover_state_t *s, const mover_input_t *in, const mov
 	}
 }
 
-/* The fields that are valid only inside a tick go back to 0, so that two finished states can be compared. */
+/* in is the input as the caller gave it, not the tick's own copy: held tells what was really pressed.
+ * The fields that are valid only inside a tick go back to 0, so that two finished states can be compared. */
 static void Tick_End (mover_state_t *s, const mover_input_t *in, const mover_rules_t *r, const mover_floor_t *f, int area,
 	mover_report_t *rep)
 {
+	unsigned	stored;
+
 	rep->slide_now = r->slides ? (area | Tick_BrushFlags (f)) : 0;
 
 	/* Forbidden keys too: a key held through a forbidding trigger is no new press behind it. */
-	s->held = in->keys & (MOVER_KEY_JUMP | MOVER_KEY_CROUCH);
+	stored = MOVER_KEY_JUMP | MOVER_KEY_CROUCH;
+	if (r->speed_key_new_press)
+	{
+		stored |= MOVER_KEY_SPEED;
+	}
+	s->held = in->keys & stored;
 
 	s->slide = 0;
 	s->began_low_box = 0;
@@ -450,7 +449,8 @@ static void Tick_End (mover_state_t *s, const mover_input_t *in, const mover_rul
 
 void Mover_Tick (mover_state_t *s, const mover_input_t *in, const mover_rules_t *r, const mover_world_t *w, mover_report_t *rep)
 {
-	mover_floor_t	f;		/* always the latest look at the floor */
+	mover_input_t	keys;			/* own copy of the input, with the keys that really act in this tick */
+	mover_floor_t	f;				/* always the latest look at the floor */
 	int				area;			/* flags of the slide area alone */
 	int				brush_slide;	/* flags of the slide brush below at the start, alone */
 	int				ordinary;		/* 1 = no ladder, no climb out of water, no swimming */
@@ -474,38 +474,43 @@ void Mover_Tick (mover_state_t *s, const mover_input_t *in, const mover_rules_t 
 	brush_slide = Tick_FirstLook (s, in, r, w, rep, &f);
 	Tick_Crouch (s, in, r, w, rep, &f);
 
+	/* Which keys act? The answer goes into a copy, because the input itself must stay as it was given. From here on
+	 * everything goes by the copy, up to the end of the tick, which stores what was really pressed. */
+	keys = *in;
+	Mover_KeysBegin (s, &keys, r);
+
 	/* The move. The first that claims the tick gets it: ladder, climb out of water, deep water, and then all the rest.
 	 * The ladder is asked for dead players too, because it lets them go. */
-	if (Mover_Ladder (s, in, r, w))
+	if (Mover_Ladder (s, &keys, r, w))
 	{
-		Tick_MoveOnLadder (s, in, r, w, rep);
+		Tick_MoveOnLadder (s, &keys, r, w, rep);
 	}
 	else
 	{
 		Tick_FindDepth (s, r, w, rep);
 		if (s->climb_out_s > 0.0f)
 		{
-			Tick_ClimbOut (s, in, r, w, rep);
+			Tick_ClimbOut (s, &keys, r, w, rep);
 		}
 		else if (rep->depth >= 2)
 		{
-			Tick_Swim (s, in, r, w, rep);
+			Tick_Swim (s, &keys, r, w, rep);
 		}
 		else
 		{
 			ordinary = 1;
-			Tick_Ordinary (s, in, r, w, &f, brush_slide, area, rep);
+			Tick_Ordinary (s, &keys, r, w, &f, brush_slide, area, rep);
 		}
 	}
 
 	/* Where did the player end up? */
 	Mover_LimitSpeed (s, r);
-	Tick_LastLook (s, in, r, w, area, rep, &f);
+	Tick_LastLook (s, &keys, r, w, area, rep, &f);
 	Tick_FindDepth (s, r, w, rep);
 
 	if (ordinary)
 	{
-		Tick_AfterMove (s, in, r, w, brush_slide, area, rep);
+		Tick_AfterMove (s, &keys, r, w, brush_slide, area, rep);
 	}
 
 	Tick_End (s, in, r, &f, area, rep);
@@ -524,8 +529,8 @@ void Mover_Tick (mover_state_t *s, const mover_input_t *in, const mover_rules_t 
  *     depth. Is that wanted in a slide area without gravity?
  *  4. Take-off with even_jumps 0 from a slide without gravity: neither the first nor the extra share acts, so the tired legs
  *     work on a speed that has lost no share at all, not exactly one as the description says in brackets.
- *  5. Step 10 says "as in 8c" for the slide that holds. This is read as the same two parameters. The condition on
- *     walk_min_speed is not asked there.
+ *  5. Dead player: step 5a leaves out only the frozen. So Mover_KeysBegin, and in an ordinary tick Mover_KeysAtJump, are
+ *     called for the dead too.
  *  6. There is no limit between speeding up (floor or air) and the move, nor after the carry was added, because the
  *     description names none. The speed of a move may therefore be a little above axis_speed_max.
  *  7. Mover_Settle in step 10 may still move the player. depth, liquid and slide_now in the report are those from before it,
@@ -534,4 +539,7 @@ void Mover_Tick (mover_state_t *s, const mover_input_t *in, const mover_rules_t 
  *     it is not entered.
  *  9. The look before a jump in step 8b asks only for the slide flags and the jump key, as the description says. So it is done
  *     for a dead player with the jump key pressed too, although the header says that no keys act for the dead.
+ * 10. Frozen player: Mover_KeysBegin is not called, but held is written. So dropped, back_left and speed_on stay as they were,
+ *     a taken-away key that is let go and pressed again while frozen stays taken away, and a speed key pressed while frozen
+ *     is no new press afterwards. Is that wanted?
  */
