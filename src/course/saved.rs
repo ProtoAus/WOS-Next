@@ -199,10 +199,10 @@ impl Course {
     /// Main, stages and bonuses as (track, stage), stage 0 for a whole track.
     pub(crate) fn legs(&self) -> Vec<(usize, usize)> {
         let stages = self.tracks[0].starts.len();
-        let stages = if stages > 1 { 1..=stages } else { 1..=0 };
+        let stages = if stages > 1 { stages } else { 0 };
         [(0, 0)]
             .into_iter()
-            .chain(stages.map(|s| (0, s)))
+            .chain((1..=stages).map(|s| (0, s)))
             .chain((1..self.tracks.len()).map(|t| (t, 0)))
             .collect()
     }
