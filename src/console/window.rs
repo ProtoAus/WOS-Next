@@ -43,6 +43,12 @@ pub fn extra([x, y, w, _]: Rect) -> Rect {
     [x + w - 194., y + 9., 140., 28.]
 }
 
+/// The map picker's second one: "Edit HUD".
+pub fn hud(r: Rect) -> Rect {
+    let [x, y, _, h] = extra(r);
+    [x - 118., y, 112., h]
+}
+
 fn fit([x, y, w, h]: Rect, [sw, sh]: [f32; 2]) -> Rect {
     let (w, h) = (w.round().min(sw), h.round().min(sh));
     [
@@ -53,7 +59,7 @@ fn fit([x, y, w, h]: Rect, [sw, sh]: [f32; 2]) -> Rect {
     ]
 }
 
-fn target(r: Rect, a: f32, b: f32, menu: bool) -> u8 {
+fn target(r: Rect, a: f32, b: f32, buttons: &[Rect]) -> u8 {
     let [x, y, w, h] = r;
     if !contains([x - 5., y - 5., w + 10., h + 10.], a, b) {
         return 0;
@@ -68,7 +74,7 @@ fn target(r: Rect, a: f32, b: f32, menu: bool) -> u8 {
     if contains(close(r), a, b) {
         return CLOSE;
     }
-    if menu && contains(extra(r), a, b) {
+    if buttons.iter().any(|&button| contains(button, a, b)) {
         return 0;
     }
     MOVE
@@ -107,6 +113,7 @@ impl Console {
         self.picker.release_pointer();
         self.bindings.release();
         self.board.release();
+        self.hud.release();
         let menu = if centered {
             [
                 (size[0] - DEFAULT[2]) * 0.5,
@@ -186,7 +193,13 @@ impl Console {
             self.windows.menu
         };
         let id = usize::from(self.visible);
-        let hit = target(r, a, b, !self.visible && !self.board.pinned);
+        let buttons = [extra(r), hud(r)];
+        let buttons = match (self.visible || self.board.pinned, self.picker.open) {
+            (true, _) => &[][..],
+            (_, true) => &buttons[..],
+            _ => &buttons[..1],
+        };
+        let hit = target(r, a, b, buttons);
         let release = e.kind == 7 && e.key == 1;
         let hover = self.windows.drag.map_or(hit, |d| d.0);
         if hover != self.hover {

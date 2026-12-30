@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Both menus: title bar, one tool line, rows, one footer line. The insets are
 //! the console's, so all three windows line up.
-use super::{DEFAULT, HEADER, Rect, close, extra};
+use super::{DEFAULT, HEADER, Rect, close, extra, hud};
 
 /// Edge of wells, rows and buttons, from the window's edge.
 pub const INSET: f32 = 12.;
@@ -23,6 +23,8 @@ pub struct Layout {
     pub track: Rect,
     pub close: Rect,
     pub extra: Rect,
+    /// The map picker's second title bar button.
+    pub hud: Rect,
     pub search: Rect,
     pub clear: Rect,
     pub apply: Rect,
@@ -52,6 +54,7 @@ impl Layout {
             track: [right - 11., top, 16., height],
             close: close(panel),
             extra: extra(panel),
+            hud: hud(panel),
             search,
             clear: [search[0] + search[2] - 28., search[1] + 5., 22., 22.],
             apply: [right - 104., button, 104., 30.],

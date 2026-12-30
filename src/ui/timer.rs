@@ -1,10 +1,33 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::{Console, DIM, GOLD, HUD_GAP, HUD_MARGIN, HUD_PAD, ICE, INK, Ui, cell};
+use super::{Console, DIM, GOLD, HUD_GAP, HUD_MARGIN, HUD_PAD, ICE, INK, Part, Ui, cell};
 use crate::course::{Course, Display};
 use std::fmt::Write;
 
 #[derive(Default, PartialEq)]
 pub(super) struct Key(Display, [f32; 4]);
+
+/// The card without its split, which comes and goes below it.
+pub(super) struct Size {
+    px: f32,
+    main: f32,
+    row: f32,
+    pub w: f32,
+    pub h: f32,
+}
+impl Size {
+    pub fn new(scale: f32, screen: f32, stage: bool) -> Self {
+        let px = (16. * scale).round().clamp(12., 32.);
+        let main = (34. * scale).round().clamp(22., 38.);
+        let row = px + 8.;
+        Self {
+            px,
+            main,
+            row,
+            w: (cell(px) * 28. + 2. * HUD_PAD).min(screen - 2. * HUD_MARGIN),
+            h: main + 18. + row * (1. + f32::from(stage)),
+        }
+    }
+}
 
 fn clock(text: &mut String, ms: u64) {
     if ms >= 3_600_000 {
@@ -16,26 +39,24 @@ fn clock(text: &mut String, ms: u64) {
 }
 
 impl Ui {
-    pub(super) fn timer(&mut self, c: &Console, course: &Course, scale: f32) {
+    pub(super) fn timer(&mut self, c: &Console, course: &Course) {
         let d = course.display(c.num("hud_timer_split"));
+        let scale = c.num("hud_scale");
         let [sw, sh] = self.screen;
-        let x = c.num("hud_timer_x") * sw;
-        let y = c.num("hud_timer_y") * sh;
+        c.hud.stage_row.set(d.stage_ms.is_some());
+        let [x, y] = self.place(c).spot(Part::Timer).at.map(f32::round);
         self.cached(
             |u| &mut u.timer,
             Key(d, [x, y, scale, self.hud_bg_alpha]),
             |ui| {
                 let mut text = std::mem::take(&mut ui.timer_text);
-                let px = (16. * scale).round().clamp(12., 32.);
-                let main = (34. * scale).round().clamp(22., 38.);
-                let row = px + 8.;
-                let w = (cell(px) * 28. + 2. * HUD_PAD).min(sw - 2. * HUD_MARGIN);
-                let h = main + 18. + row * (1. + f32::from(d.stage_ms.is_some()));
-                // Never above the other cards: 0 is level with them.
-                let side = HUD_MARGIN + w * 0.5;
-                let last = sh - HUD_MARGIN - h - HUD_GAP - row - 2.;
-                let x = x.clamp(side, sw - side).round();
-                let y = y.clamp(HUD_MARGIN, last).round();
+                let Size {
+                    px,
+                    main,
+                    row,
+                    w,
+                    h,
+                } = Size::new(scale, sw, d.stage_ms.is_some());
                 let left = x - w * 0.5;
                 let accent = match d.status {
                     "FINISHED" => [0.51, 1., 0.71, 1.],
@@ -83,10 +104,17 @@ impl Ui {
                     while size > 12. && ui.width(size, &text) > w - 24. {
                         size -= 1.;
                     }
-                    ui.card(left, y + h + HUD_GAP, w, row + 2.);
+                    // Below the clock, or above it at the bottom of the screen.
+                    let below = y + h + HUD_GAP;
+                    let top = if below + row + 2. > sh - HUD_MARGIN {
+                        y - HUD_GAP - row - 2.
+                    } else {
+                        below
+                    };
+                    ui.card(left, top, w, row + 2.);
                     ui.text(
                         x,
-                        y + h + HUD_GAP + 1. + row * 0.5 + size * 0.35,
+                        top + 1. + row * 0.5 + size * 0.35,
                         size,
                         GOLD,
                         &text,

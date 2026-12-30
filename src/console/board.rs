@@ -441,6 +441,7 @@ impl Console {
         if b.open || self.level.is_empty() {
             return;
         }
+        self.hud.close();
         b.layout(self.windows.menu);
         b.open = true;
         b.fresh = !self.watch.open;

@@ -54,7 +54,7 @@ fn at(x: f32) -> Player {
         ..Player::default()
     }
 }
-fn step(c: &mut Course, a: f32, b: f32) {
+pub(crate) fn step(c: &mut Course, a: f32, b: f32) {
     c.tick(&at(a), &at(b), 0.015);
 }
 

@@ -6,7 +6,9 @@
 - One water level is mirrored at a time, the largest in view. Water hidden behind walls costs nothing.
 - Cubemap reflections now fit the room they were taken in, so they stay in place on floors and walls as you move. The size of each room is measured while the map loads. Cubemaps without a clear room stay as they were. `r_cubeparallax 0` turns this off.
 - The sea in a 3D sky no longer turns white.
-
+- **Edit HUD** (`hud_edit`, F3 in the map picker, or a key you set): one switch for each part of the HUD, and a few settings behind the arrow where they are useful. Drag a part to move it, right-click to put it back, "Reset all" for everything. Settings that are not in the menu are still in the console.
+- Parts snap to the edges and corners of the screen, to its centre and to each other; hold Shift to move freely. A part at an edge stays there when the window changes size. The timer shows its split above itself at the bottom of the screen.
+- FPS, net graph and frame graphs can be moved too: `hud_fps_x`, `hud_net_x`, `hud_frametime_x`, `hud_budget_x`, `hud_pipeline_x`, and the same with `_y`. No part of the HUD can leave the screen any more.
 - Practice saves stay on disk, up to 200 for each map. 1 saves, 2 loads and holds you there until you let go, 4 removes. Z opens the save window at the left edge: 1-8 and 0 belong to it while it is open, and you keep playing. Existing binds on these keys stay as they are.
 - A save keeps position, speed, view, duck, run time, stage and the line flown to it. In the same session a load is exact to the tick; after a restart you get back everything listed here. The world shows the line to the selected save and, fainter, your last try from it (`save_line` 0, 1 or 2).
 - **Tab** shows your own times on this map: main, every stage and every bonus, with player, time and date. Hold it for a look while you keep playing, or tap it to keep it open with the pointer. Left/Right picks the stage, S switches between clean and segmented times. `name` sets the name beside your new times.

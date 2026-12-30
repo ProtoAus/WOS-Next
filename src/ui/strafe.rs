@@ -32,24 +32,58 @@ struct Settings {
     round: f32,
 }
 
-impl Settings {
-    fn read(c: &Console) -> Self {
+fn multiplier(c: &Console, key: &str) -> f32 {
+    match c.num(key) {
+        n if n > 0. => n,
+        _ => 1.,
+    }
+}
+/// The bar's size, and whether text is on above or below it.
+pub(super) struct Bar {
+    pub unit: f32,
+    pub width: f32,
+    pub height: f32,
+    pub size: f32,
+    pub above: bool,
+    pub below: bool,
+}
+impl Bar {
+    pub fn new(c: &Console, screen: f32) -> Self {
         // WOS ships at hud_scale 2; Next's hud_scale multiplies the shipped size.
         let unit = 2. * c.num("hud_scale");
-        let multiplier = |key| match c.num(key) {
-            n if n > 0. => n,
-            _ => 1.,
-        };
         let size = c.num("hud_strafe_size");
+        Self {
+            unit,
+            width: (260. * unit * multiplier(c, "hud_strafe_width")).min(screen),
+            height: (6. * unit * multiplier(c, "hud_strafe_height")).max(1.),
+            size: (if size < 1. { 10. * unit } else { size }).clamp(14., 28.),
+            above: c.on("hud_strafe_rates") || c.on("hud_strafe_why"),
+            below: c.on("hud_strafe_best"),
+        }
+    }
+}
+
+impl Settings {
+    fn read(c: &Console) -> Self {
+        let place = Place::new(c);
+        let Bar {
+            unit,
+            width,
+            height,
+            size,
+            ..
+        } = Bar::new(c, place.screen[0]);
+        let [x, y] = place.spot(Part::Strafe).at;
+        let multiplier = |key| multiplier(c, key);
         let smooth = c.num("hud_strafe_smooth");
         let curve = c.num("hud_strafe_curve");
         Self {
             unit,
-            x: c.num("hud_strafe_x") * c.screen()[0],
-            y: c.num("hud_strafe_y") * c.screen()[1],
-            width: (260. * unit * multiplier("hud_strafe_width")).min(c.screen()[0]),
-            height: (6. * unit * multiplier("hud_strafe_height")).max(1.),
-            size: (if size < 1. { 10. * unit } else { size }).clamp(14., 28.),
+            x,
+            y,
+            width,
+            height,
+            size,
             smooth: if smooth < 0.02 { 0.2 } else { smooth },
             groundhold: c.num("hud_strafe_groundhold"),
             min_speed: c.num("hud_strafe_minspeed"),

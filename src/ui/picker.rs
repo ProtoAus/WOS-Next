@@ -22,6 +22,12 @@ impl Ui {
             },
             INK,
         );
+        self.button(
+            l.hud,
+            "Edit HUD   F3",
+            if p.hover == Hit::Hud { HOVER } else { WELL },
+            INK,
+        );
         let [sx, sy, sw, sh] = l.search;
         let base = sy + sh / 2. + 6.;
         self.well(l.search, base, BODY);

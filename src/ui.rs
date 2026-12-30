@@ -4,13 +4,16 @@ use crate::{
     console::Console,
     play::Game,
     scene::Scene,
+    telemetry::Mode,
     video::{Glyph, Quad},
 };
 mod bindings;
 mod board;
+mod editor;
 mod keys;
 mod panels;
 mod picker;
+pub(crate) mod place;
 mod saves;
 mod strafe;
 pub(crate) mod text;
@@ -19,6 +22,8 @@ mod tick_tests;
 mod timer;
 mod watch;
 mod window;
+
+use place::{Part, Place};
 
 // Nominal column width for allocating space; actual glyphs use hinted advances.
 pub fn cell(px: f32) -> f32 {
@@ -75,7 +80,7 @@ pub struct Ui {
     glyphs: Vec<Glyph>,
     panels: panels::Panels,
     simulation: Cached<(u64, u64)>,
-    fps: Cached<(f32, bool, f32)>,
+    fps: Cached<(f32, bool, f32, [f32; 2])>,
     speeds: Cached<(f32, usize, usize, usize)>,
     flight: Cached<bool>,
     position: Cached<[f32; 7]>,
@@ -84,6 +89,9 @@ pub struct Ui {
     /// Where the key and the mouse display are, for what must not cover them.
     pub pads: [[f32; 4]; 2],
     strafe: strafe::State,
+    empty: editor::Empty,
+    /// Keys and mouse panel, until a hud setting changes.
+    block: Option<(u64, place::KeyBlock, [f32; 2], [f32; 4])>,
 }
 impl Ui {
     pub fn new(glyphs: Vec<Glyph>) -> Self {
@@ -114,6 +122,8 @@ impl Ui {
             scratch: String::with_capacity(128),
             pad: keys::Pad::default(),
             strafe: strafe::State::default(),
+            empty: [true; _],
+            block: None,
         }
     }
     fn quad(&mut self, rect: [f32; 4], tex: [f32; 4], colour: Colour, style: [f32; 4]) {
@@ -174,6 +184,15 @@ impl Ui {
             },
         );
     }
+    /// Without the diagnostic graphs; who needs those sets `mode`.
+    fn place<'a>(&self, c: &'a Console) -> Place<'a> {
+        Place {
+            c,
+            screen: self.screen,
+            mode: Mode::default(),
+            column: self.next_panel_y,
+        }
+    }
     pub fn resize(&mut self, size: [f32; 2]) {
         if size != self.screen {
             self.screen = size;
@@ -212,9 +231,10 @@ impl Ui {
     fn build_tick(&mut self, c: &Console, g: &Game) {
         let scale = c.num("hud_scale");
         let speed = g.speed();
-        let [w, h] = self.screen;
-        let x = c.num("hud_speed_x") * w;
-        let y = c.num("hud_speed_y") * h;
+        let place = self.place(c);
+        let [x, y] = place.spot(Part::Speed).at;
+        let [board_x, board_y] = place.spot(Part::Board).at;
+        let [ramp_x, ramp_y] = place.spot(Part::Boarding).at;
         let mode = c.num("hud_speed_show");
         let prev = g.prev.vel[0].hypot(g.prev.vel[1]);
         let speed_colour = if speed > prev + 0.01 {
@@ -246,8 +266,7 @@ impl Ui {
         {
             let fade = board_alpha(b.at, c.num("hud_board_fade"));
             if fade > 0. {
-                let x = c.num("hud_board_x") * w;
-                let y = c.num("hud_board_y") * h + 46.;
+                let [x, y] = [board_x, board_y + 46.];
                 let col = [
                     [0.30, 1., 0.45, 1.],
                     [0.60, 0.95, 0.35, 1.],
@@ -308,8 +327,7 @@ impl Ui {
             }
         }
         if c.on("hud_boarding") {
-            let x = w * c.num("hud_boarding_x");
-            let y = h * c.num("hud_boarding_y");
+            let [x, y] = [ramp_x, ramp_y];
             let mut line = |label: &str, dy: f32, at: f32, h: f32, e: Option<f32>| {
                 let a = board_alpha(at, c.num("hud_boarding_fade"));
                 if a > 0. {
@@ -349,7 +367,7 @@ impl Ui {
             && !g.noclip
             && c.on("hud_timer")
         {
-            self.timer(c, course, scale);
+            self.timer(c, course);
         }
     }
     // Fade only the copy in this tick's batch. Changing alpha need not
@@ -368,8 +386,14 @@ impl Ui {
         self.next_panel_y = HUD_MARGIN;
         self.pads = Default::default();
         let show_fps = if hud { c.num("cl_showfps") } else { 0. };
+        let mut fps_at = [0.; 2];
         if show_fps != 0. {
-            self.next_panel_y += FPS_HEIGHT + HUD_GAP;
+            let place = self.place(c);
+            fps_at = place.spot(Part::Fps).at;
+            self.next_panel_y += place.fps_row();
+        }
+        if c.hud.open {
+            self.note_empty(c, g, hud);
         }
         let p = g.player;
         if hud && c.on("cl_drawhud") {
@@ -459,28 +483,27 @@ impl Ui {
             let detail = show_fps >= 2.;
             self.cached(
                 |ui| &mut ui.fps,
-                (fps, detail, self.hud_bg_alpha),
-                |ui| ui.frame_rate(fps, detail),
+                (fps, detail, self.hud_bg_alpha, fps_at),
+                |ui| ui.frame_rate(fps, detail, fps_at),
             );
         }
     }
-    fn frame_rate(&mut self, fps: f32, detail: bool) {
+    fn frame_rate(&mut self, fps: f32, detail: bool, [x, y]: [f32; 2]) {
         let rate = if fps > 0. {
             format!("{fps:.0} FPS")
         } else {
             "-- FPS".into()
         };
         let w = if detail { 202. } else { 118. };
-        self.card(HUD_MARGIN, HUD_MARGIN, w, FPS_HEIGHT);
-        self.label(HUD_MARGIN + HUD_PAD, HUD_MARGIN + 26., 21., INK, &rate);
+        self.card(x, y, w, FPS_HEIGHT);
+        self.label(x + HUD_PAD, y + 26., 21., INK, &rate);
         if detail {
             let ms = if fps > 0. {
                 format!("{:.2} ms", 1000. / fps)
             } else {
                 "-- ms".into()
             };
-            let right = HUD_MARGIN + w - HUD_PAD;
-            self.align_right(right, HUD_MARGIN + 25., 17., ICE, &ms);
+            self.align_right(x + w - HUD_PAD, y + 25., 17., ICE, &ms);
         }
     }
     fn leaderboard(&mut self, c: &Console, look: window::Look) {
@@ -506,6 +529,11 @@ impl Ui {
             self.leaderboard(c, window::look(c));
         } else if c.windowed() {
             let look = window::look(c);
+            if c.hud.open {
+                // The world stays bright: the HUD is placed against it.
+                self.hud_editor(c, look);
+                return;
+            }
             // One solid instance in the existing UI draw. No copy, blur or extra pass.
             self.rect(
                 0.,

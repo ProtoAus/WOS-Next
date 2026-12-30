@@ -10,6 +10,7 @@ pub const TABS: [&str; 3] = ["All", "Courses", "Free play"];
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Hit {
     Bindings,
+    Hud,
     Close,
     Clear,
     Tab(usize),
@@ -107,6 +108,9 @@ impl Picker {
         let l = self.layout;
         if inside(l.extra) {
             return Hit::Bindings;
+        }
+        if inside(l.hud) {
+            return Hit::Hud;
         }
         if inside(l.close) {
             return Hit::Close;
@@ -210,6 +214,7 @@ impl Picker {
                 "end" => self.select(self.matches.len()),
                 "return" | "enter" | "keypadenter" if e.clicks == 0 => return Hit::Load,
                 "f2" if e.clicks == 0 => return Hit::Bindings,
+                "f3" if e.clicks == 0 => return Hit::Hud,
                 "tab" if e.clicks == 0 => {
                     return Hit::Tab(
                         (self.filter + if e.ctrl & 2 == 0 { 1 } else { 2 }) % TABS.len(),
@@ -266,6 +271,7 @@ impl Console {
     pub(super) fn toggle_picker(&mut self) {
         self.release();
         self.board.close();
+        self.hud.close();
         self.bindings.open = false;
         self.visible = false;
         if self.picker.open && self.picker.launch {
@@ -292,6 +298,7 @@ impl Console {
         match self.picker.handle(e, name) {
             Hit::Close => self.toggle_picker(),
             Hit::Bindings => self.open_bindings(),
+            Hit::Hud => self.toggle_hud(),
             Hit::Clear => {
                 self.picker.query.clear();
                 self.picker.refilter();

@@ -6,8 +6,8 @@ use crate::telemetry::{COLS, STAGES, Telemetry};
 
 #[derive(Default)]
 pub(super) struct Panels {
-    frames: Cached<(u64, f32, f32)>,
-    rates: Cached<(u64, u8, f32, f32)>,
+    frames: Cached<(u64, u64, f32, f32)>,
+    rates: Cached<(u64, u8, f32, f32, [f32; 2])>,
     past: Cached<(u64, f32, f32, f32)>,
     scratch: String,
 }
@@ -15,7 +15,7 @@ const GREEN: Colour = [0.47, 0.94, 0.70, 1.];
 pub(super) const RED: Colour = [1., 0.43, 0.39, 1.];
 const TRACK: Colour = [0.20, 0.27, 0.34, 0.78];
 const X: f32 = HUD_MARGIN;
-const FRAME_HEIGHT: f32 = 168.;
+pub(super) const FRAME_HEIGHT: f32 = 168.;
 pub(super) fn graph_height(mode: u8) -> f32 {
     match mode {
         0 => 0.,
@@ -23,6 +23,16 @@ pub(super) fn graph_height(mode: u8) -> f32 {
         2 => 160.,
         _ => 185.,
     }
+}
+pub(super) fn budget_height(mode: u8) -> f32 {
+    match mode {
+        1 => 236.,
+        2 => 356.,
+        _ => 406.,
+    }
+}
+pub(super) fn pipeline_height(mode: u8) -> f32 {
+    if mode == 2 { 219. } else { 130. }
 }
 const PAD: f32 = HUD_PAD;
 const WIDTH: f32 = COLS as f32 * 4.;
@@ -47,55 +57,50 @@ const PARTS: [(&str, Colour); STAGES] = [
 
 impl Ui {
     pub(super) fn diagnostics(&mut self, t: &Telemetry, c: &Console) {
+        let mut place = self.place(c);
+        place.mode = t.mode;
         if t.mode.frame_metrics() {
             self.cached(
                 |ui| &mut ui.panels.frames,
-                (t.revision, self.next_panel_y, self.hud_bg_alpha),
+                (
+                    t.revision,
+                    c.hud_revision,
+                    self.next_panel_y,
+                    self.hud_bg_alpha,
+                ),
                 |ui| {
-                    let mut y = ui.next_panel_y;
                     if t.mode.budget != 0 {
-                        y = ui.budget(t, y) + HUD_GAP;
+                        let [x, y] = place.spot(Part::Budget).at;
+                        ui.shifted(x, |ui| ui.budget(t, y));
                     }
                     if t.mode.pipeline != 0 {
-                        let graph_h = graph_height(t.mode.graph);
-                        let stage_h = if t.mode.pipeline == 2 { 219. } else { 130. };
-                        // At 720p a full budget and the tick graph leave no room
-                        // for the pipeline panel on the left. Use the right stack.
-                        let right = ui.screen[0] >= 2. * W + 3. * X
-                            && y + stage_h + graph_h + 2. * X > ui.screen[1];
-                        let first = ui.verts.len();
-                        ui.pipeline(
-                            t,
-                            if right {
-                                HUD_MARGIN
-                                    + if t.mode.times {
-                                        FRAME_HEIGHT + HUD_GAP
-                                    } else {
-                                        0.
-                                    }
-                            } else {
-                                y
-                            },
-                        );
-                        if right {
-                            for q in &mut ui.verts[first..] {
-                                q[0] += ui.screen[0] - W - 2. * X;
-                            }
-                        }
+                        let [x, y] = place.spot(Part::Pipeline).at;
+                        ui.shifted(x, |ui| ui.pipeline(t, y));
                     }
                     if t.mode.times {
-                        ui.frames(t);
+                        ui.frames(t, place.spot(Part::Frames).at);
                     }
                 },
             );
         }
         if t.mode.graph != 0 {
             let scale = c.num("host_timescale");
+            let at = place.spot(Part::Net).at;
             self.cached(
                 |ui| &mut ui.panels.rates,
-                (t.graph.revision, t.mode.graph, scale, self.hud_bg_alpha),
-                |ui| ui.rates(t, scale),
+                (t.graph.revision, t.mode.graph, scale, self.hud_bg_alpha, at),
+                |ui| ui.shifted(at[0], |ui| ui.rates(t, scale, at[1])),
             );
+        }
+    }
+    /// These cards are laid out for the left margin; put one somewhere else.
+    fn shifted(&mut self, x: f32, draw: impl FnOnce(&mut Self)) {
+        let first = self.verts.len();
+        draw(self);
+        if x != X {
+            for q in &mut self.verts[first..] {
+                q[0] += x - X;
+            }
         }
     }
     fn right(&mut self, edge: f32, y: f32, col: Colour, text: &str) {
@@ -112,14 +117,10 @@ impl Ui {
         self.rect(x, y - 10., 9., 9., 2., colour);
         self.label(x + 16., y, 15., INK, name);
     }
-    fn budget(&mut self, t: &Telemetry, y: f32) -> f32 {
+    fn budget(&mut self, t: &Telemetry, y: f32) {
         let s = &t.snapshot;
         let mode = t.mode.budget;
-        let h = match mode {
-            1 => 236.,
-            2 => 356.,
-            _ => 406.,
-        };
+        let h = budget_height(mode);
         let total = s.mean.iter().sum::<f32>();
         let cap = s.fields[0];
         let tag = if cap >= 1. {
@@ -213,7 +214,6 @@ impl Ui {
                 ),
             );
         }
-        y + h
     }
     fn pipeline(&mut self, t: &Telemetry, y: f32) {
         let s = &t.snapshot;
@@ -223,7 +223,7 @@ impl Ui {
         } else {
             "CPU ms   VSync off"
         };
-        self.panel([X, y, W, if plot { 219. } else { 130. }], "RENDER", tag);
+        self.panel([X, y, W, pipeline_height(t.mode.pipeline)], "RENDER", tag);
         for i in 0..4 {
             let x = LEFT + (i / 2) as f32 * COLUMN;
             let row = y + 49. + (i % 2) as f32 * 21.;
@@ -271,9 +271,7 @@ impl Ui {
             self.right(RIGHT, y + 202., GOLD, "Queued 0-4");
         }
     }
-    fn frames(&mut self, t: &Telemetry) {
-        let x = self.screen[0] - W - X;
-        let y = HUD_MARGIN;
+    fn frames(&mut self, t: &Telemetry, [x, y]: [f32; 2]) {
         let s = &t.snapshot;
         let top = [1., 2., 4., 8., 16., 33., 67., 125., 250.]
             .into_iter()
@@ -328,13 +326,12 @@ impl Ui {
             );
         }
     }
-    fn rates(&mut self, t: &Telemetry, scale: f32) {
+    fn rates(&mut self, t: &Telemetry, scale: f32, y: f32) {
         use std::fmt::Write;
         let mut text = std::mem::take(&mut self.panels.scratch);
         let s = &t.graph;
         let mode = t.mode.graph;
         let h = graph_height(mode);
-        let y = self.screen[1] - X - h;
         text.clear();
         write!(
             text,
@@ -490,7 +487,7 @@ pub(super) mod tests {
             c.run(&format!("hud_timer_y {y}"));
             ui.verts.clear();
             ui.hud_bg_alpha = c.num("hud_bg_alpha");
-            ui.timer(&c, &course, 1.);
+            ui.timer(&c, &course);
             ui.card(X, X, W, FRAME_HEIGHT);
             let timer = ui.verts[0];
             let other = *ui.verts.last().unwrap();
@@ -498,6 +495,38 @@ pub(super) mod tests {
             assert_eq!((timer[0] + timer[2] * 0.5).round(), size[0] * 0.5);
             // Same colour, opacity and corners.
             assert_eq!((&timer[4..8], &timer[12..]), (&other[4..8], &other[12..]));
+        }
+    }
+
+    #[test]
+    fn split_is_below_the_timer_or_above_it_at_the_bottom() {
+        use crate::course::display_tests::{fixture, step};
+        let mut course = fixture();
+        for (a, b) in [(0., 0.), (0., 100.), (100., 120.), (120., 200.)] {
+            step(&mut course, a, b);
+        }
+        assert!(course.display(4.).split_ms.is_some());
+        let mut ui = preview();
+        let mut c = Console::new("", false);
+        for size in [[1920., 1200.], [720., 480.]] {
+            ui.resize(size);
+            for (y, above) in [("0", false), ("0.5", false), ("1", true)] {
+                c.run(&format!("hud_timer_y {y}"));
+                ui.verts.clear();
+                ui.hud_bg_alpha = c.num("hud_bg_alpha");
+                ui.timer(&c, &course);
+                let cards: Vec<_> = ui.verts.iter().filter(|q| q[13] == CARD).collect();
+                let [timer, split] = cards[..] else {
+                    panic!("{} cards", cards.len())
+                };
+                assert_eq!((split[0], split[2]), (timer[0], timer[2]));
+                if above {
+                    assert_eq!(timer[1] + timer[3], size[1] - X);
+                    assert_eq!(split[1] + split[3] + HUD_GAP, timer[1]);
+                } else {
+                    assert_eq!(timer[1] + timer[3] + HUD_GAP, split[1]);
+                }
+            }
         }
     }
 
@@ -525,7 +554,7 @@ pub(super) mod tests {
                 STEP,
             );
         }
-        ui.rates(&t, 1.);
+        ui.rates(&t, 1., 1200. - X - graph_height(t.mode.graph));
         let y = ui.verts[0][1] + 51.;
         let line: String = ui
             .verts
@@ -557,7 +586,7 @@ pub(super) mod tests {
                 ..Mode::default()
             });
             ui.verts.clear();
-            ui.rates(&t, 1.);
+            ui.rates(&t, 1., 1200. - X - graph_height(t.mode.graph));
             let panel = ui.verts[0];
             let bottom = panel[1] + panel[3];
             assert_eq!(bottom, 1184.);

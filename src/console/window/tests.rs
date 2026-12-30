@@ -77,7 +77,7 @@ fn menu_controls_stay_inside_and_apart_at_every_size() {
                     assert!(parts[3..].iter().all(|&p| apart(p, cell)));
                 }
             } else {
-                parts.push(l.search);
+                parts.extend([l.search, l.hud]);
                 parts.extend((0..3).map(|i| l.tab(i)));
                 assert!(l.clear[0] > l.search[0] && !apart(l.clear, l.search));
             }

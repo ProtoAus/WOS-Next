@@ -37,6 +37,7 @@ pub const ROWS: &[(&str, &str)] = &[
     ("MENUS", ""),
     ("Map picker", "mapmenu"),
     ("Key bindings", "keybinds"),
+    ("Edit HUD", "hud_edit"),
     ("Quit game", "quit"),
 ];
 use super::window::Layout;
@@ -428,6 +429,7 @@ impl Console {
         self.bindings.layout(self.windows.menu);
         self.bindings.populate(&self.bind_columns);
         self.picker.open = false;
+        self.hud.close();
         self.visible = false;
     }
     pub(super) fn bindings_event(&mut self, e: &Event, name: &str) {

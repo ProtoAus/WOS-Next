@@ -73,25 +73,26 @@ impl Ui {
         }
     }
     pub(super) fn keys(&mut self, c: &Console, g: &Game, t: f32) {
-        let [sw, sh] = self.screen;
-        let m = c.num("hud_keys_size");
-        let unit = (2. * c.num("hud_scale"))
-            .min(sw / (90. * m))
-            .min(sh / (52. * m));
-        let k = 16. * unit * m;
-        let gap = 2. * unit * m;
-        let bar = 4. * unit * m;
-        let step = k + gap;
-        let height = 2. * step + k;
-        let mut y = c.num("hud_keys_y") * sh;
-        let pad = (sh - y - height / m).max(0.);
-        let mut x = c.num("hud_keys_x") * sw;
-        if x == 0. {
-            x = sw - pad - 3. * step - bar;
-            y = sh - pad - height;
-        }
-        x = x.clamp(bar + gap, sw - 3. * step - bar);
-        y = y.min(sh - height);
+        let (_, block, [x, y], [px, py, w, h]) = match self.block {
+            Some(block) if block.0 == c.hud_revision => block,
+            _ => {
+                let place = self.place(c);
+                *self.block.insert((
+                    c.hud_revision,
+                    place.keys(),
+                    place.spot(Part::Keys).at,
+                    place.spot(Part::Mouse).rect,
+                ))
+            }
+        };
+        let place::KeyBlock {
+            unit,
+            key: k,
+            gap,
+            bar,
+            step,
+            height,
+        } = block;
         // Only the idle wells are backgrounds; highlights remain visible at zero.
         let idle = [0., 0., 0., 0.39 * self.hud_bg_alpha];
         if c.on("hud_keys") {
@@ -135,21 +136,6 @@ impl Ui {
         if !c.on("hud_mouse") {
             return;
         }
-        let w = (1.6 * height).round();
-        let h = height.round();
-        let (mut px, mut py) = (sw * c.num("hud_mouse_x"), sh * c.num("hud_mouse_y"));
-        if px < 0.
-            || py < 0.
-            || px < x + 3. * step + bar && px + w > x - bar - gap && py < y + height && py + h > y
-        {
-            px = x - bar - 2. * gap - w;
-            if px < 0. {
-                px = x + 3. * step + bar + gap;
-            }
-            py = y;
-        }
-        px = px.round().clamp(0., sw - w);
-        py = py.round().clamp(0., sh - h);
         self.pads[1] = [px, py, w, h];
         let edge = [0.75, 0.75, 0.75, 0.5];
         self.rect(px + 1., py + 1., w - 2., h - 2., 0., idle);
@@ -166,7 +152,7 @@ impl Ui {
                 if s.strafe { STRAFE } else { TURN },
                 (1. - (t - s.time) / life).clamp(0., 1.),
             );
-            trail(&mut self.verts, clip, s.end, s.delta, unit * m, col);
+            trail(&mut self.verts, clip, s.end, s.delta, unit, col);
         }
         if self.pad.pending != [0.; 2] {
             trail(
@@ -174,7 +160,7 @@ impl Ui {
                 clip,
                 self.pad.dot,
                 self.pad.pending,
-                unit * m,
+                unit,
                 if g.down(c, "+moveright") {
                     STRAFE
                 } else {
@@ -182,7 +168,7 @@ impl Ui {
                 },
             );
         }
-        let r = (3. * unit * m).round().max(2.) * 0.5;
+        let r = (3. * unit).round().max(2.) * 0.5;
         for i in [-1., 0., 1.] {
             for j in [-1., 0., 1.] {
                 let a = (self.pad.dot[0] + i) * w;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pub mod bindings;
 pub mod board;
+pub mod hud;
 mod log;
 pub mod picker;
 mod suggestions;
@@ -13,8 +14,8 @@ use std::{
     path::Path,
 };
 use suggestions::Suggestions;
-const COMMANDS: &str = "kill exit unbindall key_listboundkeys alias differences host_writeconfig mounts mapmenu keybinds bindslot maps map spots spot stage bonus main course restart noclip quit toggleconsole clear echo help find cvarlist cmdlist bind unbind bindlist exec writeconfig toggle incrementvar set seta screenshot getpos setpos setang viewpos savepos loadpos rewind save_menu sl_save sl_load sl_goto sl_next sl_prev sl_first sl_last sl_del sl_delall run_keep perf +showscores +sl_hold +forward +back +moveleft +moveright +jump +duck +speed +left +right +moveup +movedown";
-const VARS: &str = "developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 vid_vsync 0 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 r_cubeparallax 1 r_waterreflect 1 r_waterrate 144 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0 hud_timer_split 4 save_line 1 run_record 1 run_line 1 name Player zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0";
+const COMMANDS: &str = "kill exit unbindall key_listboundkeys alias differences host_writeconfig mounts mapmenu keybinds hud_edit bindslot maps map spots spot stage bonus main course restart noclip quit toggleconsole clear echo help find cvarlist cmdlist bind unbind bindlist exec writeconfig toggle incrementvar set seta screenshot getpos setpos setang viewpos savepos loadpos rewind save_menu sl_save sl_load sl_goto sl_next sl_prev sl_first sl_last sl_del sl_delall run_keep perf +showscores +sl_hold +forward +back +moveleft +moveright +jump +duck +speed +left +right +moveup +movedown";
+const VARS: &str = "developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 vid_vsync 0 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 r_cubeparallax 1 r_waterreflect 1 r_waterrate 144 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0 hud_timer_split 4 save_line 1 run_record 1 run_line 1 name Player zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_fps_x 0 hud_fps_y 0 hud_net_x 0 hud_net_y 1 hud_frametime_x 1 hud_frametime_y 0 hud_budget_x -1 hud_budget_y -1 hud_pipeline_x -1 hud_pipeline_y -1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0";
 const BINDS: &str = "w +forward s +back a +moveleft d +moveright space +jump ctrl +duck shift +speed q +left e +right mouse1 +left mouse2 +right mwheelup +jump mwheeldown +jump v noclip r restart tab +showscores z save_menu 1 sl_save 2 +sl_hold 4 sl_del f9 screenshot f10 quit ` toggleconsole";
 const SOURCE: &[(&str, &str)] = &[
     ("cl_maxfps", "fps_max"),
@@ -73,6 +74,7 @@ fn description(k: &str) -> &'static str {
         "scr_conblur" => "Blur the world behind the console and menus.",
         "mapmenu" => "Open the map picker. Type to search, F2 for key bindings.",
         "keybinds" => "Edit keyboard and mouse bindings. Enter to change, Ctrl+Enter to apply.",
+        "hud_edit" => "Turn HUD parts on or off, drag them, right-click to put one back.",
         "bindslot" => "Set display column for a bound key: bindslot <key> <1-3>.",
         "volume" => "Master effects level from 0 to 1 (launch with --sound).",
         "scr_conalpha" => "Console panel opacity.",
@@ -185,6 +187,13 @@ fn description(k: &str) -> &'static str {
         "hud_keys_y" => "Key block vertical position, 0 to 1.",
         "hud_mouse" => "Show mouse movement beside the key display.",
         "hud_mouse_x" | "hud_mouse_y" => "Mouse panel position; -1 attaches to keys.",
+        "hud_fps_x" | "hud_fps_y" | "hud_net_x" | "hud_net_y" | "hud_frametime_x"
+        | "hud_frametime_y" => {
+            "Place of this card in the free space: 0 left or top edge, 1 right or bottom."
+        }
+        "hud_budget_x" | "hud_budget_y" | "hud_pipeline_x" | "hud_pipeline_y" => {
+            "Place of this card, 0 to 1 across the free space; -1 stacks it below the FPS."
+        }
         "hud_mouse_span" => "Horizontal degrees across the mouse panel.",
         "hud_mouse_trail" => "Mouse trail in seconds, 0 = dot only.",
         n if n.starts_with("hud_") => "Configure the corresponding HUD readout.",
@@ -246,6 +255,7 @@ pub struct Console {
     pub bindings: bindings::Bindings,
     pub board: board::Board,
     pub watch: watch::Bar,
+    pub hud: hud::Editor,
     // Physical press order, including alternates. Key-up removes only its owner.
     held: Vec<(Button, &'static str)>,
     pub actions: VecDeque<String>,
@@ -405,6 +415,7 @@ impl Console {
         c.bindings = bindings::Bindings::default();
         c.board.leave_level();
         c.watch = watch::Bar::default();
+        c.hud.close();
         let preview = c.picker.preview;
         c.picker = picker::Picker::default();
         c.picker.preview = preview;
@@ -488,7 +499,7 @@ impl Console {
     }
     /// A window with a pointer is open, not just the viewer's bar.
     pub fn windowed(&self) -> bool {
-        self.visible || self.picker.open || self.bindings.open || self.board.pinned
+        self.visible || self.picker.open || self.bindings.open || self.board.pinned || self.hud.open
     }
     pub fn down(&self, k: &str) -> bool {
         let opposite = match k {
@@ -569,9 +580,11 @@ impl Console {
             "hud_update" => " [-1..32000]",
             "hud_strafe_best" | "hud_seq_units" => " [0,1,2]",
             "hud_round" => " [0,1,2,5]",
-            "hud_boarding" | "hud_keys_x" | "hud_keys_y" => " [0..1]",
+            "hud_boarding" | "hud_keys_x" | "hud_keys_y" | "hud_fps_x" | "hud_fps_y"
+            | "hud_net_x" | "hud_net_y" | "hud_frametime_x" | "hud_frametime_y" => " [0..1]",
             "hud_keys_size" => " [1..2]",
-            "hud_mouse_x" | "hud_mouse_y" => " [-1..1]",
+            "hud_mouse_x" | "hud_mouse_y" | "hud_budget_x" | "hud_budget_y" | "hud_pipeline_x"
+            | "hud_pipeline_y" => " [-1..1]",
             "hud_mouse_trail" => " [0..2]",
             "hud_mouse_span" => " [5..3600]",
             "sv_gravity" | "sv_maxspeed" | "sv_maxvelocity" => " [1..32000]",
@@ -659,9 +672,11 @@ impl Console {
                 "hud_timer_split" => (0., 60.),
                 "zone_draw_dist" => (0., 131072.),
                 "zone_thickness" => (0.5, 8.),
-                "hud_boarding" | "hud_keys_x" | "hud_keys_y" => (0., 1.),
+                "hud_boarding" | "hud_keys_x" | "hud_keys_y" | "hud_fps_x" | "hud_fps_y"
+                | "hud_net_x" | "hud_net_y" | "hud_frametime_x" | "hud_frametime_y" => (0., 1.),
                 "hud_keys_size" => (1., 2.),
-                "hud_mouse_x" | "hud_mouse_y" => (-1., 1.),
+                "hud_mouse_x" | "hud_mouse_y" | "hud_budget_x" | "hud_budget_y"
+                | "hud_pipeline_x" | "hud_pipeline_y" => (-1., 1.),
                 "hud_mouse_trail" => (0., 2.),
                 "hud_mouse_span" => (5., 3600.),
                 "scr_conalpha" | "hud_bg_alpha" | "volume" => (0., 1.),
@@ -837,7 +852,7 @@ impl Console {
                     self.log("Practice: course | main | stage <n> | bonus <n> | !r | !m | !s <n> | !b <n>");
                     self.log("Saves: save_menu | sl_save | sl_load | sl_next | sl_prev | sl_del | rewind [seconds, up to 10]");
                     self.log(
-                        "find hud | bind v noclip | exec name | writeconfig | toggle r_wireframe",
+                        "hud_edit | find hud | bind v noclip | exec name | writeconfig | toggle r_wireframe",
                     );
                     self.log("cl_showfps 1 (FPS) or 2 (+ ms) | fps_max 0 (uncapped) | perf");
                     self.log("r_budget 1-3 | r_pipeline 1-2 | r_frametime 1 | net_graph 1-3 (local ticks); 0 hides");
@@ -948,6 +963,7 @@ impl Console {
                 "toggleconsole" => self.toggle(),
                 "mapmenu" => self.toggle_picker(),
                 "keybinds" => self.open_bindings(),
+                "hud_edit" => self.toggle_hud(),
                 "save_menu" => self.saves = !self.saves && !self.level.is_empty(),
                 "mounts" => {
                     for line in crate::mounts::report(arg)?.lines() {
@@ -1035,6 +1051,7 @@ impl Console {
         if self.board.open && !self.board.pinned {
             self.board.close();
         }
+        self.hud.release();
         if self.hover != 0 {
             self.hover = 0;
             crate::video::cursor(0);
@@ -1056,6 +1073,7 @@ impl Console {
     }
     pub fn toggle(&mut self) {
         self.board.close();
+        self.hud.close();
         self.bindings.open = false;
         self.picker.open = false;
         self.visible = !self.visible;
@@ -1266,6 +1284,7 @@ impl Console {
         match e.kind {
             1 => self.actions.push_back("quit".into()),
             9 => self.release(),
+            _ if self.hud.open => self.hud_event(e, &name),
             5..=7 if self.windowed() && self.window_pointer(e) => (),
             _ if self.bindings.open => self.bindings_event(
                 e,

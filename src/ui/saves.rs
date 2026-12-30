@@ -2,13 +2,14 @@
 //! The save window at the left edge. A HUD card with number keys, not a menu:
 //! it takes neither the mouse nor the movement keys.
 use super::{
-    Console, DIM, HUD_GAP, HUD_MARGIN, HUD_PAD, ICE, INK, Ui, WELL, alpha, panels,
+    Console, DIM, HUD_GAP, HUD_MARGIN, HUD_PAD, ICE, INK, Ui, WELL, alpha, panels, place,
     window::{HOVER, ITEM, SMALL},
 };
 use crate::play::{
     Game,
     saves::{Saves, clock},
 };
+use crate::telemetry::Mode;
 
 const W: f32 = 280.;
 const HEAD: f32 = 38.;
@@ -55,12 +56,22 @@ fn layout(saves: usize, room: f32) -> (usize, bool, f32) {
 
 impl Ui {
     pub(super) fn saves(&mut self, c: &Console, g: &Game) {
+        if !c.saves && g.saves.note().is_none() {
+            return;
+        }
         let sh = self.screen[1];
         // The diagnostic panels own the edge when they are on.
-        let taken = c.on("r_budget") || c.on("r_pipelinehud");
+        let mut place = self.place(c);
+        place.mode = Mode::read(c);
+        let left = |on: &str, v: &str| c.on(on) && c.num(v) < 0.;
+        let taken = left("r_budget", "hud_budget_x") || left("r_pipelinehud", "hud_pipeline_x");
         let x = HUD_MARGIN + if taken { panels::W + HUD_GAP } else { 0. };
-        let graph = panels::graph_height(c.num("net_graph") as u8);
-        let bottom = sh - HUD_MARGIN - if graph > 0. { graph + HUD_GAP } else { 0. };
+        let [gx, gy, _, _] = place.spot(place::Part::Net).rect;
+        let bottom = if c.on("net_graph") && gx < HUD_MARGIN + panels::W && gy > sh * 0.5 {
+            gy - HUD_GAP
+        } else {
+            sh - HUD_MARGIN
+        };
         let top = self.next_panel_y;
         let s = &g.saves;
         // The open window shows for itself what worked, not what was refused.

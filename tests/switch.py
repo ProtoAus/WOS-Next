@@ -50,6 +50,9 @@ def probe(sock, game, log, again):
     if os.environ.get('WOS_BINDS_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/binds_click.py')['check'](send, game, log, keys, wait, words)
+    if os.environ.get('WOS_HUD_CHECK') == '1':
+        import runpy
+        return runpy.run_path('tests/hud_edit.py')['check'](send, game, log, keys, words, again)
     if os.environ.get('WOS_SAVES_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/saves_keys.py')['check'](send, game, log, words, again)
@@ -196,6 +199,15 @@ if __name__ == '__main__':
                 raise SystemExit('this check needs a disposable tree')
             args.remove('--factory')
             args[-1] += '; bind g getpos; bind k run_keep'
+        if os.environ.get('WOS_HUD_CHECK') == '1':
+            # The editor saves its settings, so never next to real ones.
+            if Path('cfg/config.cfg').exists():
+                raise SystemExit('WOS_HUD_CHECK needs a disposable tree')
+            import runpy
+            Path('cfg').mkdir(exist_ok=True)
+            Path('cfg/config.cfg').write_text(runpy.run_path('tests/hud_edit.py')['OLD'])
+            args.remove('--factory')
+            args[-1] += '; bind h hud_edit'
         if os.environ.get('WOS_VALIDATE') == '1':
             args.append('--validate')
 
