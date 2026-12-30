@@ -1034,8 +1034,16 @@ typedef struct {
   float x, y, dx, dy;
   char text[64];
   Uint64 timestamp;
+  Uint32 device; // SDL's number for the mouse or keyboard, 0 if unknown
 } Event;
-_Static_assert(sizeof(Event) == 104, "video::Event");
+// Model name only. SDL knows no serial numbers.
+int gpu_device(int keyboard, Uint32 id, char *out, int size) {
+  const char *name =
+      keyboard ? SDL_GetKeyboardNameForID(id) : SDL_GetMouseNameForID(id);
+  SDL_strlcpy(out, name ? name : "", size);
+  return name != NULL;
+}
+_Static_assert(sizeof(Event) == 112, "video::Event");
 Uint64 gpu_ticks_ns(void) { return SDL_GetTicksNS(); }
 void gpu_focus(int console) {
   SDL_SetWindowRelativeMouseMode(win, !console);
@@ -1126,6 +1134,7 @@ int gpu_event(Event *out) {
       out->type = e.key.down ? 2 : 3;
       out->key = e.key.scancode;
       out->clicks = e.key.repeat;
+      out->device = e.key.which;
       SDL_strlcpy(out->text, SDL_GetScancodeName(e.key.scancode),
                   sizeof(out->text));
       break;
@@ -1139,18 +1148,21 @@ int gpu_event(Event *out) {
       out->y = e.motion.y;
       out->dx = e.motion.xrel;
       out->dy = e.motion.yrel;
+      out->device = e.motion.which;
       break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
       out->type = e.button.down ? 6 : 7;
       out->key = e.button.button;
       out->clicks = e.button.clicks;
+      out->device = e.button.which;
       out->x = e.button.x;
       out->y = e.button.y;
       break;
     case SDL_EVENT_MOUSE_WHEEL:
       out->type = 8;
       out->dy = e.wheel.y;
+      out->device = e.wheel.which;
       break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
       out->type = 9;

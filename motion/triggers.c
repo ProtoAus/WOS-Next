@@ -65,6 +65,19 @@ void *motion_event_state(size_t *bytes)
     return &run;
 }
 
+// Nothing pending, no trigger touched or waiting: the state after a restart.
+int motion_events_idle(void)
+{
+    if (run.armed || run.speedmod != 1 || !VectorEquals(run.pending, vec3_origin)) return 0;
+    for (size_t i = 0; i < motion_context->triggers->listeners_count; i++) {
+        const Edge *e = &run.edges[i];
+        if (e->inside || e->touched || e->enable_at > run.time ||
+            e->restore_at[0] || e->restore_at[1] || e->restore_at[2])
+            return 0;
+    }
+    return 1;
+}
+
 static char *skip_white(char *p) { return p + strspn(p, " \t\r\n"); }
 
 static char *quoted(char **p)

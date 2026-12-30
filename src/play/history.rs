@@ -180,6 +180,7 @@ impl Game {
         h.available -= count;
         saved.restore(self);
         self.line_rewound(count as u32);
+        self.record.stop();
         Ok(format!(
             "Rewound {:.3} s",
             count as f64 * STEP.as_secs_f64()

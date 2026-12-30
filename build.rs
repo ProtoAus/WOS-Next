@@ -6,8 +6,33 @@ fn run(command: &mut Command) {
         "{command:?}"
     );
 }
+/// Names the movement in recorded runs: any change to its sources, a new name.
+fn motion_id() -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    for path in [
+        "motion/mover.sha256",
+        "motion/collision.sha256",
+        "motion/adapter.c",
+        "motion/tick.c",
+        "motion/tick.h",
+        "motion/local.h",
+        "motion/props.c",
+        "motion/runtime.c",
+        "motion/triggers.c",
+        "motion/vbsp.c",
+    ] {
+        for byte in std::fs::read(path).expect(path) {
+            // A checkout with Windows line ends is the same movement.
+            if byte != b'\r' {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+            }
+        }
+    }
+    format!("{hash:016x}")
+}
 fn main() {
     let out = env::var("OUT_DIR").unwrap();
+    println!("cargo:rustc-env=MOTION_ID={}", motion_id());
     for path in [
         "build.rs",
         "io.c",

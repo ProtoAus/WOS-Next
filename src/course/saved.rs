@@ -107,6 +107,15 @@ impl Attempt {
         (!matches!(self.phase, Phase::Idle | Phase::Armed)).then_some(self.elapsed)
     }
 
+    pub(crate) fn over(&self) -> bool {
+        self.phase == Phase::Finished
+    }
+
+    /// One stage or bonus on its own, not the whole course.
+    pub(crate) fn single(&self) -> bool {
+        self.stage_only
+    }
+
     /// Bonus number (0 = main) and stage, both as players count them.
     pub(crate) fn leg(&self) -> (usize, usize) {
         (self.track, self.segment + 1)
@@ -129,6 +138,11 @@ impl Course {
     /// Any load, or a rewind: this run's time no longer counts.
     pub(crate) fn practice(&mut self) {
         self.run.practice = true;
+    }
+
+    /// Over the line of a stage, a bonus or the course, and it counts.
+    pub(crate) fn finished(&self) -> bool {
+        matches!(self.run.phase, Phase::Handover | Phase::Finished) && !self.run.practice
     }
 
     /// In a start zone, before its clock runs.

@@ -2,7 +2,7 @@
 //! Practice saves: one list per map, kept on disk. The state of the moment
 //! also stays in memory, so a load in the same session is exact to the tick;
 //! later, or with another build, a save gives back its pose and speed.
-mod file;
+pub mod file;
 mod line;
 #[cfg(test)]
 mod tests;
@@ -325,6 +325,7 @@ impl Game {
             noclip: self.noclip,
             attempt: self.course.as_ref().map(|c| c.attempt()),
             ticks: s.trail.ticks,
+            ..Default::default()
         };
         let s = &mut self.saves;
         let mut line = s.trail.clone();
@@ -382,6 +383,7 @@ impl Game {
         let i = self.saves.cursor;
         self.saves.select(i)?;
         self.saves.end_try();
+        self.record.stop();
         let line = self.saves.line().clone();
         let mut note = "";
         let save = &self.saves.list[i];
@@ -427,7 +429,7 @@ impl Game {
     }
 
     /// Position, speed, view, posture and clock, with a fresh mover.
-    fn pose(&mut self, h: &file::Head) {
+    pub(super) fn pose(&mut self, h: &file::Head) {
         self.player = Player {
             teleports: self.player.teleports,
             ..h.player

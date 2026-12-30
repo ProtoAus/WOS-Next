@@ -47,7 +47,9 @@ console thread, renderer or filesystem writes are part of this library.
   membership but not immutable map geometry. Slots survive restart; a map
   shutdown invalidates them. Always `motion_forget` each slot exactly once.
   Never serialize them. They are not files or a network format. Save files
-  hold a pose only; `motion_pose` resets the mover around it, crouched or not. The Rust
+  hold a pose only; `motion_pose` resets the mover around it, crouched or not.
+  A recorded run has to play again exactly, so it also stores the values that
+  `mover.h` says must be kept between ticks (`motion_carried`, `motion_start`). The Rust
   practice layer separately captures timer progress and HUD history.
 
 ## Scope and parity

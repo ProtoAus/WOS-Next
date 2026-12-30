@@ -27,6 +27,10 @@ void motion_activate(MotionMap *candidate);
 int motion_init(const char *file); // absolute path, for standalone checks
 void motion_restart(Player *p);    // output at spawn, reset internal map state
 void motion_pose(const Player *p); // reset the same way, but keep p and its posture
+// For recorded runs: what the mover carries from tick to tick besides p, in the
+// order of motion_start(). 0 while a trigger still has something to pay out.
+int motion_carried(float out[14]);
+int motion_start(const Player *p, const float carried[14]); // 0 if they make no sense
 void motion_step(
     Player *p,
     const Cmd *cmd); // in/out. pos,vel,pitch,yaw may have changed externally

@@ -58,8 +58,9 @@ pub struct Event {
     pub dy: f32,
     text: [u8; 64],
     pub timestamp: u64,
+    pub device: u32,
 }
-const _: () = assert!(std::mem::size_of::<Event>() == 104);
+const _: () = assert!(std::mem::size_of::<Event>() == 112);
 impl Event {
     #[cfg(test)]
     pub fn sample(timestamp: u64, kind: i32, key: &str) -> Self {
@@ -117,6 +118,14 @@ unsafe extern "C" {
     fn gpu_event(out: *mut Event) -> i32;
     fn gpu_ticks_ns() -> u64;
     fn gpu_focus(console: i32);
+    fn gpu_device(keyboard: i32, id: u32, out: *mut u8, size: i32) -> i32;
+}
+/// The model of a mouse or keyboard, where the system tells SDL.
+pub fn device(keyboard: bool, id: u32) -> Option<String> {
+    let mut name = [0; 96];
+    let known = unsafe { gpu_device(keyboard.into(), id, name.as_mut_ptr(), 96) } != 0;
+    let name = name.split(|&b| b == 0).next()?;
+    (known && !name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned())
 }
 pub fn ticks_ns() -> u64 {
     unsafe { gpu_ticks_ns() }

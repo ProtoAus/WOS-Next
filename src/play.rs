@@ -6,6 +6,7 @@ mod backend_tests;
 mod history;
 #[cfg(test)]
 mod history_tests;
+pub mod record;
 pub mod saves;
 // Serialize tests that activate the single native collision world.
 #[cfg(test)]
@@ -35,6 +36,16 @@ impl Player {
         (x * x + y * y).sqrt()
     }
 }
+pub fn look_settings(c: &Console) -> [f32; 3] {
+    ["sensitivity", "m_yaw", "m_pitch"].map(|k| c.num(k))
+}
+/// The one place where mouse movement becomes view. A recorded run is checked
+/// with it, bit for bit.
+pub fn turn(p: &mut Player, [dx, dy]: [f32; 2], [sensitivity, yaw, pitch]: [f32; 3]) {
+    p.yaw = (p.yaw - dx * sensitivity * yaw) % 360.;
+    p.pitch = (p.pitch + dy * sensitivity * pitch).clamp(-89., 89.);
+}
+
 #[repr(C)]
 #[derive(Default, Copy, Clone)]
 pub struct Cmd {
@@ -90,6 +101,7 @@ struct Anchor {
 pub struct Game {
     history: Option<history::History>,
     pub saves: saves::Saves,
+    pub record: record::Recorder,
     // The last tick ended in a map teleport.
     warped: bool,
     pub gamepad: crate::input::Gamepad,
@@ -205,6 +217,7 @@ impl Game {
         let mut game = Self {
             history: None,
             saves: Default::default(),
+            record: Default::default(),
             warped: false,
             gamepad: Default::default(),
             player: p,
@@ -278,7 +291,7 @@ impl Game {
         self.ramp = [0.; 3];
         self.hud_revision = self.hud_revision.wrapping_add(1);
         self.clear_rewind();
-        self.saves.new_line();
+        self.new_line();
         if let Some(world) = &mut self.surf {
             self.player = world.restart();
         } else if let Some(spawn) = self.camera {
@@ -498,7 +511,7 @@ impl Game {
                         self.reset_readouts(None);
                         self.hud_revision = self.hud_revision.wrapping_add(1);
                         self.clear_rewind();
-                        self.saves.new_line();
+                        self.new_line();
                     } else {
                         c.log("Use spots [filter], then spot <number>");
                     }
@@ -524,7 +537,7 @@ impl Game {
                 }
                 "noclip" => {
                     self.noclip = !self.noclip;
-                    self.saves.new_line();
+                    self.new_line();
                     self.reset_strafe();
                     self.ramp = [0.; 3];
                     self.hud_revision = self.hud_revision.wrapping_add(1);
@@ -551,7 +564,7 @@ impl Game {
                     self.ramp = [0.; 3];
                     self.hud_revision = self.hud_revision.wrapping_add(1);
                     self.clear_rewind();
-                    self.saves.new_line();
+                    self.new_line();
                     if let Some(course) = &mut self.course {
                         course.reset();
                         course.write_label(&mut self.course_label);
@@ -570,6 +583,10 @@ impl Game {
                     self.reset_strafe();
                     self.player.pitch = a[0].clamp(-89., 89.);
                     self.player.yaw = a[1] % 360.;
+                }
+                "run_keep" => {
+                    let done = self.record_keep();
+                    c.log(&done.unwrap_or_else(|e| format!("error: {e}")));
                 }
                 "perf" => c.log(if self.perf.is_empty() {
                     "No complete sample yet"
@@ -591,15 +608,18 @@ impl Game {
             }
         }
     }
+    /// A placement, map restart or noclip: a new line and a new recording.
+    fn new_line(&mut self) {
+        self.saves.new_line();
+        self.record.stop();
+    }
     pub fn look(&mut self, c: &mut Console) {
         if self.parked(c) {
             c.dx = 0.;
             c.dy = 0.;
             return;
         }
-        self.player.yaw = (self.player.yaw - c.dx * c.num("sensitivity") * c.num("m_yaw")) % 360.;
-        self.player.pitch =
-            (self.player.pitch + c.dy * c.num("sensitivity") * c.num("m_pitch")).clamp(-89., 89.);
+        turn(&mut self.player, [c.dx, c.dy], look_settings(c));
         c.dx = 0.;
         c.dy = 0.;
     }
@@ -647,6 +667,7 @@ impl Game {
             noclipspeed: c.num("pm_noclipspeed"),
         };
         c.wheel = false;
+        self.record_tick(&cmd, c);
         let teleports = self.player.teleports;
         // Keep the launch command intact. Only the live digital input for
         // subsequent ticks changes; stick axes and replay commands do not.
@@ -654,6 +675,7 @@ impl Game {
             c.release_forward();
         }
         self.trail();
+        self.record_result(c);
         self.live_turn = Some(if self.player.teleports == teleports {
             key_turn
         } else {

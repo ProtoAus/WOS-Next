@@ -23,6 +23,7 @@ pub struct Head {
     pub noclip: bool,
     pub attempt: Option<Attempt>,
     pub ticks: u32,
+    pub(in crate::play) seen: u8,
 }
 
 fn floats<const N: usize>(s: &str, limit: f32) -> Option<[f32; N]> {
@@ -41,25 +42,69 @@ fn row(v: &[f32]) -> String {
     v.iter().map(f32::to_string).collect::<Vec<_>>().join(" ")
 }
 
-pub fn write(path: &Path, map: &str, h: &Head, line: &Line) -> Result<()> {
-    let p = &h.player;
-    let flags = [p.grounded, p.ducked, i32::from(h.noclip)].map(|x| u8::from(x != 0));
-    let mut out = format!(
-        "{MAGIC}\nmap {map} {}\ncreated {}\npos {}\nvel {}\nangles {}\neye {}\nstate {} {} {}\n",
-        h.map_bytes,
-        h.created,
-        row(&p.pos),
-        row(&p.vel),
-        row(&[p.pitch, p.yaw]),
-        p.eye,
-        flags[0],
-        flags[1],
-        flags[2],
-    )
-    .into_bytes();
-    if let Some(run) = &h.attempt {
-        writeln!(out, "run {}", run.text())?;
+impl Head {
+    /// The lines a save and a recorded run have in common.
+    pub fn text(&self) -> String {
+        let p = &self.player;
+        let flags = [p.grounded, p.ducked, i32::from(self.noclip)].map(|x| u8::from(x != 0));
+        let mut out = format!(
+            "created {}\npos {}\nvel {}\nangles {}\neye {}\nstate {} {} {}\n",
+            self.created,
+            row(&p.pos),
+            row(&p.vel),
+            row(&[p.pitch, p.yaw]),
+            p.eye,
+            flags[0],
+            flags[1],
+            flags[2],
+        );
+        if let Some(run) = &self.attempt {
+            out.push_str(&format!("run {}\n", run.text()));
+        }
+        out
     }
+
+    /// One of those lines. Anything else is left alone: a later version's.
+    pub fn line(&mut self, k: &str, v: &str) -> Result<()> {
+        let bad = || format!("bad {k}");
+        let p = &mut self.player;
+        match k {
+            "created" => self.created = v.parse()?,
+            "pos" => {
+                p.pos = floats(v, 1e6).ok_or_else(bad)?;
+                self.seen |= 1;
+            }
+            "vel" => {
+                p.vel = floats(v, 1e6).ok_or_else(bad)?;
+                self.seen |= 2;
+            }
+            "angles" => {
+                let [pitch, yaw] = floats(v, 360.).ok_or_else(bad)?;
+                (p.pitch, p.yaw) = (pitch.clamp(-89., 89.), yaw);
+                self.seen |= 4;
+            }
+            "eye" => [p.eye] = floats(v, 128.).ok_or_else(bad)?,
+            "state" => {
+                let [ground, duck, noclip] = floats::<3>(v, 1.).ok_or_else(bad)?;
+                p.grounded = i32::from(ground != 0.);
+                p.ducked = i32::from(duck != 0.);
+                self.noclip = noclip != 0.;
+                self.seen |= 8;
+            }
+            "run" => self.attempt = Some(Attempt::parse(v).ok_or_else(bad)?),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Every line a load cannot do without was there.
+    pub fn whole(&self) -> bool {
+        self.seen == 15
+    }
+}
+
+pub fn write(path: &Path, map: &str, h: &Head, line: &Line) -> Result<()> {
+    let mut out = format!("{MAGIC}\nmap {map} {}\n{}", h.map_bytes, h.text()).into_bytes();
     let breaks = &line.breaks[line.breaks.len().saturating_sub(BREAKS)..];
     writeln!(
         out,
@@ -87,7 +132,7 @@ fn parse(path: &Path, map: &str, whole: bool) -> Result<(Head, Line)> {
     )?;
     let mut file = BufReader::new(fs::File::open(path)?);
     let mut h = Head::default();
-    let mut seen = [false; 5];
+    let mut named = false;
     let mut used = 0;
     let mut text = String::new();
     let mut next = |text: &mut String, file: &mut BufReader<fs::File>| -> Result<()> {
@@ -109,31 +154,8 @@ fn parse(path: &Path, map: &str, whole: bool) -> Result<(Head, Line)> {
                 let (name, bytes) = v.split_once(' ').ok_or_else(bad)?;
                 check(name.eq_ignore_ascii_case(map), "save of another map")?;
                 h.map_bytes = bytes.parse()?;
-                seen[0] = true;
+                named = true;
             }
-            "created" => h.created = v.parse()?,
-            "pos" => {
-                h.player.pos = floats(v, 1e6).ok_or_else(bad)?;
-                seen[1] = true;
-            }
-            "vel" => {
-                h.player.vel = floats(v, 1e6).ok_or_else(bad)?;
-                seen[2] = true;
-            }
-            "angles" => {
-                let [pitch, yaw] = floats(v, 360.).ok_or_else(bad)?;
-                (h.player.pitch, h.player.yaw) = (pitch.clamp(-89., 89.), yaw);
-                seen[3] = true;
-            }
-            "eye" => [h.player.eye] = floats(v, 128.).ok_or_else(bad)?,
-            "state" => {
-                let [ground, duck, noclip] = floats::<3>(v, 1.).ok_or_else(bad)?;
-                h.player.grounded = i32::from(ground != 0.);
-                h.player.ducked = i32::from(duck != 0.);
-                h.noclip = noclip != 0.;
-                seen[4] = true;
-            }
-            "run" => h.attempt = Some(Attempt::parse(v).ok_or_else(bad)?),
             "line" => {
                 let n = v
                     .split(' ')
@@ -145,10 +167,10 @@ fn parse(path: &Path, map: &str, whole: bool) -> Result<(Head, Line)> {
                 h.ticks = ticks;
                 break (points as usize, breaks as usize);
             }
-            _ => {} // a later version's extra
+            _ => h.line(k, v)?,
         }
     };
-    check(seen == [true; 5], "incomplete save")?;
+    check(named && h.whole(), "incomplete save")?;
     check(points <= POINTS + 2 && breaks <= BREAKS, "line too long")?;
     let mut line = Line {
         ticks: h.ticks,

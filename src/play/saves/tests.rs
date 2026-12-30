@@ -62,6 +62,7 @@ fn file_keeps_every_bit_and_refuses_damage() {
         noclip: false,
         attempt: Attempt::parse(run),
         ticks: line.ticks,
+        ..Default::default()
     };
     file::write(&path, "surf_test", &head, &line).unwrap();
     let h = file::head(&path, "SURF_TEST").unwrap();

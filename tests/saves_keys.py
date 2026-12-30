@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Practice saves with real key presses, across a quit and a new start.
+"""Practice saves and the input recorder with real key presses and mouse
+movement, across a quit and a new start.
 Run in a disposable copy of the tree: WOS_SAVES_CHECK=1 bash tests/switch.sh"""
 from pathlib import Path
 import re
@@ -7,7 +8,8 @@ import subprocess
 import time
 
 SAVES = Path('saves/surf_anubis')
-W, R, D, G, Z, F10 = 17, 19, 32, 34, 44, 68
+RUNS = Path('runs/surf_anubis')
+W, R, D, G, K, Z, F10 = 17, 19, 32, 34, 37, 44, 68
 KEY = {str(n): n + 1 for n in range(1, 10)} | {'0': 11}
 
 
@@ -23,6 +25,17 @@ class Player:
     def tap(self, code):
         self.key(code, 1)
         self.key(code, 0)
+
+    def mouse(self, seconds):
+        """About 250 movements a second, in quarters of a count."""
+        end, i = time.monotonic() + seconds, 0
+        while time.monotonic() < end:
+            i += 1
+            stamp = int(time.monotonic() * 1000) & 0xffffffff
+            dx, dy = (i % 7 - 3) * 64, (i % 5 - 2) * 32
+            self.send(8, 0, self.words(stamp, dx & 0xffffffff, dy & 0xffffffff))
+            self.send(8, 4)
+            time.sleep(.004)
 
     def new(self, wait=.25):
         time.sleep(wait)
@@ -58,7 +71,9 @@ def check(send, game, log, words, again):
     p.tap(R)  # from the hallway to the start of the course
     p.new()
     p.key(W, 1)
-    time.sleep(1.1)
+    p.mouse(1.1)
+    p.tap(K)
+    p.expect('Input recorded: runs/surf_anubis/', .1)
     for n in (1, 2, 3):
         p.tap(KEY['1'])
         p.expect(rf'Saved #{n} ', .45)
@@ -112,6 +127,15 @@ def check(send, game, log, words, again):
     if 'oaded' in p.new():
         raise AssertionError('0 did not close the window')
     p.quit()
+    # Play the recorded try again without a window, from the file alone.
+    [run] = RUNS.iterdir()
+    job = subprocess.run([game.args[0], '--check-run', run], capture_output=True, text=True)
+    print(job.stdout.strip())
+    print(*[x for x in run.read_bytes().split(b'\ndata ')[0].decode().split('\n')
+            if x.split(' ')[0] in ('device', 'connected', 'key')], sep='\n')
+    seen = re.search(r'Same run: unfinished, .* (\d+) inputs', job.stdout)
+    if job.returncode or not seen or int(seen[1]) < 150:
+        raise AssertionError(job.stdout + job.stderr[-400:])
     files = sorted(f.name for f in SAVES.iterdir())
     if files != ['0001.save', '0002.save', '0003.save']:
         raise AssertionError(files)

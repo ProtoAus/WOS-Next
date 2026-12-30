@@ -79,6 +79,7 @@ pub fn prepare() -> Result<()> {
             "fonts",
             "cfg",
             "saves",
+            "runs",
             "cache",
             "screenshots",
             "logs",

@@ -68,7 +68,7 @@ class Portable(unittest.TestCase):
     def test_no_install_or_manifest(self):
         self.assertIn('--maps', self.cli('--help'))
         self.assertEqual(self.cli('--maps'), '')
-        for name in ('maps', 'fonts', 'cfg', 'cache', 'screenshots', 'logs'):
+        for name in ('maps', 'fonts', 'cfg', 'saves', 'runs', 'cache', 'screenshots', 'logs'):
             self.assertTrue((self.game / name).is_dir(), name)
         self.assertFalse((self.game / 'shots').exists())
         self.maps.mkdir(exist_ok=True)

@@ -191,6 +191,46 @@ void motion_pose(const Player *p)
     motion_local_pose(&motion_body, p);
 }
 
+// mover.h lists what must be stored between ticks. All of it is small whole
+// numbers or floats, so a float array keeps every value.
+int motion_carried(float out[14])
+{
+    const mover_state_t *s = &motion_body.state;
+    if (!world || !motion_events_idle()) return 0;
+    const float all[14] = {
+        s->grip, s->crouch, s->crouch_ms, s->low_box, s->held, s->tired_ms,
+        s->on_ladder, s->ladder_normal[0], s->ladder_normal[1], s->ladder_normal[2],
+        s->ticks_since_landing, s->climb_out_s, s->climb_out_dir[0], s->climb_out_dir[1],
+    };
+    memcpy(out, all, sizeof all);
+    return 1;
+}
+
+int motion_start(const Player *p, const float in[14])
+{
+    if (!world) return 0;
+    for (int i = 0; i < 14; ++i)
+        if (!isfinite(in[i])) return 0;
+    if (in[1] < 0 || in[1] > MOVER_CROUCH_GETTING_UP || in[4] < 0 || in[4] > 1024 ||
+        in[10] < 0 || in[10] > MOVER_LANDING_TICKS_MAX)
+        return 0;
+    motion_pose(p);
+    mover_state_t *s = &motion_body.state;
+    s->grip = in[0];
+    s->crouch = (int)in[1];
+    s->crouch_ms = in[2];
+    s->low_box = in[3] != 0;
+    s->held = (unsigned)in[4];
+    s->tired_ms = in[5];
+    s->on_ladder = in[6] != 0;
+    VectorSet(s->ladder_normal, in[7], in[8], in[9]);
+    s->ticks_since_landing = (int)in[10];
+    s->climb_out_s = in[11];
+    s->climb_out_dir[0] = in[12];
+    s->climb_out_dir[1] = in[13];
+    return 1;
+}
+
 int motion_step_observed(Player *p, const Cmd *c, Player *before)
 {
     if (!world || !(c->dt > 0 && c->dt <= 1)) return 0;

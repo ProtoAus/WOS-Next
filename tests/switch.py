@@ -189,10 +189,10 @@ if __name__ == '__main__':
         args = ['target/release/wosnext', '--factory', '--load-profile', '--exec', settings]
         if os.environ.get('WOS_SAVES_CHECK') == '1':
             # Saves reach the disk only without --factory: never the real ones.
-            if Path('saves').exists() or Path('cfg/config.cfg').exists():
+            if any(Path(x).exists() for x in ('saves', 'runs', 'cfg/config.cfg')):
                 raise SystemExit('WOS_SAVES_CHECK needs a disposable tree')
             args.remove('--factory')
-            args[-1] += '; bind g getpos'
+            args[-1] += '; bind g getpos; bind k run_keep'
         if os.environ.get('WOS_VALIDATE') == '1':
             args.append('--validate')
 

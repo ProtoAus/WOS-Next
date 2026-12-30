@@ -78,6 +78,7 @@ impl Input {
             });
             self.partial += (at - self.cursor) * scale;
             self.cursor = at;
+            g.record.now = at;
             if self.partial >= TICK {
                 let mark = measured.then(Instant::now);
                 while self.partial >= TICK {
@@ -96,6 +97,9 @@ impl Input {
                 break;
             }
             if let Some(e) = event {
+                if e.kind != 5 && !c.captured() {
+                    g.record_input(&e, c);
+                }
                 if (9..=14).contains(&e.kind) {
                     g.gamepad.event(&e, c.captured());
                     if e.kind != 9 {
@@ -106,6 +110,7 @@ impl Input {
                     // Keep looking responsive even on frames without a tick.
                     // Apply each sample once, independently of frame grouping.
                     if e.dx.is_finite() && e.dy.is_finite() {
+                        g.record_input(&e, c);
                         c.dx = e.dx;
                         c.dy = e.dy;
                         g.look(c);

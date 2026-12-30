@@ -29,6 +29,7 @@ void motion_close_props(void);
 #include "bridge.h"
 void *motion_event_state(size_t *bytes);
 void motion_spawn(Player *player);
+int motion_events_idle(void);
 void motion_before_move(void);
 void motion_after_move(Player *player, const Cmd *cmd);
 #endif

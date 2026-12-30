@@ -154,12 +154,16 @@ fn run() -> Result<()> {
     if has("--survey") {
         return maps::survey(opt(&args, "--survey").unwrap_or(""));
     }
+    let recorded = opt(&args, "--check-run")
+        .map(|path| play::record::map(path.as_ref()))
+        .transpose()?;
     let selected = opt(&args, "--map")
         .or_else(|| {
             args.first()
                 .filter(|s| !s.starts_with('-'))
                 .map(String::as_str)
         })
+        .or(recorded.as_deref())
         .or_else(|| opt(&args, "--inventory").filter(|s| !s.starts_with('-')))
         .or_else(|| opt(&args, "--import").filter(|s| !s.starts_with('-')));
     let menu = selected.is_none()
@@ -172,6 +176,7 @@ fn run() -> Result<()> {
             "--views",
             "--shot",
             "--trace",
+            "--check-run",
             "--replay",
             "--drops",
             "--frames",
@@ -235,7 +240,7 @@ fn run() -> Result<()> {
     }
     if has("--help") {
         println!(
-            "Run without a map to open the picker. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--late-input] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
+            "Run without a map to open the picker. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--late-input] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
         );
         return Ok(());
     }
@@ -320,6 +325,10 @@ fn run() -> Result<()> {
             motion_start.elapsed().as_secs_f64() * 1000.
         );
     }
+    if let Some(path) = opt(&args, "--check-run") {
+        println!("{}", g.check_run(path.as_ref())?);
+        return Ok(());
+    }
     if let Some(path) = opt(&args, "--trace") {
         return Replay::read(path, &level)?.dump(&mut g);
     }
@@ -385,6 +394,7 @@ fn run() -> Result<()> {
     }
     if replay.is_none() {
         g.open_saves(&level, !has("--factory"), &mut c);
+        g.record.open(&level, !has("--factory"));
     }
     if menu {
         c.picker.launch = true;
@@ -627,6 +637,7 @@ fn run() -> Result<()> {
                         g.try_history(&mut c);
                     }
                     g.open_saves(&level, !has("--factory"), &mut c);
+                    g.record.open(&level, !has("--factory"));
                     ui.reset_level();
                     telemetry = telemetry::Telemetry::default();
                     start = Instant::now();
