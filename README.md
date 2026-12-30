@@ -27,4 +27,4 @@ Copyright (C) 2026 ProtoAus and contributors. World of Surf Next is free softwar
 
 This is an independent project. It is not affiliated with, endorsed by or sponsored by Valve Corporation. Source, Steam and Counter-Strike are trademarks of Valve Corporation. The repository holds no Valve source files and no game content; maps and installed game files are read from your own computer.
 
-The three embedded typefaces are licensed separately under the [SIL Open Font License](assets/fonts/FONTS.md). Include `assets/fonts/OFL.txt` and `assets/fonts/FONTS.md` with distributed binaries.
+The three embedded typefaces are licensed separately under the [SIL Open Font License](assets/fonts/FONTS.md). Before you share a built program, run `tools/licenses.sh <package folder>`: it adds the licence texts that must go with it. The GPL also asks you to offer the matching source.

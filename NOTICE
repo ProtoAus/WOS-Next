@@ -51,6 +51,14 @@ Gameplay and UI logic is adapted from ProtoAus/WorldofSurf at
 sv_timer.qc, cl_board.qc, cl_hud.qc, sh_strafe.qc, sh_ui.qc, sh_zones.qc and
 the default configuration.
 
+Built into the program: the Rust standard library (MIT or Apache-2.0, and the
+licences of its own parts; the full list comes with the Rust toolchain), and
+engine/common/sha2.c from the FTE subset, which is from Libgcrypt, Copyright (C)
+2003, 2008, 2009 Free Software Foundation, Inc., LGPL-2.1-or-later (see
+licenses/LGPL-2.1.txt). SDL3, FreeType, libzip, liblzma, Zstandard and zlib are
+loaded from the system (see licenses/libraries.txt). tools/licenses.sh puts all
+these texts into a binary package.
+
 Preserve the upstream notices. For binary distribution provide the GPL licence
 and complete corresponding source including the exact collision subset, the
 mover, all modifications and build scripts; this notice is not a substitute.
