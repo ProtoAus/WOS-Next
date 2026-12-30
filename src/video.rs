@@ -35,6 +35,43 @@ struct Frame {
     rooms: *const crate::scene::Room,
     room_count: u32,
     paths: *const crate::scene::Path,
+    herds: *const crowd::Herd,
+    picks: *const u32,
+    lamps: *const lights::Lamp,
+    places: *const crowd::Place,
+    moved: *const Vertex,
+    herd_count: u32,
+    picks_size: u32,
+    lamps_at: u32,
+    lamps_size: u32,
+    places_at: u32,
+    places_size: u32,
+    moved_at: u32,
+    moved_size: u32,
+}
+/// The changed part of a list, and where it starts and how long it is, in bytes.
+fn part<T>(list: &[T], range: &std::ops::Range<usize>) -> (*const T, u32, u32) {
+    let changed = &list[range.clone()];
+    (
+        changed.as_ptr(),
+        (range.start * size_of::<T>()) as u32,
+        size(changed),
+    )
+}
+/// What maps with real-time lamps keep on the card. Sizes are in bytes.
+#[repr(C)]
+struct Level {
+    places: *const crowd::Place,
+    indices: *const u32,
+    grid: *const u32,
+    lists: *const u32,
+    lamps: *const lights::Lamp,
+    places_size: u32,
+    indices_size: u32,
+    grid_size: u32,
+    lists_size: u32,
+    lamps_size: u32,
+    picks_size: u32,
 }
 pub const ATLAS_W: u32 = 2048;
 pub const ATLAS_H: u32 = 4096;
@@ -83,6 +120,7 @@ pub type Quad = [f32; 16];
 unsafe extern "C" {
     fn gpu_open(codes: *const Shader, validation: i32, aa: i32, vsync: i32, raw: i32) -> i32;
     fn gpu_stage(vb: u32, ib: u32, blended: u32, mirrored: u32) -> i32;
+    fn gpu_live(level: *const Level) -> i32;
     fn gpu_abort();
     fn gpu_release(image: *mut c_void);
     fn gpu_texture(
@@ -241,6 +279,12 @@ impl Video {
             spv!("lamp.vert"),
             spv!("line.vert"),
             spv!("line.frag"),
+            spv!("crowd.vert"),
+            spv!("lit.frag"),
+            spv!("lit_solid.frag"),
+            spv!("lit_capture.frag"),
+            spv!("lit_capture_solid.frag"),
+            spv!("depth.frag"),
         ];
         let mut gpu = Self {
             glyphs: vec![Glyph::default(); GLYPHS],
@@ -375,7 +419,8 @@ impl Video {
             self.visibility_ms = start.elapsed().as_secs_f64() * 1000.;
         }
         // A screenshot never shows an older reflection.
-        let mirror = if v.flat_water || s.indices.is_empty() {
+        // Shared copies of models are not in the mirrored view.
+        let mirror = if v.flat_water || s.indices.is_empty() || !s.crowd.is_empty() {
             Mirror::default()
         } else {
             let every = if v.water_rate > 0. && shot.is_none() {
@@ -397,6 +442,9 @@ impl Video {
             expand(fwd, -1.),
         ];
         let paths = s.paths();
+        let (lamps, lamps_at, lamps_size) = part(&s.lights.lamps, &s.lights.changed);
+        let (places, places_at, places_size) = part(&s.crowd.places, &s.crowd.changed);
+        let (moved, moved_at, moved_size) = part(&s.glows.corners, &s.glows.changed);
         let f = Frame {
             view,
             time: v.t,
@@ -404,7 +452,7 @@ impl Video {
             bright: v.bright as i32,
             specular: v.specular as i32,
             vsync: v.vsync as i32,
-            atmosphere: s.atmosphere_for_view(),
+            atmosphere: s.atmosphere_for_view(fwd),
             draw: s.draws.as_ptr(),
             count: s.draws.len() as u32,
             atlas: s.atlas,
@@ -422,10 +470,31 @@ impl Video {
                 s.rooms.len() as u32
             },
             paths: paths.as_ptr(),
+            herds: s.crowd.herds.as_ptr(),
+            herd_count: s.crowd.herds.len() as u32,
+            picks: if s.crowd.fresh {
+                s.crowd.picks.as_ptr()
+            } else {
+                std::ptr::null()
+            },
+            picks_size: size(&s.crowd.picks),
+            lamps,
+            lamps_at,
+            lamps_size,
+            places,
+            places_at,
+            places_size,
+            moved,
+            moved_at: moved_at + (s.glows.first * size_of::<Vertex>()) as u32,
+            moved_size,
         };
         let shot = shot.map(CString::new).transpose()?;
         self.index_bytes = if self.dirty {
             size(&s.visible[if s.opaque_dirty { 0 } else { s.opaque_count() }..]) as usize
+        } else {
+            0
+        } + if s.crowd.fresh {
+            size(&s.crowd.picks) as usize
         } else {
             0
         };
@@ -452,6 +521,10 @@ impl Video {
         self.dirty = ok == 2;
         if !self.dirty {
             s.paths_sent();
+            s.crowd.fresh = false;
+            s.lights.changed = 0..0;
+            s.crowd.changed = 0..0;
+            s.glows.changed = 0..0;
         }
         s.opaque_dirty = self.dirty;
         if self.dirty {

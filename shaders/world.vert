@@ -42,6 +42,26 @@ float lampSeen(vec3 middle,float width){
  return inside*min(1.,2.*seen/float(LAMP_POINTS));
 }
 #endif
+#ifdef CROWD
+// Many copies of one model, see scene::crowd: which one, and where each is.
+layout(location=5) in uint copyId;
+layout(std430,set=0,binding=0) readonly buffer Places { mat3x4 places[]; };
+// Drawn twice, and has to end up in the same place.
+invariant gl_Position;
+void main(){
+ mat3x4 at=places[copyId];
+ vec3 p=vec4(position,1.)*at;
+ ray=p-eye.xyz;
+ float d=dot(ray,forward.xyz);
+ gl_Position=vec4(dot(ray,right.xyz)*right.w,dot(ray,up.xyz)*up.w,dot(ray,near.xyz)+near.w,d);
+ // A stretched model keeps the light of its own shape, as in Source: its
+ // normals are only turned. Pictures of bhop_naissancee_act1ab show it.
+ mat3 turn=mat3(at);
+ vec3 size2=turn[0]*turn[0]+turn[1]*turn[1]+turn[2]*turn[2];
+ uv=tex; lm=lux; vertexLight=light;
+ geometryNormal=(normal.xyz*inversesqrt(size2))*turn; worldPos=p; directional=normal.w;
+}
+#else
 void main(){
  bool sky=lux.x==-1.&&lux.y==-1.;
  ray=sky?position:position-eye.xyz;
@@ -72,3 +92,4 @@ void main(){
  uv=tex; lm=normal.w>0.?vec2(length(position-eye.xyz),seen):lux; vertexLight=light;
  geometryNormal=normal.xyz; worldPos=position; directional=decal?0.:normal.w;
 }
+#endif

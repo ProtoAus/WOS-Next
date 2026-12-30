@@ -128,6 +128,7 @@ fn explicit_light_origin_overrides_transformed_mdl_illumination_position() {
         scale: [2., 3., 4.],
         light_origin: None,
         clusters: vec![],
+        train: None,
     };
     // (4, -9, 16) -> (9, 4, 16) by yaw, then translate into leaf 1.
     let explicit = [-5., 8., 3.];
@@ -197,6 +198,7 @@ fn lamp_ambient_encoding_is_opt_in_and_never_marks_a_baked_job() {
         angles: [0.; 3],
         scale: [1.; 3],
         clusters: vec![],
+        train: None,
     };
     let meshes = [Mesh {
         material: 0,
@@ -305,6 +307,7 @@ fn dynamic_lamps_keep_earlier_ties_and_fold_displaced_light_at_the_probe() {
         scale: [1.; 3],
         light_origin: None,
         clusters: vec![],
+        train: None,
     };
     let vert = |z| Vertex {
         pos: [0., 0., z],

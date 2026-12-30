@@ -18,6 +18,29 @@ pub(super) enum Event {
         dir: V,
         vertical: Option<f32>,
     },
+    /// Once for each time someone steps in, see logic.rs.
+    Deeds(Vec<usize>),
+}
+/// Only for players who collected this many things, or for all others.
+#[derive(Clone, Copy)]
+pub(super) struct Need {
+    count: u32,
+    not: bool,
+}
+impl Need {
+    fn read(ents: &[Entity], name: &str) -> Option<Self> {
+        let e = ents.iter().find(|e| {
+            field(e, "classname") == "filter_momentum_collectibles"
+                && field(e, "targetname").eq_ignore_ascii_case(name)
+        })?;
+        Some(Self {
+            count: number(e, "player_collectibles")?.max(0.) as u32,
+            not: field(e, "negated") == "1",
+        })
+    }
+    fn met(self, collected: u32) -> bool {
+        (collected >= self.count) != self.not
+    }
 }
 #[derive(Clone, Copy)]
 struct Frame {
@@ -95,8 +118,28 @@ impl Door {
     }
 }
 
-type Events = Vec<(i32, Event)>;
-pub(super) fn read(ents: &[Entity], builder: &mut Builder) -> Result<(Events, Vec<Door>)> {
+pub(super) struct Trigger {
+    pub id: i32,
+    pub event: Event,
+    pub need: Option<Need>,
+}
+#[cfg(test)]
+impl From<(i32, Event)> for Trigger {
+    fn from((id, event): (i32, Event)) -> Self {
+        Self {
+            id,
+            event,
+            need: None,
+        }
+    }
+}
+type Events = Vec<Trigger>;
+pub(super) fn read(
+    ents: &[Entity],
+    builder: &mut Builder,
+    deeds: &mut BTreeMap<usize, Vec<usize>>,
+    moving: &[usize],
+) -> Result<(Events, Vec<Door>)> {
     let mut targets = BTreeMap::new();
     let mut frames = BTreeMap::new();
     for e in ents {
@@ -116,7 +159,7 @@ pub(super) fn read(ents: &[Entity], builder: &mut Builder) -> Result<(Events, Ve
     let mut events = vec![];
     let mut doors = vec![];
     // The last declared trigger has first touch priority at shared seams.
-    for e in ents.iter().rev() {
+    for (at, e) in ents.iter().enumerate().rev() {
         let class = field(e, "classname");
         if class == "linked_portal_door" {
             if let Some(&entry) = frames.get(&field(e, "targetname").to_ascii_lowercase())
@@ -136,6 +179,9 @@ pub(super) fn read(ents: &[Entity], builder: &mut Builder) -> Result<(Events, Ve
         };
         let origin = vector(e, "origin").unwrap_or(ZERO);
         let disabled = field(e, "StartDisabled") == "1";
+        if moving.contains(&at) {
+            continue;
+        }
         if matches!(class, "func_wall" | "func_brush" | "func_detail") {
             let solid = field(e, "solidity");
             if solid == "2" || (solid != "1" && !disabled) {
@@ -144,7 +190,9 @@ pub(super) fn read(ents: &[Entity], builder: &mut Builder) -> Result<(Events, Ve
             continue;
         }
         let flags = field(e, "spawnflags").parse::<u32>().unwrap_or(0);
-        if disabled || flags != 0 && flags & 1 == 0 || !field(e, "filtername").is_empty() {
+        let filter = field(e, "filtername");
+        let need = Need::read(ents, filter);
+        if disabled || flags != 0 && flags & 1 == 0 || !filter.is_empty() && need.is_none() {
             continue;
         }
         let event = match class {
@@ -191,11 +239,18 @@ pub(super) fn read(ents: &[Entity], builder: &mut Builder) -> Result<(Events, Ve
                     },
                 }
             }
-            _ => continue,
+            _ => match deeds.remove(&at) {
+                Some(deeds) => Event::Deeds(deeds),
+                None => continue,
+            },
         };
         check(events.len() < 16384, "too many local triggers")?;
         builder.model(id, origin, Some(events.len()))?;
-        events.push((id as i32, event));
+        events.push(Trigger {
+            id: id as i32,
+            event,
+            need,
+        });
     }
     Ok((events, doors))
 }
@@ -212,14 +267,27 @@ impl Surf {
         {
             return;
         }
+        std::mem::swap(&mut self.touched, &mut self.left);
         self.hulls.events(p.pos, h, &mut self.touched);
+        let collected = self.logic.state.collected;
+        self.touched
+            .retain(|&i| self.events[i].need.is_none_or(|need| need.met(collected)));
+        // Before a teleport ends the round for the others.
+        for idx in &self.touched {
+            if let Event::Deeds(deeds) = &self.events[*idx].event
+                && !self.left.contains(idx)
+            {
+                self.logic.touch(deeds);
+            }
+        }
         for &idx in &self.touched {
-            let (id, e) = &self.events[idx];
-            if cmd.noclip != 0 && !matches!(e, Event::Teleport { .. }) {
+            let Trigger { id, event: e, .. } = &self.events[idx];
+            if cmd.noclip != 0 && !matches!(e, Event::Teleport { .. } | Event::Deeds(_)) {
                 continue;
             }
             self.contacts.push(*id);
             match *e {
+                Event::Deeds(_) => {}
                 Event::Teleport {
                     dest,
                     mode,

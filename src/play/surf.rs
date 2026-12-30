@@ -9,11 +9,13 @@ use crate::{
 mod body;
 mod brush;
 mod gold;
+pub(crate) mod logic;
 mod spawn;
 mod triggers;
 use body::Body;
 use brush::{Builder, Hulls};
-use triggers::{Door, Event};
+pub(crate) use logic::Logic;
+use triggers::{Door, Event, Trigger};
 
 const ZERO: V = [0.; 3];
 // Feet-based extents for spawn and trigger checks. The solver supplies its
@@ -52,8 +54,11 @@ pub(crate) struct Surf {
     body: Body,
     carry: V,
     hulls: Hulls,
-    events: Vec<(i32, Event)>,
+    events: Vec<Trigger>,
     touched: Vec<usize>,
+    /// Touched a tick ago.
+    left: Vec<usize>,
+    pub logic: Logic,
     doors: Vec<Door>,
 }
 /// Everything a tick changes here, for an exact practice save.
@@ -63,6 +68,7 @@ pub(crate) struct Moment {
     contacts: Vec<i32>,
     touched: Vec<usize>,
     ramp_normal: V,
+    logic: logic::State,
 }
 impl Surf {
     pub fn moment(&self) -> Result<Moment> {
@@ -74,6 +80,7 @@ impl Surf {
             contacts: self.contacts.clone(),
             touched: self.touched.clone(),
             ramp_normal: self.ramp_normal,
+            logic: self.logic.state.clone(),
         })
     }
     pub fn resume(&mut self, m: &Moment) {
@@ -82,6 +89,8 @@ impl Surf {
         self.contacts.clone_from(&m.contacts);
         self.touched.clone_from(&m.touched);
         self.ramp_normal = m.ramp_normal;
+        self.logic.state.clone_from(&m.logic);
+        self.hulls.ride(self.logic.trains(1.));
     }
     /// Someone else's pose: no events pending, nothing touched yet.
     pub fn pose(&mut self, p: &Player) {
@@ -91,6 +100,7 @@ impl Surf {
     pub fn read(files: &Files) -> Result<Self> {
         let ents = entities(files)?;
         let legacy = crate::maps::version(files) == 30;
+        let (logic, mut deeds) = Logic::read(&ents);
         let (mut hulls, events, doors) = if legacy {
             (
                 Hulls::from_gold(gold::Clip::read(files, &ents)?),
@@ -100,8 +110,16 @@ impl Surf {
         } else {
             let mut builder = Builder::new(files)?;
             builder.model(0, ZERO, None)?;
-            let (events, doors) = triggers::read(&ents, &mut builder)?;
-            (builder.finish()?, events, doors)
+            let riders = logic.riders(&ents);
+            let moving: Vec<_> = riders.iter().map(|r| r.0).collect();
+            let (events, doors) = triggers::read(&ents, &mut builder, &mut deeds, &moving)?;
+            builder.props();
+            let mut hulls = builder.finish()?;
+            for (at, train) in riders {
+                hulls.add_rider(files, &ents[at], train)?;
+            }
+            hulls.ride(logic.trains(1.));
+            (hulls, events, doors)
         };
         if !legacy {
             hulls.add_platforms(files, spawn::needs_platforms(&hulls, &ents, &events))?;
@@ -121,6 +139,8 @@ impl Surf {
             carry: ZERO,
             contacts: vec![],
             touched: vec![],
+            left: vec![],
+            logic,
             ramp_normal: ZERO,
         })
     }
@@ -130,6 +150,8 @@ impl Surf {
         self.contacts.clear();
         self.touched.clear();
         self.ramp_normal = ZERO;
+        self.logic.restart();
+        self.hulls.ride(self.logic.trains(1.));
         self.spawn
     }
     pub fn step(&mut self, p: &mut Player, c: Cmd, before: Option<&mut Player>) -> bool {
@@ -149,6 +171,8 @@ impl Surf {
         }
         let height = if p.ducked == 0 { STAND } else { DUCK };
         self.triggers(from, p, height, &c);
+        self.logic.tick(c.dt, p.pos);
+        self.hulls.ride(self.logic.trains(1.));
         jumped
     }
 }

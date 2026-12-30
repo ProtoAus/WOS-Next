@@ -101,6 +101,14 @@ pub(super) struct Hulls {
     gold: Option<super::gold::Clip>,
     event_root: usize,
     platforms: Option<Box<Hulls>>,
+    riders: Vec<Rider>,
+}
+/// Solids that move with a train, by entity. They pass through nothing they
+/// meet and push nobody.
+struct Rider {
+    train: usize,
+    shift: V,
+    hulls: Hulls,
 }
 
 pub(super) struct Builder<'a> {
@@ -296,6 +304,36 @@ impl<'a> Builder<'a> {
         }
         Ok(())
     }
+    /// Solid models in the map, at their exact shape. A map is still good to
+    /// play without them.
+    pub fn props(&mut self) {
+        let batches = crate::scene::pieces(self.f).unwrap_or_else(|e| {
+            eprintln!("models are not solid: {e}");
+            vec![]
+        });
+        for batch in batches {
+            for piece in batch.list {
+                let start = self.hulls.planes.len();
+                if start + piece.planes.len() > 4 << 20 || self.hulls.solids.len() >= 262_144 {
+                    eprintln!("too many solid models: the rest can be walked through");
+                    return;
+                }
+                let planes = &batch.planes[piece.planes];
+                let planes = planes.iter().map(|&(normal, dist)| Plane { normal, dist });
+                self.hulls.planes.extend(planes);
+                self.hulls.solids.push(Solid {
+                    bounds: Bounds {
+                        lo: piece.lo,
+                        hi: piece.hi,
+                    },
+                    start,
+                    end: self.hulls.planes.len(),
+                    event: None,
+                    contents: SOLID,
+                });
+            }
+        }
+    }
     pub fn finish(mut self) -> Result<Hulls> {
         check(
             self.hulls
@@ -348,6 +386,23 @@ impl Default for Hit {
         }
     }
 }
+impl Hit {
+    /// Take what another set of solids, moved by so much, has in the way.
+    fn nearer(&mut self, other: Self, shift: V) {
+        let stuck = self.stuck || other.stuck;
+        if other.all_solid
+            || !self.all_solid
+                && (other.contact < self.contact
+                    || other.stuck && other.contact > 1. && self.contact > 1.)
+        {
+            *self = Self {
+                distance: other.distance + dot(shift, other.normal),
+                ..other
+            };
+        }
+        self.stuck = stuck;
+    }
+}
 impl Hulls {
     pub(super) fn from_gold(gold: super::gold::Clip) -> Self {
         Self {
@@ -394,6 +449,34 @@ impl Hulls {
                 }
             }
             i += 1;
+        }
+    }
+    pub(super) fn add_rider(&mut self, f: &Files, e: &Entity, train: usize) -> Result<()> {
+        let id = field(e, "model").strip_prefix('*').map(str::parse);
+        if let Some(Ok(id)) = id
+            && field(e, "solidity") != "1"
+            && field(e, "StartDisabled") != "1"
+        {
+            let mut builder = Builder::new(f)?;
+            builder.model(id, vector(e, "origin").unwrap_or(ZERO), None)?;
+            if !builder.hulls.solids.is_empty() {
+                self.riders.push(Rider {
+                    train,
+                    shift: ZERO,
+                    hulls: builder.finish()?,
+                });
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn ride(&mut self, trains: impl Iterator<Item = (usize, V)>) {
+        if self.riders.is_empty() {
+            return;
+        }
+        for (train, shift) in trains {
+            for r in self.riders.iter_mut().filter(|r| r.train == train) {
+                r.shift = shift;
+            }
         }
     }
     pub fn contents(&self, at: V) -> i32 {
@@ -486,6 +569,12 @@ impl Hulls {
                 hit.contents = solid.contents;
             }
         });
+        for r in &self.riders {
+            let other = r
+                .hulls
+                .sweep(sub(a, r.shift), sub(b, r.shift), lo, hi, ladder);
+            hit.nearer(other, r.shift);
+        }
         hit
     }
     pub fn events(&self, pos: V, height: f32, indices: &mut Vec<usize>) {

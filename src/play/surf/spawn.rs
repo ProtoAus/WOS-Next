@@ -13,7 +13,7 @@ const STARTS: [&str; 7] = [
     "info_player_rebel",
 ];
 
-pub(super) fn needs_platforms(hulls: &Hulls, ents: &[Entity], events: &[(i32, Event)]) -> bool {
+pub(super) fn needs_platforms(hulls: &Hulls, ents: &[Entity], events: &[Trigger]) -> bool {
     let start = STARTS.into_iter().find_map(|class| {
         ents.iter()
             .filter(|e| field(e, "classname") == class)
@@ -35,7 +35,7 @@ pub(super) fn needs_platforms(hulls: &Hulls, ents: &[Entity], events: &[(i32, Ev
     let mut touched = vec![];
     hulls.events(add(p.pos, [0., 0., -192. * time]), STAND, &mut touched);
     touched.iter().any(|&i| {
-        matches!(&events[i].1,
+        matches!(&events[i].event,
         Event::Teleport { dest, landmark: None, .. } if unsupported(dest.pos).0)
     })
 }
@@ -43,7 +43,7 @@ pub(super) fn needs_platforms(hulls: &Hulls, ents: &[Entity], events: &[(i32, Ev
 pub(super) fn choose(
     hulls: &Hulls,
     ents: &[Entity],
-    events: &[(i32, Event)],
+    events: &[Trigger],
     legacy: bool,
 ) -> Result<Player> {
     let mut first_clear = None;
@@ -58,7 +58,7 @@ pub(super) fn choose(
         hulls.events(feet, STAND, &mut touched);
         if touched
             .iter()
-            .any(|&i| matches!(events[i].1, Event::Teleport { .. }))
+            .any(|&i| matches!(events[i].event, Event::Teleport { .. }))
         {
             return None;
         }

@@ -44,7 +44,7 @@ struct Index {
 fn wanted(path: &str) -> bool {
     (path.starts_with("materials/") && (path.ends_with(".vmt") || path.ends_with(".vtf")))
         || (path.starts_with("models/")
-            && [".mdl", ".dx90.vtx", ".vvd"]
+            && [".mdl", ".dx90.vtx", ".vvd", ".phy"]
                 .iter()
                 .any(|e| path.ends_with(e)))
 }
@@ -490,6 +490,13 @@ pub fn resolve(files: &mut Files, materials: &[String], models: &[String]) -> Re
             if let Err(e) = r.load(&name) {
                 report(&name, e.as_ref());
             }
+        }
+        // Its solid shape. Many models have none.
+        let name = format!("{root}.phy");
+        if r.exists(&name)
+            && let Err(e) = r.load(&name)
+        {
+            report(&name, e.as_ref());
         }
     }
     r.ready = preload::prepare(r.files, &needed, r.remaining);

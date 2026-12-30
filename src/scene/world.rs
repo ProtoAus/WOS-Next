@@ -211,7 +211,10 @@ impl Scene {
         es: &[Entity],
         patches: &[Option<LightPatch>],
     ) -> Result<()> {
-        let mut brushes = BTreeMap::from([(0, ([0.; 3], [0.; 3]))]);
+        let live = !self.lights.lamps.is_empty();
+        let mut brushes = BTreeMap::from([(0, ([0.; 3], [0.; 3], None))]);
+        // Faces that a train carries, by train and material.
+        let mut riders = BTreeMap::<_, Vec<u32>>::new();
         for e in es {
             let class = field(e, "classname");
             let origin = vec(field(e, "origin")).unwrap_or_default();
@@ -260,7 +263,8 @@ impl Scene {
                 } else {
                     vec(field(e, "angles")).unwrap_or_default()
                 };
-                brushes.insert(id, (origin, angles));
+                let train = live.then(|| crowd::train(es, e)).flatten();
+                brushes.insert(id, (origin, angles, train));
             }
         }
         let mut clusters = leaf_faces(f, patches.len())?;
@@ -268,7 +272,7 @@ impl Scene {
         let wide = wide(f);
         let mut corners = Vec::new();
         let mut sky_mask = None;
-        for (id, (origin, angles)) in brushes {
+        for (id, (origin, angles, train)) in brushes {
             let mo = f["14"].span(id * 48, 48)?;
             for face in mo.u(40)?..mo.u(40)? + mo.u(44)? {
                 let q = f["7"].span(face * 56, 56)?;
@@ -459,6 +463,15 @@ impl Scene {
                         v.normal[3] = -127;
                     }
                 }
+                if let Some(train) = train
+                    && !portal
+                {
+                    riders
+                        .entry((train, material))
+                        .or_default()
+                        .extend(self.indices.drain(start..));
+                    continue;
+                }
                 let mut cs = std::mem::take(&mut clusters[face]);
                 if cs.is_empty() {
                     cs.push(cluster(f, add(mid, origin))?);
@@ -475,6 +488,11 @@ impl Scene {
                     end: self.indices.len(),
                 });
             }
+        }
+        for ((train, material), indices) in riders {
+            let still = crowd::Place::new([0.; 3], [0.; 3], [1.; 3]);
+            self.crowd
+                .add_rider(train, vec![(material, indices, 0)], still);
         }
         if !receivers.is_empty() {
             self.project_marks(f, es, &receivers)?;

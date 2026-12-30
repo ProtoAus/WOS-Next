@@ -224,10 +224,16 @@ fn teleport_underfoot_and_insufficient_headroom_disqualify_a_start() {
         turn: false,
         landmark: None,
     };
-    let p = spawn::choose(&h, &starts, &[(123, teleport)], false).unwrap();
+    let p = spawn::choose(&h, &starts, &[(123, teleport).into()], false).unwrap();
     assert_eq!(p.pos, [640., 0., 8.]);
     // A push volume isn't a teleport. The first spot is valid in that case.
-    let p = spawn::choose(&h, &starts, &[(123, Event::Push([0., 0., 1.]))], false).unwrap();
+    let p = spawn::choose(
+        &h,
+        &starts,
+        &[(123, Event::Push([0., 0., 1.])).into()],
+        false,
+    )
+    .unwrap();
     assert_eq!(p.pos, [0., 0., 48.]);
 }
 
@@ -299,7 +305,8 @@ fn strata_main_route_beats_the_respawn_room_only_when_safe() {
             turn: false,
             landmark: None,
         },
-    )];
+    )
+        .into()];
     let mut ents = [room, bonus, main];
     for _ in 0..2 {
         let p = spawn::choose(&supported, &ents, &[], false).unwrap();

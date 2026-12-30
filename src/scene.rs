@@ -7,7 +7,7 @@ mod loading_tests;
 mod probes;
 mod props;
 mod rooms;
-pub(crate) use props::platforms;
+pub(crate) use props::{pieces, platforms};
 pub(crate) use world::terrain;
 mod world;
 use crate::{
@@ -82,8 +82,10 @@ fn cross(a: V, b: V) -> V {
     ]
 }
 mod atmosphere;
+pub(crate) mod crowd;
 mod fixtures;
 mod frustum;
+pub(crate) mod lights;
 mod mirror;
 mod trails;
 pub use trails::Path;
@@ -103,6 +105,45 @@ struct Group {
     start: usize,
     end: usize,
 }
+/// Glows that a train carries.
+#[derive(Default)]
+pub struct Glows {
+    /// Which train, the first corner and where that was built.
+    list: Vec<(usize, usize, V)>,
+    /// All corners from the first glow to the last, and where they start.
+    pub corners: Vec<Vertex>,
+    pub first: usize,
+    /// Corners to send again.
+    pub changed: std::ops::Range<usize>,
+}
+impl Glows {
+    fn keep(&mut self, vertices: &[Vertex]) {
+        let firsts = || self.list.iter().map(|g| g.1);
+        if let (Some(first), Some(last)) = (firsts().min(), firsts().max()) {
+            self.corners = vertices[first..last + 4].to_vec();
+            self.first = first;
+        }
+    }
+    fn follow(&mut self, logic: &crate::play::surf::Logic, part: f32) {
+        for &(train, first, place) in &self.list {
+            let at = first - self.first;
+            let Some((_, shift)) = logic.trains(part).find(|t| t.0 == train) else {
+                continue;
+            };
+            let place = add(place, shift);
+            if self.corners[at].pos != place {
+                for v in &mut self.corners[at..at + 4] {
+                    v.pos = place;
+                }
+                self.changed = if self.changed.is_empty() {
+                    at..at + 4
+                } else {
+                    self.changed.start.min(at)..self.changed.end.max(at + 4)
+                };
+            }
+        }
+    }
+}
 impl Group {
     // Refracting models (ice, bottles) show the finished solid scene and
     // nothing else, so they can keep depth like solid ones. That settles
@@ -111,6 +152,13 @@ impl Group {
     fn keeps_depth(&self, m: &Material) -> bool {
         self.prop && m.mode == 4 && !m.additive
     }
+}
+// World faces and models show one side only, unless $nocull says otherwise.
+// Water has its own faces for the view from below. Decals, sky, weather and
+// billboards show both.
+fn one_sided(m: &Material) -> bool {
+    matches!(m.mode, 0 | 1 | 2 | 3 | 4 | 7 | 13 | 14)
+        && m.surface.params[0] as u32 & ((1 << 22) | (1 << 21)) == 0
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -133,6 +181,8 @@ pub struct Draw {
 pub struct Scene {
     pub lib: Library,
     pub atmosphere: Atmosphere,
+    pub glows: Glows,
+    turning: Option<atmosphere::Turning>,
     pub atlas: u32,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -162,6 +212,8 @@ pub struct Scene {
     mirrors: mirror::Mirrors,
     tree: tree::Tree,
     pub(crate) rooms: Vec<rooms::Room>,
+    pub(crate) lights: lights::Lights,
+    pub(crate) crowd: crowd::Crowd,
 }
 fn leaf(f: &Files, p: V) -> Result<usize> {
     let mut n = 0i32;
@@ -188,6 +240,38 @@ fn leaf_cluster(f: &Files, id: usize) -> Result<i32> {
 }
 pub(crate) fn cluster(f: &Files, p: V) -> Result<i32> {
     leaf_cluster(f, leaf(f, p)?)
+}
+/// Add every cluster that a box reaches into: its middle and half its edges.
+fn reach(f: &Files, middle: V, edges: [V; 3], clusters: &mut Vec<i32>) -> Result<()> {
+    let (nodes, planes) = (&f["5"], &f["1"]);
+    let stride = if wide(f) { 48 } else { 32 };
+    let mut stack = vec![0i32];
+    // A broken tree may lead back to itself.
+    for _ in 0..1 << 20 {
+        let Some(n) = stack.pop() else {
+            return Ok(());
+        };
+        if n < 0 {
+            let c = leaf_cluster(f, !n as usize)?;
+            if c >= 0 && !clusters.contains(&c) {
+                clusters.push(c);
+            }
+            continue;
+        }
+        let off = n as usize * stride;
+        let q = nodes.u(off)? * 20;
+        let normal = planes.vec3(q)?;
+        let side = dot(middle, normal) - planes.f(q + 12)?;
+        // One more unit: what lies flush with a face is seen from both sides.
+        let reach = edges.iter().map(|&e| dot(e, normal).abs()).sum::<f32>() + 1.;
+        if side > -reach {
+            stack.push(nodes.i(off + 4)?);
+        }
+        if side < reach {
+            stack.push(nodes.i(off + 8)?);
+        }
+    }
+    Err("BSP tree size".into())
 }
 // P2883. Preserve the flat page and all three directional samples. Normalize each
 // channel before crossing the sRGB curve, then keep the directional energy shares.
@@ -555,6 +639,8 @@ impl Scene {
         Self {
             lib,
             atmosphere,
+            turning: None,
+            glows: Default::default(),
             atlas,
             vis,
             vertices: vec![],
@@ -578,6 +664,8 @@ impl Scene {
             mirrors: Default::default(),
             tree: Default::default(),
             rooms: vec![],
+            lights: Default::default(),
+            crowd: Default::default(),
             props_drawn: 0,
             skipped_props: 0,
             displacements: 0,
@@ -597,16 +685,26 @@ impl Scene {
         let atlas = lib.textures.len() as u32;
         lib.textures.extend([lm, direction]);
         let mut s = Self::empty(lib, atlas, vis, Atmosphere::read(&ents));
+        s.turning = atmosphere::Turning::read(&ents);
+        s.lights = lights::Lights::read(f, &ents)?;
+        if !s.lights.lamps.is_empty() {
+            // The walls of these maps are models, and what the map says about who
+            // sees whom leaves out towers in plain view. Everything is there.
+            s.vis = Pvs::default();
+        }
         s.world(f, &ents, &patches)?;
         s.tree = tree::Tree::read(f)?;
         check(!s.indices.is_empty(), "no drawable level geometry")?;
-        if f.contains_key("@version") && !wide(f) && maps::version(f) != 30 {
+        let live = !s.lights.lamps.is_empty();
+        if f.contains_key("@version") && (live || !wide(f)) && maps::version(f) != 30 {
             s.fixtures(f, &ents)?;
         }
         let before_props = Instant::now();
-        s.props(f, &ents)?;
+        let boxes = s.props(f, &ents)?;
+        s.crowd.finish(&s.vertices)?;
         let after_props = Instant::now();
         s.project_sky(f, &ents)?;
+        s.complete(f, boxes)?;
         s.reflections(f)?;
         s.find_rooms(f, workers)?;
         s.emitters(f, &ents)?;
@@ -654,6 +752,14 @@ impl Scene {
         });
         let before_bounds = Instant::now();
         s.bounds = frustum::Bound::all(&s, workers)?;
+        for &(_, first, _) in &s.glows.list {
+            let own = |g: &Group| s.indices[g.start] as usize == first;
+            if let Some(id) = s.groups.iter().position(own) {
+                s.groups[id].clusters = vec![-1];
+                s.bounds[id].radius = f32::INFINITY;
+            }
+        }
+        s.glows.keep(&s.vertices);
         s.find_water();
         if profile {
             eprintln!(
@@ -776,8 +882,28 @@ impl Scene {
         }
         Ok(())
     }
-    pub fn atmosphere_for_view(&self) -> Atmosphere {
+    /// Lamps and whatever else moves, as the map's logic has them now. Without
+    /// it a lamp that hangs on the player goes with the view.
+    pub fn follow(&mut self, logic: Option<&crate::play::surf::Logic>, part: f32, eye: V, feet: V) {
+        if self.lights.lamps.is_empty() {
+            return;
+        }
+        let Some(logic) = logic else {
+            return self.lights.carry(eye);
+        };
+        self.lights.follow(logic.lamps(part, feet));
+        self.crowd.follow(logic.trains(part));
+        self.glows.follow(logic, part);
+    }
+    pub fn atmosphere_for_view(&self, forward: V) -> Atmosphere {
         let mut env = self.atmosphere;
+        if let Some(turning) = &self.turning {
+            env.world_fog[..3].copy_from_slice(&turning.colour(forward));
+        }
+        if !self.lights.lamps.is_empty() && env.sky_fog[3] == 0. {
+            // What is far away in these maps ends in fog, and so does the sky.
+            (env.sky_fog, env.sky_range) = (env.world_fog, env.world_range);
+        }
         if self.cluster < 0 {
             env.world_fog[3] = 0.;
             env.sky_fog[3] = 0.;
@@ -858,7 +984,17 @@ impl Scene {
         self.opaque_end = (self.visible.len(), self.draws.len());
         self.opaque_dirty = true;
         self.sort_transparent(eye, true);
+        if !self.crowd.is_empty() {
+            self.gather(eye, layers.props);
+        }
         Ok(true)
+    }
+    /// How much the card was told to draw.
+    pub fn triangles(&self) -> usize {
+        self.visible.len() / 3 + self.crowd.triangles()
+    }
+    pub fn batches(&self) -> usize {
+        self.draws.len() + self.crowd.herds.len()
     }
     pub(crate) fn opaque_count(&self) -> usize {
         self.opaque_end.0
@@ -923,6 +1059,36 @@ impl Scene {
         let layer = (distance2.sqrt() * s - b).clamp(min, max.max(min)).round() as u32;
         layer.min(surface.sequence.saturating_sub(1))
     }
+    /// All of a draw but what it draws.
+    fn describe(&self, material: usize, sky_layer: bool, glass: bool) -> Draw {
+        let m = self.lib.materials[material];
+        let mut surface = m.surface;
+        if one_sided(&m) {
+            surface.params[0] = (surface.params[0] as u32 | 1 << 23) as f32;
+        }
+        Draw {
+            first: 0,
+            count: 0,
+            base: m.diffuse,
+            normal: m.normal,
+            frames: m.frames,
+            mode: m.mode,
+            point: m.point as u32,
+            alpha: if glass {
+                3
+            } else if m.additive {
+                2
+            } else {
+                m.alpha as u32
+            },
+            second: m.second,
+            sky_layer: sky_layer as u32,
+            tint: m.tint,
+            cutoff: m.cutoff,
+            scroll: m.scroll,
+            surface,
+        }
+    }
     fn append_group(
         &self,
         id: usize,
@@ -933,49 +1099,22 @@ impl Scene {
     ) {
         let g = &self.groups[id];
         let m = self.lib.materials[g.material];
-        // World faces and models show one side only, unless $nocull says
-        // otherwise. Water has its own faces for the view from below. Decals, sky,
-        // weather and billboards show both.
-        let cull = matches!(m.mode, 0 | 1 | 2 | 3 | 4 | 7 | 13 | 14)
-            && m.surface.params[0] as u32 & ((1 << 22) | (1 << 21)) == 0;
+        let cull = one_sided(&m);
         let glass = g.keeps_depth(&m);
         let key = (g.material, g.sky_layer, cull, glass);
         let flipbook = m.mode == 14 && m.surface.sequence > 1 && m.surface.emission[0] > 0.;
         if *last != Some(key) || flipbook {
-            let mut surface = m.surface;
-            let mut base = m.diffuse;
+            let mut draw = self.describe(g.material, g.sky_layer, glass);
+            draw.first = visible.len() as u32;
             if flipbook {
                 // Select a shared pair of frames from the face's distance.
                 // The ordinary 2D texture table already owns each VTF frame.
                 let v = add(self.bounds[id].centre, scale(eye, -1.));
-                base += Self::shield_frame(&surface, dot(v, v));
-                surface.sequence = 1;
+                draw.base += Self::shield_frame(&draw.surface, dot(v, v));
+                draw.second = draw.base;
+                draw.surface.sequence = 1;
             }
-            if cull {
-                surface.params[0] = (surface.params[0] as u32 | 1 << 23) as f32;
-            }
-            draws.push(Draw {
-                first: visible.len() as u32,
-                count: 0,
-                base,
-                normal: m.normal,
-                frames: m.frames,
-                mode: m.mode,
-                point: m.point as u32,
-                alpha: if glass {
-                    3
-                } else if m.additive {
-                    2
-                } else {
-                    m.alpha as u32
-                },
-                second: if flipbook { base } else { m.second },
-                sky_layer: g.sky_layer as u32,
-                tint: m.tint,
-                cutoff: m.cutoff,
-                scroll: m.scroll,
-                surface,
-            });
+            draws.push(draw);
             *last = Some(key)
         }
         visible.extend_from_slice(&self.indices[g.start..g.end]);

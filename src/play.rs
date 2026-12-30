@@ -944,9 +944,16 @@ impl Game {
             yaw
         }
     }
+    /// Where the player stands, between the last two ticks.
+    pub(crate) fn feet(&self, alpha: f32) -> V {
+        add(
+            scale(self.prev.pos, 1. - alpha),
+            scale(self.player.pos, alpha),
+        )
+    }
     pub fn view(&self, c: &Console, alpha: f32, t: f32) -> View {
         let p = self.player;
-        let mut eye = add(scale(self.prev.pos, 1. - alpha), scale(p.pos, alpha));
+        let mut eye = self.feet(alpha);
         eye[2] += self.prev.eye + (p.eye - self.prev.eye) * alpha;
         let own = watch::Camera {
             eye,

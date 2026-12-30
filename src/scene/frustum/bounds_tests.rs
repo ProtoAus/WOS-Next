@@ -47,6 +47,10 @@ fn interleaved_static_empty_sky_sprite_and_weather_bounds() {
     let mut scene = Scene {
         lib: Library::default(),
         atmosphere: Atmosphere::default(),
+        turning: None,
+        glows: Default::default(),
+        lights: Default::default(),
+        crowd: Default::default(),
         atlas: 0,
         vertices: vec![],
         indices: vec![],

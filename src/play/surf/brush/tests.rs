@@ -160,3 +160,26 @@ fn malformed_collision_data_cannot_reach_the_mover() {
         );
     }
 }
+
+#[test]
+fn a_solid_on_a_train_blocks_where_the_train_is_now() {
+    let f = box_map(false);
+    let mut b = Builder::new(&f).unwrap();
+    b.model(0, [0.; 3], None).unwrap();
+    let mut h = b.finish().unwrap();
+    let door = vec![("model", "*0"), ("origin", "256 0 0")];
+    h.add_rider(&f, &door, 5).unwrap();
+    let fall = |h: &Hulls, x: f32| h.trace([x, 0., 32.], [x, 0., 0.], 62.);
+    let still = fall(&h, 0.);
+    let first = fall(&h, 256.);
+    assert!((first.time - still.time).abs() < 1e-5 && first.normal == still.normal);
+    // Another train changes nothing. Its own takes it eight units up.
+    h.ride([(4, [900., 0., 0.]), (5, [256., 0., 8.])].into_iter());
+    assert_eq!(fall(&h, 256.).time, 1.);
+    let moved = fall(&h, 512.);
+    assert!((moved.time - (still.time - 0.25)).abs() < 1e-4);
+    assert!((moved.distance - (still.distance + 8.)).abs() < 1e-3);
+    assert_eq!(fall(&h, 0.).time, still.time);
+    let inside = h.trace([512., 0., 8.], [512., 0., 8.], 62.);
+    assert!(inside.stuck);
+}

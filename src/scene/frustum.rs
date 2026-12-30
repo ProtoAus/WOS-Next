@@ -6,7 +6,7 @@ use super::*;
 #[cfg(test)]
 mod bounds_tests;
 
-const CELL: f32 = 96.;
+pub(super) const CELL: f32 = 96.;
 const TURN: f32 = 5.;
 #[derive(Clone, Copy)]
 pub struct Frustum {
@@ -116,6 +116,10 @@ impl Frustum {
         let near = (dot(p, p).sqrt() - b.radius).max(1.);
         length * self.width / (2. * self.tangent * near)
     }
+    /// How much a pixel covers at a distance of one.
+    pub(super) fn grain(&self) -> f32 {
+        2. * self.tangent / self.width
+    }
     pub(super) fn visible(&self, b: &Bound, max_dist: f32) -> bool {
         let p = add(b.centre, scale(self.eye, -1.));
         if max_dist > 0. && dot(p, p) > (b.radius + CELL + max_dist).powi(2) {
@@ -133,7 +137,7 @@ impl Frustum {
 
 pub(super) struct Bound {
     pub(super) centre: V,
-    radius: f32,
+    pub(super) radius: f32,
 }
 impl Bound {
     pub(super) fn above(&self, n: V, dist: f32) -> bool {

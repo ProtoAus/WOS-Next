@@ -34,25 +34,58 @@ fn fog(e: &Entity) -> ([f32; 4], [f32; 4]) {
         [start, (end - start).max(1.).recip(), 0., 0.],
     )
 }
+/// Fog may fade to a second colour for whoever looks against its direction.
+#[derive(Clone, Copy, Default)]
+pub struct Turning {
+    colours: [V; 2],
+    axis: V,
+}
+impl Turning {
+    pub(super) fn read(entities: &[Entity]) -> Option<Self> {
+        let e = controller(entities)?;
+        if number(e, "fogblend", 0.) == 0. {
+            return None;
+        }
+        let axis = if number(e, "use_angles", 0.) != 0. {
+            let turn = world::rotation(vec(field(e, "angles")).ok()?);
+            scale(turn([1., 0., 0.]), -1.)
+        } else {
+            let axis = vec(field(e, "fogdir")).ok()?;
+            scale(axis, dot(axis, axis).max(1e-9).sqrt().recip())
+        };
+        let colour = |k| Some(vec(field(e, k)).ok()?.map(|v| (v / 255.).clamp(0., 1.)));
+        Some(Self {
+            colours: [colour("fogcolor2")?, colour("fogcolor")?],
+            axis,
+        })
+    }
+    pub(super) fn colour(&self, forward: V) -> V {
+        let part = (0.5 + 0.5 * dot(forward, self.axis)).clamp(0., 1.);
+        let [a, b] = self.colours;
+        add(scale(a, 1. - part), scale(b, part))
+    }
+}
+fn controller<'a, 'b>(entities: &'a [Entity<'b>]) -> Option<&'a Entity<'b>> {
+    entities
+        .iter()
+        .find(|e| {
+            field(e, "classname") == "env_fog_controller"
+                && field(e, "startDisabled") != "1"
+                && (number(e, "spawnflags", 0.) as u32 & 1) != 0
+        })
+        .or_else(|| {
+            entities
+                .iter()
+                .find(|e| field(e, "classname") == "env_fog_controller")
+        })
+}
 impl Atmosphere {
     pub(super) fn read(entities: &[Entity]) -> Self {
         let mut env = Self {
             sky_to_local: [0., 0., 0., 1.],
             ..Default::default()
         };
-        if let Some(e) = entities
-            .iter()
-            .find(|e| {
-                field(e, "classname") == "env_fog_controller"
-                    && field(e, "startDisabled") != "1"
-                    && (number(e, "spawnflags", 0.) as u32 & 1) != 0
-            })
-            .or_else(|| {
-                entities
-                    .iter()
-                    .find(|e| field(e, "classname") == "env_fog_controller")
-            })
-        {
+        if let Some(e) = controller(entities) {
             (env.world_fog, env.world_range) = fog(e);
         }
         if let Some(e) = entities

@@ -6,6 +6,10 @@ fn empty() -> (Scene, Files) {
     let scene = Scene {
         lib: Library::new(),
         atmosphere: Atmosphere::default(),
+        turning: None,
+        glows: Default::default(),
+        lights: Default::default(),
+        crowd: Default::default(),
         atlas: 0,
         vertices: vec![],
         indices: vec![],

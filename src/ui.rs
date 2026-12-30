@@ -455,7 +455,7 @@ impl Ui {
             if c.on("r_speeds") {
                 let top = self.next_panel_y;
                 self.next_panel_y += 22.;
-                let key = (top, s.visible.len() / 3, s.draws.len(), s.sprite_count);
+                let key = (top, s.triangles(), s.batches(), s.sprite_count);
                 self.cached(
                     |ui| &mut ui.speeds,
                     key,

@@ -704,6 +704,13 @@ fn run() -> Result<()> {
                 g.shot = true;
             }
         }
+        let logic = g.surf.as_ref().filter(|_| poses.is_empty());
+        scene.follow(
+            logic.map(|world| &world.logic),
+            g.render_alpha,
+            view.eye,
+            g.feet(g.render_alpha),
+        );
         if still {
             g.shot = true;
             g.shotname = Some(if anubis {
@@ -780,8 +787,8 @@ fn run() -> Result<()> {
                     "{} {} | {} draws | {} triangles\n",
                     poses[index].0,
                     stats(sample),
-                    scene.draws.len(),
-                    scene.visible.len() / 3
+                    scene.batches(),
+                    scene.triangles()
                 );
                 print!("{summary}");
                 benchlog.push_str(&summary);
@@ -799,8 +806,8 @@ fn run() -> Result<()> {
             c.log(&format!(
                 "{path}: cluster {} | {} triangles | {} batches",
                 scene.cluster,
-                scene.visible.len() / 3,
-                scene.draws.len()
+                scene.triangles(),
+                scene.batches()
             ));
             g.shot = false;
             g.shotname = None;
@@ -841,8 +848,8 @@ fn run() -> Result<()> {
                 render,
                 sleep,
                 driver,
-                draws: scene.draws.len() + usize::from(!scene.effects.is_empty()),
-                triangles: scene.visible.len() / 3 + scene.effects.len() / 3,
+                draws: scene.batches() + usize::from(!scene.effects.is_empty()),
+                triangles: scene.triangles() + scene.effects.len() / 3,
                 quads: ui.verts.len(),
                 index_bytes: gpu.index_bytes,
             };

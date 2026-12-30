@@ -36,6 +36,9 @@ layout(location=0) out vec4 outColour;
 #ifdef WATER_DEPTH
 layout(location=1) out float opaqueRange;
 #endif
+#ifdef LAMPS
+#include "lights.glsl"
+#endif
 #include "surfaces.glsl"
 #include "layers.glsl"
 vec3 linearize(vec3 a){return mix(a/12.92,pow((a+.055)/1.055,vec3(2.4)),greaterThan(a,vec3(.04045)));}
@@ -54,11 +57,12 @@ vec3 baked(vec2 uvLight) {
  return mix(mix(texture(lightmap,left).rgb,texture(lightmap,vec2(right.x,left.y)).rgb,hi.x),
             mix(texture(lightmap,vec2(left.x,right.y)).rgb,texture(lightmap,right).rgb,hi.x),hi.y);
 }
-vec3 haze(vec3 rgb,float depth){
- if(fog.w==0.||has(128))return rgb;
- float density=clamp((depth-fogRange.x)*fogRange.y,0.,fog.w);
- return mix(rgb,has(1024)?vec3(0):fog.rgb,density);
+float grain(){return fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;}
+float murk(float depth){
+ if(fog.w==0.||has(128))return 0.;
+ return clamp((depth-fogRange.x)*fogRange.y,0.,fog.w);
 }
+vec3 haze(vec3 rgb,float depth){return mix(rgb,has(1024)?vec3(0):fog.rgb,murk(depth));}
 vec4 layer(sampler2D image,vec2 st,vec3 p,vec3 n){
  return surface.y==0.?texture(image,st):surf_three_sides(image,p,n);
 }
@@ -316,10 +320,23 @@ void main(){
      light*=surf_three_light(parts,texture(directionPage,lm).rgb,!(ssbump&&ldr));
    }
  }
+#ifdef LAMPS
+ vec3 shine=vec3(0.);
+ float fogged=murk(length(ray));
+ // Nothing is left of the light where the fog is complete.
+ if((kind==0||kind==2||kind==7)&&params.z==0.&&fogged<1.){
+   Lit lamps=lampLight(worldPos*skyToLocal.w+skyToLocal.xyz,has(1)?mappedNormal(N,normal.xyz):N,-I);
+   light+=lamps.matt;
+   shine=lamps.shine;
+ }
+#endif
  // VertexLitGeneric modulates the display colour before adding reflections.
  bool model=kind==2&&ldr&&params.z==0.;
  vec3 rgb=model?linearize(base.rgb*display(light)):linearize(base.rgb)*light;
  if(has(64))rgb=mix(rgb,linearize(base.rgb)*emission.rgb,base.a);
+#ifdef LAMPS
+ rgb+=shine;
+#endif
  if(spec){
    vec3 worldN=has(1)?mappedNormal(N,normal.xyz):N;
    if(has(4)){
@@ -338,6 +355,12 @@ void main(){
    outColour=vec4(haze(glass.rgb,length(ray)),glass.a);return;
  }
 #endif
+#ifdef LAMPS
+ // Lamps fade over long walls in the dark, where steps would show. And fog
+ // is light too: it adds up before the picture gets its display curve.
+ vec3 shaded=display(mix(rgb,linearize(has(1024)?vec3(0):fog.rgb),fogged));
+ if(params.w==0.)shaded+=grain()/255.;
+#else
  vec3 shaded=haze(gain*display(rgb),length(ray));
  // Match the old Vulkan display transfer's zero-mean interleaved gradient
  // noise while the colour is still floating point, before UNORM rounding.
@@ -347,8 +370,8 @@ void main(){
    // Never inject dither into a translucent source before computing alpha.
    shaded=round(clamp(shaded,0.,1.)*1023.)*(1./1023.);
    float lum=dot(shaded, vec3(.2126,.7152,.0722));
-   float grain=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;
-   shaded+=grain*smoothstep(2./255.,.04,lum)/255.;
+   shaded+=grain()*smoothstep(2./255.,.04,lum)/255.;
  }
+#endif
  outColour=vec4(shaded,opacity*tint.a);
 }

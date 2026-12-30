@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Maps lit by real-time lamps (`light_rt`, `light_rt_spot`, made for Momentum Mod's engine) are lit as they should be: every lamp shines on walls, floors and models, with its own colour, reach and cone. Until now such maps were plain grey. Each pixel looks only at the lamps that reach it, so hundreds of lamps cost little. Lamps in these maps throw no shadows.
+- In those maps every model is on the graphics card once, however often it stands in the map. Models far away are drawn with fewer triangles. These simpler shapes are made while the map loads, on all cores, and are chosen so that the difference stays below half a pixel. What lies in complete fog is not drawn at all.
+- Models no longer pop in and out of view. On maps with real-time lamps the map's own table of what can be seen from where is not used, because it leaves out towers in plain view. On all other maps the game works out for itself which areas a model reaches into, where the map's list leaves some out.
+- Fog that changes with the way you look (`fogblend`) does so in those maps, and the sky is in it too.
+- In those maps the parts that belong to the way through work in Free play: lamps that switch on, off or change colour, a lamp that you carry, walls and lights that ride on tracks, things to collect, and gates that open for whoever has them all. Restart puts everything back.
 - Water reflects the real scene, including what is off screen or behind you: the level is drawn once more from below the water, at half size and only where water shows. By default that happens up to 144 times a second (`r_waterrate`, 0 for every frame). In between, the last picture is shifted by its own depth as you move. `r_waterreflect` 0 goes back to on-screen reflections, 1 follows the map, 2 mirrors all water and adds the 3D sky's models.
 - One water level is mirrored at a time, the largest in view. Water hidden behind walls costs nothing.
 - Cubemap reflections now fit the room they were taken in, so they stay in place on floors and walls as you move. The size of each room is measured while the map loads. Cubemaps without a clear room stay as they were. `r_cubeparallax 0` turns this off.
@@ -43,7 +48,7 @@
 - The first successful jump of a main or stage start releases W (or your other forward binds) after takeoff. Tap forward again to use it in the air. In untimed Free play this resets on restart. `run_prestrafe 0` disables it.
 
 - Unprofiled local Source maps now start in untimed Free play, not a camera, regardless of their filename. Added standing and crouch collision for the supported legacy map. R restarts, V toggles noclip and `--preview` still offers free flight. Moving solids, complex I/O and full course progression are not guaranteed. Native practice retains its revision checks.
-- Free play checks for a floor, headroom and teleport volumes before choosing a spawn. You can land on terrain and start platforms made of solid models. These are approximate floors, not full prop physics. Collision queries now skip unrelated trigger volumes.
+- Free play checks for a floor, headroom and teleport volumes before choosing a spawn. You can stand on terrain and on solid models, and bump into them, in their real shape. Collision queries now skip unrelated trigger volumes.
 - Updated glass blending, model lighting near lamps and smoke on authored fires. `--profile-frames` reports individual waits and submission costs.
 - Console, map list and bindings now share draggable, resizable windows and a title bar. Double-click to maximize or restore. Text uses the original WOS fonts at framebuffer resolution. Config saves omit redundant `bindslot` lines.
 - Turn binds move the camera smoothly between fixed ticks. The strafe bar follows measured yaw travel and uses separate ground, air and ramp targets. Centered splits, top-left FPS, a stacked frame budget, frame-time lows and a roomier local tick display. Panels close the gap when FPS is off. `net_graph` shows IN on the left and OUT on the right. `hud_bg_alpha` adjusts HUD backgrounds independently of text and indicators.

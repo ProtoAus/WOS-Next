@@ -2,6 +2,8 @@
 use super::*;
 #[cfg(test)]
 mod lamp_tests;
+mod pieces;
+pub(crate) use pieces::pieces;
 #[cfg(test)]
 mod tests;
 struct Mesh {
@@ -19,6 +21,7 @@ struct Instance {
     angles: V,
     scale: V,
     clusters: Vec<i32>,
+    train: Option<usize>,
 }
 // One slot per distinct model, in first-use order. Material indices and
 // texture IDs belong to the main thread, not the first worker to finish.
@@ -27,7 +30,42 @@ struct Model<'a> {
     path: &'a str,
     names: Vec<String>,
     meshes: Vec<Mesh>,
+    /// The box around all of it.
+    span: (V, V),
     error: Option<String>,
+}
+impl Model<'_> {
+    /// Whether this copy needs nothing of its own but a place.
+    fn shared(&self, f: &Files, id: usize, lib: &Library) -> bool {
+        !["", "hdr_"]
+            .iter()
+            .any(|kind| f.contains_key(&format!("sp_{kind}{id}.vhv")))
+            && self.meshes.iter().all(|m| {
+                let m = &lib.materials[m.material];
+                !m.alpha && !m.additive
+            })
+    }
+    /// The model as it is, lit by nothing, and a ball around it.
+    fn plain(&self, vertices: &mut Vec<Vertex>) -> (crowd::Meshes, (V, f32)) {
+        let mut meshes = vec![];
+        for m in &self.meshes {
+            meshes.push((m.material, m.indices.clone(), vertices.len() as i32));
+            vertices.extend(m.verts.iter().map(|v| Vertex {
+                normal: pack_normal(v.colour),
+                colour: [0.; 3],
+                light: [-3., 0.],
+                ..*v
+            }));
+        }
+        let centre = scale(add(self.span.0, self.span.1), 0.5);
+        let far = |v: &Vertex| {
+            let d = add(v.pos, scale(centre, -1.));
+            dot(d, d)
+        };
+        let verts = self.meshes.iter().flat_map(|m| &m.verts);
+        let radius = verts.map(far).fold(0., f32::max).sqrt();
+        (meshes, (centre, radius))
+    }
 }
 fn model(f: &Files, path: &str, names: &mut Vec<String>) -> Result<Vec<Mesh>> {
     let mdl = f.get(path).ok_or_else(|| format!("missing model {path}"))?;
@@ -47,15 +85,6 @@ fn model(f: &Files, path: &str, names: &mut Vec<String>) -> Result<Vec<Mesh>> {
         mdl.u(8)? == vtx.u(16)? && mdl.u(8)? == vvd.u(8)?,
         "model checksum",
     )?;
-    if let Some(phy) = f.get(&format!("{root}.phy")) {
-        check(phy.u(0)? == 16 && phy.u(12)? == mdl.u(8)?, "PHY checksum")?;
-        let mut p = 16;
-        for _ in 0..phy.u(8)? {
-            let len = phy.u(p)?;
-            phy.span(p + 4, len)?;
-            p += 4 + len;
-        }
-    }
     let materials = crate::mounts::model_materials(f, mdl)?;
     let mut order = Vec::new();
     let vertices = vvd.u(16)?;
@@ -545,9 +574,12 @@ fn prop_scale(p: &[u8], version: u8) -> Result<V> {
     })
     .map(|x| if x > 0. && x <= 64. { x } else { 1. }))
 }
+/// The groups of one model, the middle of its box and half its edges.
+type Boxed = (std::ops::Range<usize>, V, [V; 3]);
 impl Scene {
-    pub(super) fn props(&mut self, f: &Files, ents: &[Entity]) -> Result<()> {
+    pub(super) fn props(&mut self, f: &Files, ents: &[Entity]) -> Result<Vec<Boxed>> {
         let mut instances = vec![];
+        let live = !self.lights.lamps.is_empty();
         let table = PropTable::read(f)?;
         let PropTable {
             data: sprp,
@@ -589,6 +621,7 @@ impl Scene {
                 angles: p.vec3(12)?,
                 scale: prop_scale(p, version)?,
                 clusters,
+                train: None,
             });
         }
         for e in ents.iter().filter(|e| {
@@ -617,6 +650,7 @@ impl Scene {
                 angles,
                 scale,
                 clusters: vec![],
+                train: live.then(|| crowd::train(ents, e)).flatten(),
             });
         }
         let (workers, profile) = loading::config();
@@ -634,7 +668,14 @@ impl Scene {
         }
         loading::batches(workers.min(models.len()), models.iter_mut(), |slot| {
             match model(f, slot.path, &mut slot.names) {
-                Ok(meshes) => slot.meshes = meshes,
+                Ok(meshes) => {
+                    let mut span = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+                    for v in meshes.iter().flat_map(|m| &m.verts) {
+                        span.0 = from_fn(|i| span.0[i].min(v.pos[i]));
+                        span.1 = from_fn(|i| span.1[i].max(v.pos[i]));
+                    }
+                    (slot.meshes, slot.span) = (meshes, span);
+                }
                 Err(e) => slot.error = Some(e.to_string()),
             }
             Ok(())
@@ -701,6 +742,9 @@ impl Scene {
         let versioned = f.contains_key("@version");
         let sunlight = versioned && self.sky > 0 && env.is_some();
         let mut jobs = Vec::with_capacity(instances.len());
+        let mut copies = vec![vec![]; if live { models.len() } else { 0 }];
+        let mut riders = vec![];
+        let mut boxes = vec![];
         let first = self.vertices.len();
         let mut total = first;
         for (id, inst) in instances.iter().enumerate() {
@@ -743,8 +787,24 @@ impl Scene {
                     }
                 }
             }
+            let slot = lookup[inst.name.as_str()];
+            let place = crowd::Place::new(inst.pos, inst.angles, inst.scale);
+            if live && dark(&cube) && models[slot].shared(f, id, &self.lib) {
+                if let Some(train) = inst.train {
+                    riders.push((slot, train, place));
+                    continue;
+                }
+                copies[slot].push(place);
+                continue;
+            }
+            let (middle, edges) = place.span(models[slot].span);
+            boxes.push((
+                self.groups.len()..self.groups.len() + meshes.len(),
+                middle,
+                edges,
+            ));
             if versioned && dark(&cube) {
-                cube = [sky; 6];
+                cube = [if live { [0.; 3] } else { sky }; 6];
             }
             jobs.push(Placement {
                 id,
@@ -793,12 +853,25 @@ impl Scene {
             lights: &lights,
         };
         lighting.expand(&mut jobs, &mut self.vertices[first..], lanes)?;
+        let placed = jobs.len();
+        let baked_count = jobs.iter().filter(|job| job.baked).count();
+        drop(jobs);
+        for (model, copies) in models.iter().zip(copies) {
+            if !copies.is_empty() {
+                let (meshes, ball) = model.plain(&mut self.vertices);
+                self.crowd.add(&meshes, ball, copies);
+            }
+        }
+        for (slot, train, place) in riders {
+            let (meshes, _) = models[slot].plain(&mut self.vertices);
+            self.crowd.add_rider(train, meshes, place);
+        }
         if profile {
             let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1000.;
             eprintln!(
                 "load_props models={} instances={} vertices={} lanes={lanes} decode_ms={:.3} materials_ms={:.3} plan_ms={:.3} transform_ms={:.3}",
                 models.len(),
-                jobs.len(),
+                placed,
                 total - first,
                 ms(start, decoded),
                 ms(decoded, resolved),
@@ -807,8 +880,28 @@ impl Scene {
             );
         }
         if count > 0 {
-            let baked_count = jobs.iter().filter(|job| job.baked).count();
             eprintln!("static prop lighting: {baked_count}/{count} baked");
+        }
+        Ok(boxes)
+    }
+    /// The lists that maps have leave out some of what a model reaches into, and
+    /// the models that aren't built in have none. There they would vanish.
+    /// What stands in the miniature sky is always drawn.
+    pub(super) fn complete(&mut self, f: &Files, boxes: Vec<Boxed>) -> Result<()> {
+        if self.vis.len() == 0 {
+            return Ok(());
+        }
+        for (groups, middle, edges) in boxes {
+            let groups = &mut self.groups[groups];
+            let clusters = &groups[0].clusters;
+            if groups[0].sky_layer || clusters.contains(&-1) {
+                continue;
+            }
+            let mut clusters = clusters.clone();
+            reach(f, middle, edges, &mut clusters)?;
+            for group in groups {
+                group.clusters.clone_from(&clusters);
+            }
         }
         Ok(())
     }

@@ -107,6 +107,29 @@ impl Video {
             unsafe { gpu_stage(size(&scene.vertices), opaque?, blended?, mirrored?) } != 0,
             "vertex/index staging failed",
         )?;
+        if !scene.lights.lamps.is_empty() {
+            let (lights, crowd) = (&mut scene.lights, &mut scene.crowd);
+            let level = Level {
+                places: crowd.places.as_ptr(),
+                indices: crowd.indices.as_ptr(),
+                grid: lights.grid.as_ptr(),
+                lists: lights.lists.as_ptr(),
+                lamps: lights.lamps.as_ptr(),
+                places_size: size(&crowd.places),
+                indices_size: size(&crowd.indices),
+                grid_size: size(&lights.grid),
+                lists_size: size(&lights.lists),
+                lamps_size: size(&lights.lamps),
+                picks_size: (crowd.capacity() * size_of::<u32>()) as u32,
+            };
+            check(unsafe { gpu_live(&level) } != 0, "real-time lamps failed")?;
+            crowd.fresh = !crowd.picks.is_empty();
+            // Only the card reads these.
+            (crowd.indices, lights.grid, lights.lists) = Default::default();
+            lights.changed = 0..0;
+            crowd.changed = 0..0;
+            scene.glows.changed = 0..0;
+        }
         for (tex, key) in textures.drain(..).zip(keys) {
             let bytes = tex.levels.iter().map(Vec::len).sum::<usize>();
             if let Some(image) = key.as_ref().and_then(|k| self.cache.get(k)) {

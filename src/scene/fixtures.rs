@@ -90,7 +90,17 @@ impl Scene {
         let mut cards = 0;
         let mut ropes = 0;
         let mut beams = 0;
-        for e in ents.iter().filter(|e| fixed(e)) {
+        let live = !self.lights.lamps.is_empty();
+        for e in ents {
+            // A glow may ride on a train. Nothing else here moves.
+            let train = if live && field(e, "classname") == "env_glow" {
+                crowd::train(ents, e)
+            } else {
+                None
+            };
+            if !fixed(e) && train.is_none() {
+                continue;
+            }
             if cards + beams + ropes >= 8192 {
                 break;
             }
@@ -206,6 +216,9 @@ impl Scene {
                     if front {
                         // These also fade by renderamt in the alpha channel.
                         colour = scale(colour, (number(e, "renderamt", 255.) / 255.).clamp(0., 1.));
+                    }
+                    if let Some(train) = train {
+                        self.glows.list.push((train, self.vertices.len(), pos));
                     }
                     self.fixture(
                         material,

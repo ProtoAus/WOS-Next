@@ -28,6 +28,8 @@ fn course(tris: &[Tri], extra: &[BoxSpec]) -> Surf {
         hulls: world(tris, &boxes),
         events: vec![],
         touched: vec![],
+        left: vec![],
+        logic: Default::default(),
         doors: vec![],
     }
 }
@@ -66,7 +68,7 @@ fn selecting_a_spot_drops_crouch_and_pending_push() {
         play::{Game, Spawn},
     };
     let mut map = course(&[], &[([-128., -128., 0.], [128., 128., 80.], Some(0))]);
-    map.events.push((9, Event::Push([100., 0., 0.])));
+    map.events.push((9, Event::Push([100., 0., 0.])).into());
     let mut g = Game::spawn(Spawn::local(map.spawn));
     g.begin_surf(Box::new(map));
     let mut console = Console::new("synthetic", false);
@@ -125,17 +127,20 @@ fn free_play_flight_integrates_speed_and_respects_teleport_suppression() {
         pos: [160., 0., 10.],
         ..p
     };
-    map.events.push((
-        17,
-        Event::Teleport {
-            dest,
-            landmark: None,
-            mode: 1,
-            speed: 0.,
-            snap: false,
-            turn: false,
-        },
-    ));
+    map.events.push(
+        (
+            17,
+            Event::Teleport {
+                dest,
+                landmark: None,
+                mode: 1,
+                speed: 0.,
+                snap: false,
+                turn: false,
+            },
+        )
+            .into(),
+    );
     let mut c = Cmd {
         forward: 450.,
         jump: 1,
@@ -159,7 +164,7 @@ fn free_play_flight_integrates_speed_and_respects_teleport_suppression() {
 #[test]
 fn carrier_is_not_permanent_velocity_and_restart_clears_it() {
     let mut map = course(&[], &[([-40., -40., 0.], [40., 40., 32.], Some(0))]);
-    map.events.push((11, Event::Push([100., 0., 0.])));
+    map.events.push((11, Event::Push([100., 0., 0.])).into());
     let mut p = map.restart();
     let c = command();
     map.step(&mut p, c, None);

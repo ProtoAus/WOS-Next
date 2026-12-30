@@ -22,7 +22,7 @@ pub fn index_zip(files: &mut Files, zip: Vec<u8>) -> Result<()> {
         let name = key(&String::from_utf8_lossy(raw));
         let baked = name.starts_with("sp_") && name.ends_with(".vhv") && !name.contains('/');
         let asset = (name.starts_with("materials/") || name.starts_with("models/"))
-            && [".vtf", ".vmt", ".mdl", ".vvd", ".vtx"]
+            && [".vtf", ".vmt", ".mdl", ".vvd", ".vtx", ".phy"]
                 .iter()
                 .any(|s| name.ends_with(s));
         let particle = (name.starts_with("particles/") && name.ends_with(".pcf"))

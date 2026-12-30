@@ -103,6 +103,33 @@ fn main() {
         "-o",
         &format!("{out}/solid.frag.spv"),
     ]));
+    // Maps with real-time lamps: many copies of one model, lit per pixel. The
+    // lamps' buffers follow the pictures in the same set.
+    run(Command::new("glslc").args([
+        "-O",
+        "-DCROWD",
+        "shaders/world.vert",
+        "-o",
+        &format!("{out}/crowd.vert.spv"),
+    ]));
+    run(Command::new("glslc").args([
+        "-O",
+        "shaders/depth.frag",
+        "-o",
+        &format!("{out}/depth.frag.spv"),
+    ]));
+    for (name, flags) in [
+        ("lit", &[][..]),
+        ("lit_solid", &["-DSOLID=1"]),
+        ("lit_capture", &["-DWATER_DEPTH"]),
+        ("lit_capture_solid", &["-DSOLID=1", "-DWATER_DEPTH"]),
+    ] {
+        run(Command::new("glslc")
+            .args(["-O", "-DLAMPS=11"])
+            .args(flags)
+            .args(["shaders/world.frag", "-o"])
+            .arg(format!("{out}/{name}.frag.spv")));
+    }
     // A second colour target carries linear eye depth only in frames with
     // visible water or lamps. Keep the ordinary shaders free of unused MRT outputs.
     for (name, variant) in [("capture", "-DCAPTURE"), ("capture_solid", "-DSOLID")] {

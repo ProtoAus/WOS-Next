@@ -360,7 +360,7 @@ fn void_suppresses_both_fogs_for_this_view_only() {
     s.atmosphere.sky_fog = [0.7, 0.8, 0.9, 0.2];
     for cluster in [0, -1, 2] {
         s.cluster = cluster;
-        let env = s.atmosphere_for_view();
+        let env = s.atmosphere_for_view([1., 0., 0.]);
         let (world, sky) = if cluster == -1 { (0., 0.) } else { (0.6, 0.2) };
         assert_eq!(env.world_fog, [0.3, 0.4, 0.5, world]);
         assert_eq!(env.sky_fog, [0.7, 0.8, 0.9, sky]);
