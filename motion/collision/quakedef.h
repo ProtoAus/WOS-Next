@@ -2158,6 +2158,7 @@ typedef struct
 #define PE_FRAMESTATE NULLFRAMESTATE	//remove this once we start wanting players to interact with ents in different frames.
 } physent_t;
 
+//Only what the traces read. The movement itself (motion/mover) keeps its own state.
 typedef struct
 {
 	// player state
@@ -2167,10 +2168,6 @@ typedef struct
 	vec3_t		velocity;
 	vec3_t		basevelocity;
 	vec3_t		gravitydir;
-	qboolean		jump_held;
-	int			jump_msec;	// msec since last jump
-	float		waterjumptime;
-	int			pm_type;
 	vec3_t		player_mins;
 	vec3_t		player_maxs;
 	qboolean	capsule;
@@ -2179,230 +2176,35 @@ typedef struct
 	int			numphysent;
 	physent_t	physents[MAX_PHYSENTS];	// 0 should be the world
 
-	// input
-	usercmd_t	cmd;
-
-	qboolean onladder;
 	qboolean safeorigin_known;
 
 	// results
 	int			skipent;
-	int			numtouch;
-	int			touchindex[MAX_PHYSENTS];
-	vec3_t		touchvel[MAX_PHYSENTS];
 	qboolean		onground;
-	int			groundent;		// index in physents array, only valid
-								// when onground is true
-	int			waterlevel;
-	int			watertype;
 
 	struct world_s		*world;
 
-	//FTESurf: Counter-Strike: Source movement state (pm_source.c).
-	//APPEND ONLY -- plugins bake struct strides, so inserting a field
-	//mid-struct silently corrupts a stale plugin at map load.
-	//All of these are part of the PREDICTED state: anything here that the
-	//client cannot reproduce exactly will show up as rubber-banding.
-	float		surfacefriction;	//grip of the surface. 1, or 0.25 airborne+rising.
-	float		ducktime;			//MILLISECONDS, counts down from 1000
-	qboolean	ducking;			//mid-transition
-	qboolean	ducked;				//hull is the small one
-	float		msec_carry;			//fixed-tick accumulator remainder, seconds
-	int			oldbuttons;			//the last tick's keys, for the jump/duck edge tests
-	vec3_t		groundnormal;		//plane underfoot, or the last one clipped against
-	qboolean	surfing;			//this move clipped a too-steep-to-stand face
-	float		stamina;			//milliseconds until the player is rested after a jump.
-									//PREDICTED -- also lives in pmsourcestate_t.
-	vec3_t		portaloffset; // eye continuity after a rotated crossing
-	float		viewheight;			//OUTPUT ONLY: eye above the origin this tick, on
-									//the way into or out of a crouch.  Derived from ducktime
-									//every tick, so it is NOT part of the carried state.
-
-	//FTESurf board telemetry (Patch 131).  The HUD grades the moment you land
-	//on a ramp, and doing that honestly needs the plane we actually clipped
-	//against and the velocity we actually had going in -- both of which exist
-	//only inside PMSrc_TryPlayerMove's bump loop and are gone by the time any
-	//QC runs.  These publish them.  OUTPUT ONLY: nothing here feeds back into
-	//the movement, so a stale value can never change where the player goes.
-	vec3_t		boardnormal;		//the ramp plane of the most recent board
-	vec3_t		boardvelocity;		//velocity at that instant, BEFORE the clip
-	float		boardcount;			//increments once per NEW ramp contact.
-									//PREDICTED -- also in pmsourcestate_t, so a
-									//counter can never be missed between frames.
-	float		rampcontact;		//1 while clipping a ramp; the falling edge is
-									//"left the ramp", which is what leaving-speed
-									//is measured on.
-	float		rampoff;			//seconds off a ramp, the arrival gate.
-									//PREDICTED -- also in pmsourcestate_t.
-	vec3_t		rampnormal;			//FTESurf Patch 137: the plane THIS tick clipped.
-									//boardnormal above is latched on ENTRY, which it
-									//has to be or the board grade would re-fire every
-									//tick of a ride -- but the strafe bar wants the
-									//opposite, the plane under you right now, updated
-									//as a curved ramp turns.  Zeroed when not riding.
-									//OUTPUT ONLY, like the rest of this block.
-
-	/*FTESurf Patch 260: the Source mover's ladder state.  Deliberately NOT the
-	  pmove.onladder field far above, and deliberately APPENDED here rather than
-	  placed beside it -- this struct's stride is baked into already-built plugins,
-	  so a field inserted mid-struct silently corrupts a stale one at map load.
-
-	  onladder cannot carry this.  Four callers hard-zero it immediately before
-	  PM_PlayerMove (cl_pred.c, pr_csqc.c, pr_cmds.c, svhl_game.c) and a fifth
-	  rebuilds it from a trigger touch (sv_user.c), so a value stored there is
-	  destroyed on every replayed command -- which, on the client, is every
-	  command.  These two ride in pmsourcestate_t, which is saved and restored
-	  around prediction by design.  PREDICTED, not output: the probe DISTANCE and
-	  the probe DIRECTION both depend on srcladder, so losing it does not merely
-	  drop you off the ladder, it changes where the next trace looks.
-	  pmove.onladder is still WRITTEN every tick as an output so QC and CSQC keep
-	  seeing PMF_LADDER. */
-	qboolean	srcladder;
-	vec3_t		srcladdernormal;
-
-	/*FTESurf Patch 325: how many fixed mover ticks THIS command ran.
-
-	  OUTPUT ONLY, and per-command rather than cumulative, for two reasons that
-	  both come from `pmove` being a single global (pmove.c) shared by every
-	  client's SV_RunCmd, by the demo-playback spectator, by the runplayerphysics
-	  builtins and by SV_AntiKnockBack.  A cumulative counter here would be a
-	  different player's total on the very next move -- the Patch 240 basevelocity
-	  bug exactly.  So this module publishes the count and the CALLER, which is
-	  the only side that knows whose move it just ran, does the accumulating.
-
-	  NOT in pmsourcestate_t, and that is the interesting half.  It does not need
-	  to be: msec_carry is already carried there, and the carry is what makes the
-	  tick count invariant under command splitting -- SV_RunCmd chops a command
-	  over 50ms into halves, and because `avail` is conserved across the pieces,
-	  sum(ticksrun) over the halves equals the ticksrun of the whole.  So the
-	  count needs no predicted state of its own.
-
-	  Zeroed at the top of PM_PlayerMove, so the QuakeWorld path -- which never
-	  writes it -- cannot leave a stale value for a reader to believe. */
-	unsigned int ticksrun;
-
-	/*FTESurf Patch 325: the tick length those ticks were, in seconds.
-
-	  Published rather than re-derived because a tick count is NOT a duration
-	  without its rate, and the rate has two definitions in this codebase: the
-	  mover takes movevars.ticrate with a 0.015 fallback, QC takes
-	  cvar("pm_ticrate") with a compile-time 0.015 fallback of its own.  While the
-	  run clock was seconds a disagreement between them cost rounding.  Once the
-	  stored quantity is TICKS it multiplies every recorded time by their ratio --
-	  so the rate the mover actually used travels with the count, from the one
-	  line that decided it. */
-	float		tickused;
-
-	/* FTESurf Patch 346: linked-portal crossings committed by this call, at both
-	   sites that set pm_source.c's pms_portalcrossed.  That flag is per tick and
-	   static; this survives the call so the caller can publish it.  Zeroed with
-	   ticksrun. */
-	int			portalcrossings;
-	int			gunportalcrossings; // last move only; confirmed traversal, not prediction/probes
-	// Optional server-side cosmetic observer, reset around a real move.
-	qboolean qp_crash_track;
-	float qp_crash_loss;
-	vec3_t qp_crash_org, qp_crash_normal, qp_crash_vel;
-
-	/* FTESurf Patch 882: Momentum's trigger_momentum_limitmovement and
-	   trigger_momentum_slide, as the player stood after the last command's
-	   touches.  INPUTS, pinned (momlimit/momcool/momslide); read only at
-	   sourceversion >= 10.  Appended: plugins bake this struct's stride. */
-	int			momlimit;			//PMLIM_* bits
-	float		momcool;			//bhop cooldown, seconds (PMLIM_BHOP)
-	int			momslide;			//PMSLIDE_* bits, ACTIVE set while inside
-	int			landticks;			//ticks since the last landing; carried (pmsourcestate_t)
-	float		waterjumpremaining;	//P916: Source assist, seconds; not Quake teleport_time
-	vec2_t		waterjumpdir;		//fixed wall-normal XY push, carried across commands
-	qboolean	agwaterjump;	//AG timer and flag have distinct zero-boundary semantics
-	int			movekeys;		//Patch 3045: PMKEYS_* bits, what a jump did to the keys (the new ahop only); carried
-	float		movelegs;		//and the milliseconds left with the legs drawn up after it; carried
+	qboolean	ducked;			//hull is the small one
+	float		viewheight;		//eye above the origin this tick
 } playermove_t;
 
 typedef struct {
-	//standard quakeworld
 	float gravity;
 	float stopspeed;
 	float maxspeed;
-	float spectatormaxspeed;
 	float accelerate;
 	float airaccelerate;
-	float wateraccelerate;
 	float friction;
-	float waterfriction;
-	float flyfriction;
-	float entgravity;
-
-	//extended stuff, sent via serverinfo
-	float bunnyspeedcap;
-	float watersinkspeed;
-	float ktjump;
-	float edgefriction; //default 2
-	int	walljump;
-	qboolean slidefix;
-	qboolean airstep;
-	qboolean pground;
-	qboolean stepdown;
-	qboolean slidyslopes;
-	qboolean autobunny;
-	qboolean bunnyfriction;	//force at least one frame of friction when bunnying.
-	int stepheight;
-
-	qbyte coordtype;	//FIXME: EZPEXT1_FLOATENTCOORDS should mean 4, but the result does not match ezquake/mvdsv's round-towards-origin which would result in inconsistencies. so player coords are rounded inconsistently.
 
 	unsigned int	flags;
 
-	//FTESurf: Counter-Strike: Source movement parameters (pm_source.c).
-	//APPEND ONLY.  All are pushed through serverinfo like the other pm_*
-	//extended movevars, so client prediction and the server agree.
-	int		physicsmode;		//PHYSMODE_*. 0 keeps QuakeWorld's pmove.c untouched.
-	int		agprofile;		//authoritative closed profile rate (100/250), zero is unbound
+	int		physicsmode;		//PHYSMODE_SOURCE: a Source map's collision rules
 	float	ticrate;			//fixed physics step, seconds. 0.015 == 66.666.. Hz
-	float	maxairspeed;		//30. The surf budget.
-	float	jumpvelocity;		//301.9933774 == sqrt(2*800*57): Momentum's jump, 57 high at gravity 800
-	float	standablenormal;	//0.7 -- normal.z below this is a surf ramp
-	float	bounce;				//sv_bounce, for the airborne wall-clip overbounce
-	float	maxvelocity;		//3500, clamped PER AXIS. Follows sv_maxvelocity unless pm_maxvelocity overrides.
-	float	standheight;		//62 -- the height of Momentum's player, NOT CS:S's 72
-	float	duckheight;			//45 -- the same, crouched. 62-45 = 17, but see viewscale below
-	float	duckspeed;			//0.34 speed modifier while ducked
+	float	maxvelocity;		//3500, clamped PER AXIS
+	float	standheight;		//62
 	float	viewheight;			//64 -- eye above the feet standing
-	float	duckviewheight;		//47 -- eye above the feet ducked
 	float	noclipspeed;		//4 -- noclip flies at this * maxspeed
-	float	stamina;			//0/1: do jumps tire the player? The rules are in pm_stamina.h
-	float	staminajumpcost;	//percent weaker right after a jump, 0 == a jump does not tire
-	float	staminalandcost;	//does nothing (Patch 3034). Recordings, pins and tools know its name and place
-	float	staminarecovery;	//percentage points that come back per second
-	float	normalizejump;		//Momentum mom_mv_normalize_jump_height. 0 == stock Source's variable jump.
-	float	jumpaddrise;		//FTESurf Patch 241. 0 == the jump discards upward speed it was handed. 1 == build-38, adds to it.
-	float	jumpzoffset;		//Momentum sv_jump_z_offset, 1.5. Takeoff is PINNED this far above the ground, not raised by it.
-	float	walkspeed;			//CS:S's slow walk. Scales maxspeed while the speed button is held.
-	float	walkkeyspeed;		//Patch 3045: the same for the walk key, which only the new ahop has. 0: no such key
-	float	groundtracedist;	//Momentum sv_considered_on_ground. How far down the floor is looked for. 2 == Source.
-	float	bumpcount;			//Momentum sv_ramp_bumpcount, 8. The most traces one tick's move may take; Source ships 4.
-	float	snaptoground;		//Momentum sv_snap_to_ground. 0: a walker is never put back down onto a floor that falls away.
-	float	groundquadrants;	//Momentum mom_mv_check_ground_quadrants. The four sub-box ground retest.
-	float	fixslopes;			//Momentum sv_slope_fix. Adopt a landing collision only when it GAINS 2d speed.
-	float	fixedges;			//Momentum sv_edge_fix. Do not ground on a plane you would edgebug off next tick.
-	float	fixrampbugs;		//Momentum sv_ramp_fix. Recover from a movement trace that starts solid instead of stopping dead.
-	float	rampretrace;		//Momentum sv_ramp_initial_retrace_length, 0.2. How far to nudge out along a recovered plane.
-	float	viewscale;			//0.5 for every CS-based mode, as in Momentum.
-								//The mid-air duck moves the ORIGIN by viewscale*(standheight-duckheight),
-								//not by the whole difference: the box shrinks from the top AND the bottom,
-								//8.5 each at 62/45.
-								//Patch 241 went by plain Source instead and concluded "the FULL delta, not
-								//half", which is why a crouch-jump used to lift the feet by 18.
-	float	ladders;			//FTESurf Patch 260. 0 disables the ladder mover entirely.
-	float	ladderdampen;		//Momentum sv_ladder_dampen, 0.2 -- how much sideways motion is
-								//damped when you approach the rungs at a glancing angle.
-	float	ladderangle;		//Momentum sv_ladder_angle, -0.707 (cos 135). The incidence
-								//cosine below which ladderdampen starts applying.
-	float	slide;				//FTESurf Patch 280. pm_slide: honour func_slide. 0 leaves every slide
-								//physent's flag byte unread, which is the pre-280 mover exactly.
-	int		sourceversion;		//Patch 538: live serverinfo or replay pmsrcver. <3 retains the old water drift.
-	int		profilekind;		//Patch 1589: PMPROFILE_* of *movementprofile, 0 for none
-	qboolean noclipsmooth;	// WOS allows the per-command smooth noclip button.
-	float	noclipsmoothtau;	//FTESurf Patch 2301: this player's smooth-noclip time constant, seconds; 0 = 0.055
+	int		sourceversion;		//which collision rules: Cmd.version, 24 by default
 } movevars_t;
 
 #define PHYSMODE_SOURCE		1

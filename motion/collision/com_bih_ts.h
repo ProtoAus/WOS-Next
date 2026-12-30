@@ -3,7 +3,7 @@
 // Cut down on 2026-12-30.
 /* FTESurf Patch 1467: com_bih.c's clip flags (set by the player's movement) and probe record, one set a thread: a
  * tas_rollout_batch worker binds its own (BIH_ThreadState). Separate from com_bih.h, which has no include guard
- * and which pm_source.c does not include. Pointer, not thread-local objects: see pm_thread.h. */
+ * Pointer, not thread-local objects: see pm_thread.h. */
 #pragma once
 
 typedef struct

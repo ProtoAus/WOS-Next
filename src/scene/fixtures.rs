@@ -204,7 +204,7 @@ impl Scene {
                         });
                     let mut colour = colour(e);
                     if front {
-                        // GlowBlend also applies renderamt on the alpha channel.
+                        // These also fade by renderamt in the alpha channel.
                         colour = scale(colour, (number(e, "renderamt", 255.) / 255.).clamp(0., 1.));
                     }
                     self.fixture(
