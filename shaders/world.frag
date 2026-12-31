@@ -227,24 +227,41 @@ void main(){
    // leaking into the water silhouette when a perturbed ray misses the pool.
    float fade=detailParams.y>detailParams.x?smoothstep(detailParams.x,detailParams.y,range):0.;
    float back=phase.z<0.?eye:texelFetch(directionPage,ivec2(gl_FragCoord.xy),0).r;
-   float distort=ripple.a*(1.-fade)*min(1.,512./eye);
-   if(!below && flags.w==0.)distort*=surf_water_shore(back-eye,murky);
+   // Strong ripples send neighbouring pixels far apart. Take calmer ones then,
+   // but only to look through: reflections keep the fine ones.
    vec2 size=vec2(textureSize(opaque,0));
-   vec2 delta=unit(bump).xy*vec2(1.,-1.)*reflection.w*distort;
-   vec2 sampleUV=screen+delta;
+   float calm=clamp(log2(max(reflection.w*size.x/768.,1.)),0.,2.);
+   vec4 bent=calm>0.?texture(normalMap,uv*surface.y+scrollRate.xy*time,calm):ripple;
+   float distort=(1.-fade)*min(1.,512./eye);
+   if(!below && flags.w==0.)distort*=surf_water_shore(back-eye,murky);
+   vec2 delta=unit(bent.xyz*2.-1.).xy*vec2(1.,-1.)*reflection.w*bent.a*distort;
+   // What one pixel covers behind the water. If that is more than a pixel of
+   // the picture, look at two places of it, or fine sand turns into noise.
+   vec2 across=dFdx(delta), down=dFdy(delta);
+   float wide=length(across*size), high=length(down*size);
+   vec2 apart=wide>high?across:down;
+   int looks=detailParams.z==0. && max(wide,high)>1.?2:1;
+   apart*=min(1.,16./max(max(wide,high),1.))*float(looks-1);
    // On a plane, reciprocal depth varies linearly across screen pixels.
    // Test the perturbed ray against that plane rather than this pixel's Z.
    float wd=gl_FragCoord.w;
-   float shifted=wd+dot(vec2(dFdx(wd),dFdy(wd)),delta*size);
-   float z=phase.z<0.?eye:textureLod(directionPage,sampleUV,0.).r;
-   float path=back-eye;
-   if(phase.z>=0. && (shifted<=0. || z*shifted<=1. || any(greaterThan(abs(sampleUV-.5),vec2(.5)))))
-     sampleUV=screen;
-   else if(phase.z>=0.)path=z-1./shifted;
-   if(below)path=eye;
-   vec3 rgb=behind(sampleUV);
-   if(detailParams.z>0.)rgb*=emission.rgb;
-   rgb=mix(rgb,phong.rgb,phase.z<-1.5?1.:surf_water_murk(path,murky));
+   vec2 slope=vec2(dFdx(wd),dFdy(wd))*size;
+   vec3 rgb=vec3(0.);
+   for(int i=0;i<looks;i++){
+     vec2 at=delta+(i==0?.25:-.25)*apart;
+     vec2 st=screen+at;
+     float shifted=wd+dot(slope,at);
+     float z=phase.z<0.?eye:textureLod(directionPage,st,0.).r;
+     float path=back-eye;
+     if(phase.z>=0. && (shifted<=0. || z*shifted<=1. || any(greaterThan(abs(st-.5),vec2(.5)))))
+       st=screen;
+     else if(phase.z>=0.)path=z-1./shifted;
+     if(below)path=eye;
+     vec3 seen=behind(st);
+     if(detailParams.z>0.)seen*=emission.rgb;
+     rgb+=mix(seen,phong.rgb,phase.z<-1.5?1.:surf_water_murk(path,murky));
+   }
+   rgb/=float(looks);
    if(flags.w!=0.){
      vec4 base=texture(albedo,uv);
      rgb=mix(rgb,base.rgb,base.a);
@@ -253,7 +270,7 @@ void main(){
    if(flags.x!=0. && !below && (has(4)||has(262144)||mirror)){
      float fresnel=has(524288)?phong.w:surf_water_mirror(I,worldN);
      vec3 refl=has(4)?display(environment(I,worldN,1.)):phong.rgb;
-     vec3 wave=unit(mix(N,worldN,clamp(phase.y*distort,0.,1.)));
+     vec3 wave=unit(mix(N,worldN,clamp(phase.y*ripple.a*distort,0.,1.)));
      if(mirror){
        vec3 bounced=reflect(I,wave);
        // A steep ripple must not send the ray into the water.
