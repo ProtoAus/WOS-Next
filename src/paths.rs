@@ -40,6 +40,7 @@ pub fn init(args: &mut [String]) -> Result<()> {
                 && !args[i].is_empty()
                 && !args[i].starts_with('-'))
                 || ((args[i - 1] == "--capture-main"
+                    || args[i - 1] == "--shadow-dir"
                     || (i >= 2 && args[i - 2] == "--capture-stage"))
                     && !args[i].starts_with('-')
                     && !args[i].is_empty())

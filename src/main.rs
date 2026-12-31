@@ -15,6 +15,8 @@ mod paths;
 mod play;
 mod replay;
 mod scene;
+#[cfg(feature = "shadow")]
+mod shadow;
 #[cfg(feature = "rooms")]
 mod social;
 mod telemetry;
@@ -60,7 +62,13 @@ fn run() -> Result<()> {
     let has = |k: &str| args.iter().any(|a| a == k);
     #[cfg(feature = "rooms")]
     if has("--room-version") {
-        check(args.len() == 1, "use --room-version by itself")?;
+        // The ordinary room launcher can rebuild this binary without shadow.
+        // Test the exact capability before opening an operator connection.
+        check(
+            args.len() == 1
+                || (cfg!(feature = "shadow") && args == ["--room-version", "--require-shadow"]),
+            "use --room-version by itself, or rebuild the shadow desktop",
+        )?;
         println!("{}", env!("COURSE_ID"));
         return Ok(());
     }
@@ -78,6 +86,13 @@ fn run() -> Result<()> {
         "use the optional wosnext-rooms build for room options",
     )?;
     let capture = capture::Request::parse(&args)?;
+    #[cfg(not(feature = "shadow"))]
+    check(
+        !has("--shadow-dir"),
+        "--shadow-dir needs the optional shadow build",
+    )?;
+    #[cfg(feature = "shadow")]
+    let shadow_dir = shadow::directory(&args, capture.as_ref())?;
     paths::prepare()?;
     let profile_load = has("--load-profile");
     let threads = if has("--load-threads") {
@@ -596,6 +611,10 @@ fn run() -> Result<()> {
         );
         social::Room::open(dir, scope)
     });
+    #[cfg(feature = "shadow")]
+    if let Some(path) = shadow_dir {
+        recording.shadow.arm(path, &mut c);
+    }
     let mut first_submit = None;
     let mut startup_samples = Vec::with_capacity(3);
     let mut index = 0;
@@ -712,6 +731,10 @@ fn run() -> Result<()> {
                     // before activating the new one, keeping device state.
                     let gamepad = std::mem::take(&mut g.gamepad);
                     recording.finish(&mut c);
+                    #[cfg(feature = "shadow")]
+                    {
+                        recording.shadow.label = None;
+                    }
                     g.leave_map();
                     drop(g);
                     display_start = switching;
@@ -820,6 +843,10 @@ fn run() -> Result<()> {
         }
         c.watch.pads = ui.pads;
         ui.foreground(&c, &g, t, &telemetry);
+        #[cfg(feature = "shadow")]
+        if let Some(text) = recording.shadow.label {
+            ui.shadow_status(text);
+        }
         let ui_ms = telemetry::since(ui_start);
         let filename = g.shot.then(|| {
             format!(

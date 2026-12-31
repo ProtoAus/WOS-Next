@@ -18,6 +18,9 @@
 **/ticket
 **/relay/members/
 **/players/*/address
+# Operator-issued shadow invitations and local test receipts
+**/attempts/*/receipt.db*
+**/host/members/
 
 # Build and runtime output
 /target/

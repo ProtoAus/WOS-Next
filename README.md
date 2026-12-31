@@ -20,6 +20,11 @@ movement and chat. Use `leave` in the console to go offline. The default game
 and replay checker do not include the room transport. Rooms do not verify or
 submit runs.
 
+Separately, an [invitation-only live run test](rooms/README.md#live-run-test-linux)
+can share movement inputs for one Anubis main attempt with a trusted operator.
+It needs a different invitation and an explicit build option. There is no
+public leaderboard or automatic submission.
+
 ## Local replay experiment: main and standalone stages (Linux)
 
 The desktop and `wos-check` use the same native player step and course timer.

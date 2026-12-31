@@ -156,6 +156,15 @@ impl Ui {
         colour[3] = self.hud_bg_alpha;
         self.rect(x, y, w, h, CARD, colour);
     }
+    #[cfg(feature = "shadow")]
+    pub fn shadow_status(&mut self, text: &str) {
+        let x = self.screen[0] / 2.;
+        let y = (self.screen[1] * 0.12).max(132.);
+        let size = if self.screen[0] < 460. { 14. } else { 18. };
+        let w = self.width(size, text) + 32.;
+        self.card(x - w / 2., y - 7., w, size + 16.);
+        self.text(x, y + size * 0.9, size, INK, text, false, true);
+    }
     fn label(&mut self, x: f32, y: f32, size: f32, col: Colour, text: &str) {
         self.text(x, y, size, col, text, false, false)
     }

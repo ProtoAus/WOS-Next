@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Live run test** (optional Linux client). An invited player can share the inputs of one fresh Anubis main attempt with a trusted operator while keeping a local capture. Losing the connection leaves practice running. Normal rooms and offline play don't send these inputs. See [Live run test](rooms/README.md#live-run-test-linux).
+
 - **Invite friends to Anubis practice** (optional Linux build). See each other as coloured figures and type `say` in the console to chat. Run the room on one computer or a private LAN. The room shares poses and chat, not inputs or saves. You can keep surfing and recording if it goes offline. See [Practice rooms](rooms/README.md).
 
 - **Saves are exact after a restart too.** Until now a save made while the map was still pushing you could fly on differently after you had quit the game: 30 u/s instead of 3500 in the worst case. Saves you already have get this as well, if their recording is there.

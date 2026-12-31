@@ -11,11 +11,17 @@ publish = false
 
 [features]
 relay = ["dep:subtle", "dep:bytes"]
+shadow = ["tokio/net"]
 
 [[bin]]
 name = "room-relay"
 path = "src/bin/room-relay.rs"
 required-features = ["relay"]
+
+[[bin]]
+name = "shadow-player"
+path = "src/bin/shadow-player.rs"
+required-features = ["shadow"]
 
 [dependencies]
 bytes = { version = "1", optional = true }

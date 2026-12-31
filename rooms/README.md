@@ -116,6 +116,41 @@ For local-only testing omit both `--lan` options (including the IP in the
 invitation generator), bind the relay to `127.0.0.1:44033`, and use `--room`
 instead of `--lan-room`. An invitation cannot silently enable LAN mode.
 
+## Live run test (Linux)
+
+This separate experiment requires a **live test invitation** from an operator
+running a compatible receiver. It is not a room ticket, an account or a
+public score. The operator software is not part of this client release.
+Only participate if you trust the operator: they receive and can retain your
+movement inputs, arrival times and network address. The connection uses mutual
+TLS over QUIC. Don't share the invitation or place it in the checkout.
+
+From the repository root, build both components:
+
+```sh
+cargo build --release --locked --manifest-path rooms/Cargo.toml --features shadow --bin shadow-player
+cargo build --release --locked --manifest-path rooms/desktop/Cargo.toml --target-dir target --features shadow
+```
+
+Rebuild the second command after using `rooms/play.sh`, which builds the
+ordinary desktop in the same location. Use a private directory (`chmod 700`)
+containing `address`, `host.der`, `cert.der` and a private `key.der` (`chmod 600`).
+For an invitation on a trusted private IPv4 LAN:
+
+```sh
+python3 -B rooms/shadow.py check --lan "$HOME/live-invite"
+python3 -B rooms/shadow.py play --lan "$HOME/live-invite" "$HOME/attempt-1.wosc"
+```
+
+Omit `--lan` for loopback. `check` confirms admission without starting an
+attempt. `play` launches Anubis practice with factory settings and a new local
+capture filename. Input sharing starts when the game arms, **before** the
+course clock starts. Fly main in one go. A restart or lost link ends this
+live attempt, not practice. The local recorder can still save the next
+qualifying finish, even if it wasn't received live. After a finish, a sealed
+receipt means the operator saved the inputs, not that a replay passed. Ask
+the operator for the result. There is no automatic retry or reconnection.
+
 ## Development checks
 
 After fetching locked dependencies, `bash rooms/tools/test.sh` runs the

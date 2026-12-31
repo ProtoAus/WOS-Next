@@ -166,6 +166,8 @@ impl Drop for Recorder {
 
 #[derive(Default)]
 pub struct Recorder {
+    #[cfg(feature = "shadow")]
+    pub(crate) shadow: crate::shadow::Shadow,
     active: Option<Capture>,
     writer: Option<WriteJob>,
 }
@@ -190,6 +192,8 @@ impl Recorder {
             "Recording {route}. Restart to retry; the first finish saves the file."
         ));
         Ok(Self {
+            #[cfg(feature = "shadow")]
+            shadow: Default::default(),
             active: Some(Capture {
                 request,
                 rules,
@@ -207,16 +211,28 @@ impl Recorder {
             g.tick_with_view(c);
             return;
         };
+        #[cfg(feature = "shadow")]
+        if active.boundary != Some((g.hud_revision, g.ticks)) {
+            self.shadow.cancel(c);
+        }
         active.before_tick(g, c);
         let view = g.tick_with_view(c);
-        let elapsed_ticks = match active.sample(g, c, view) {
-            Ok(None) => return,
-            Ok(Some(t)) => t,
+        let outcome = match active.sample(g, c, view) {
+            Ok(outcome) => outcome,
             Err(e) => {
+                #[cfg(feature = "shadow")]
+                self.shadow.cancel(c);
                 active.interrupt(c, &e.to_string());
                 return;
             }
         };
+        #[cfg(feature = "shadow")]
+        if active.boundary.is_some()
+            && let Some(angles) = view
+        {
+            self.shadow.sample(c, angles, &g.cmd, outcome);
+        }
+        let Some(elapsed_ticks) = outcome else { return };
         let Capture {
             request: Request { route, path },
             inputs,
@@ -250,15 +266,23 @@ impl Recorder {
 
     #[inline]
     pub fn poll(&mut self, c: &mut Console) {
+        #[cfg(feature = "shadow")]
+        self.shadow.poll(c);
         if self.writer.as_ref().is_some_and(JoinHandle::is_finished) {
-            self.finish(c);
+            self.finish_writer(c);
         }
     }
 
     pub fn finish(&mut self, c: &mut Console) {
+        #[cfg(feature = "shadow")]
+        self.shadow.close(c);
         if self.active.take().is_some() {
             c.log("Capture stopped: unfinished");
         }
+        self.finish_writer(c);
+    }
+
+    fn finish_writer(&mut self, c: &mut Console) {
         if let Some(handle) = self.writer.take() {
             match handle.join() {
                 Ok(Ok(path)) => c.log(&format!("Capture written: {}", path.display())),
