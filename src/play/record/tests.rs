@@ -918,6 +918,44 @@ fn practice_stages_of_a_run_that_never_finished_count() {
     assert!(said.contains("unfinished"), "{said}");
 }
 
+/// The next stage's start box is where a stage of its own ends, and where the
+/// player may stand for as long as he likes.
+#[test]
+#[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
+fn practice_a_finished_stage_is_kept_once() {
+    let _guard = MOVER.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("once");
+    let mut c = Console::new("surf_anubis", false);
+    let mut g = game();
+    g.record.map = "surf_anubis".into();
+    g.record.dir = Some(dir.0.clone());
+    c.run("stage 1");
+    g.actions(&mut c);
+    let mut hand = Hand::new(0);
+    let over = |g: &Game| g.course.as_ref().unwrap().attempt().handed_over();
+    let mut waited = 0;
+    for _ in 0..300 {
+        hand.play(&mut g, &mut c, 0.02);
+        waited += u32::from(over(&g));
+        if waited > 0 && !over(&g) {
+            break;
+        }
+    }
+    assert!(waited > 2, "{waited}");
+    // And the stage after it has a recording of its own.
+    hand.play(&mut g, &mut c, 4.);
+    drop(g);
+    let found = files(&dir.0);
+    let legs = found
+        .iter()
+        .map(|p| Run::read(p).unwrap().time.unwrap().leg);
+    assert_eq!(legs.collect::<Vec<_>>(), [(0, 1), (0, 2)], "{found:?}");
+    for path in &found {
+        let said = game().check_run(path).unwrap();
+        assert!(!said.contains("unfinished"), "{said}");
+    }
+}
+
 /// A run of a minute; then the game is gone from one moment to the next.
 #[test]
 #[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]

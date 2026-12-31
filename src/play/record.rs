@@ -717,6 +717,9 @@ impl Game {
                 r.tape = Some(tape);
             }
         }
+        // The finish that led into this start box is kept already, whatever was
+        // put away above. Else it would be kept again for every tick in here.
+        r.finished |= next;
         r.since.push(&self.player, cmd);
         let Some(tape) = &mut r.tape else { return };
         if !wanted && !tape.mute {
