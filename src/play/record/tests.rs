@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::{
-    LIVE, LIVE_FILE,
+    Job, LIVE, LIVE_FILE, Said, ToSave,
     check::{Replay, Seen},
     file::{Item, Pace, Run, Split, Time, name},
     own,
@@ -10,7 +10,10 @@ use crate::{
     console::Console,
     course::{Attempt, Course, Kind, display_tests::walk},
     input::Input,
-    play::{Game, MAP, MOVER, Player, saves::file::Head},
+    play::{
+        Game, MAP, MOVER, Player,
+        saves::{Line, file::Head},
+    },
     scene::{V, add, dot, scale},
     video::Event,
 };
@@ -213,6 +216,24 @@ fn noise(run: &mut Run, seed: u64, n: usize) {
     }
 }
 
+/// A save with this recording and an empty line.
+fn to_save(run: Run, dir: &std::path::Path, id: u32, over: Option<bool>) -> Job {
+    Job::Save(Box::new(ToSave {
+        ticket: id.into(),
+        dir: dir.to_owned(),
+        id,
+        map: "surf_test".into(),
+        head: Head {
+            tape: Some((run.data.len(), run.ticks)),
+            spare: over == Some(false),
+            ..run.start
+        },
+        line: Line::default(),
+        run: Some(run),
+        over,
+    }))
+}
+
 #[test]
 fn long_recordings_share_their_pieces_and_leave_none_behind() {
     let dir = Folder::new("parts");
@@ -225,11 +246,11 @@ fn long_recordings_share_their_pieces_and_leave_none_behind() {
     let mut run = sample();
     let all = |run: &Run| run.data.since(0);
     // Short: everything in its own file.
-    w.send(super::Job::Save(run.clone(), at(1)));
+    w.send(to_save(run.clone(), &dir.0, 1, None));
     let mut kept = vec![(1, all(&run))];
     for n in 2..=5 {
         noise(&mut run, n.into(), 3);
-        w.send(super::Job::Save(run.clone(), at(n)));
+        w.send(to_save(run.clone(), &dir.0, n, None));
         kept.push((n, all(&run)));
         w.finish();
         assert_eq!(parts(), 3 * (n as usize - 1), "after {n}");
@@ -237,18 +258,18 @@ fn long_recordings_share_their_pieces_and_leave_none_behind() {
     // Another way on from the third one.
     let mut other = Run::read(&at(3)).unwrap();
     noise(&mut other, 99, 1);
-    w.send(super::Job::Save(other.clone(), at(6)));
+    w.send(to_save(other.clone(), &dir.0, 6, None));
     kept.push((6, all(&other)));
     w.finish();
     assert_eq!(parts(), 13);
     // The same in another folder: other names of the same files.
     let more = dir.0.join("more");
-    w.send(super::Job::Save(other.clone(), more.join("1.run")));
+    w.send(to_save(other.clone(), &more, 1, None));
     w.finish();
     let there = fs::read_dir(more.join("parts")).unwrap().flatten();
     let names = there.map(|e| std::os::unix::fs::MetadataExt::nlink(&e.metadata().unwrap()));
     assert_eq!(names.collect::<Vec<_>>(), [2; 7]);
-    assert_eq!(Run::parts(&more.join("1.run")).unwrap().len(), 7);
+    assert_eq!(Run::parts(&more.join("0001.run")).unwrap().len(), 7);
     fs::remove_dir_all(more).unwrap();
     let size = |n| fs::metadata(at(n)).unwrap().len();
     assert!((2..=6).all(|n| size(n) < 4096), "only lists");
@@ -258,23 +279,104 @@ fn long_recordings_share_their_pieces_and_leave_none_behind() {
     }
     // Each goes with the last one that needs it, whatever the order.
     for (gone, left) in [(4, 13), (5, 7), (3, 7), (2, 7)] {
-        w.send(super::Job::Remove(at(gone)));
+        w.send(Job::Forget(dir.0.clone(), vec![(gone, false)]));
         w.finish();
         assert_eq!(parts(), left, "without {gone}");
     }
     assert_eq!(Run::read(&at(6)).unwrap().data.since(0), all(&other));
     // Saved over by something short.
-    w.send(super::Job::Save(sample(), at(6)));
+    w.send(to_save(sample(), &dir.0, 6, Some(false)));
     w.finish();
-    assert!(!dir.0.join("parts").exists());
+    assert!(!dir.0.join("parts").exists() && !at(6).exists());
+    assert_eq!(Run::read(&dir.0.join("0006b.run")).unwrap().ticks, 3262);
     // One is missing: an error, and never another run in its place.
-    w.send(super::Job::Save(other.clone(), at(7)));
+    w.send(to_save(other.clone(), &dir.0, 7, None));
     w.finish();
     drop((run, other));
     let name = Run::parts(&at(7)).unwrap().remove(2);
     fs::remove_file(dir.0.join("parts").join(name)).unwrap();
     let error = Run::read(&at(7)).err().unwrap().to_string();
     assert!(error.contains("missing"), "{error}");
+}
+
+/// The power goes at every single step of writing a save: whenever it does, the
+/// one from before or the new one is there with all it needs.
+#[test]
+fn a_save_is_whole_or_not_there_whenever_the_power_goes() {
+    use super::file::disk::ENDS;
+    use crate::play::saves::{self, file as save};
+    let dir = Folder::new("power");
+    let mut w = super::writer::Writer::default();
+    let (mut one, mut two) = (sample(), sample());
+    noise(&mut one, 1, 2);
+    two.data = one.data.clone();
+    noise(&mut two, 2, 1);
+    let find = |id| -> Option<usize> {
+        let head = save::head(&saves::path(&dir.0, id), "surf_test").ok()?;
+        let run = Run::read(&saves::tape_path(&dir.0, id, head.spare)).unwrap();
+        assert_eq!((run.data.len(), run.ticks), head.tape.unwrap());
+        // Every byte can be read, not only counted.
+        Some(run.data.since(0).len())
+    };
+    let [first, second] = [&one, &two].map(|r| r.data.len());
+    let (mut kept, mut done, mut steps) = (0, 0, 0);
+    for step in 0.. {
+        // A new one, and one written over an older one.
+        for n in ["parts", "0001.save", "0001.run", "0001b.run"] {
+            let _ = fs::remove_dir_all(dir.0.join(n));
+            let _ = fs::remove_file(dir.0.join(n));
+        }
+        w.send(to_save(one.clone(), &dir.0, 1, None));
+        w.finish();
+        assert_eq!(find(1), Some(first));
+        let _ = fs::remove_file(saves::path(&dir.0, 2));
+        while w.done().is_some() {}
+        ENDS.lock().unwrap().push((dir.0.clone(), step));
+        w.send(to_save(two.clone(), &dir.0, 1, Some(false)));
+        w.send(to_save(two.clone(), &dir.0, 2, None));
+        w.finish();
+        let left = ENDS.lock().unwrap().pop().unwrap().1;
+        let said = std::iter::from_fn(|| w.done()).map(|s| match s {
+            Said::Saved(id, done) => (id, done.is_ok()),
+            _ => panic!("another job"),
+        });
+        for (id, good) in said {
+            let there = find(id as u32);
+            // Never "saved" before it is.
+            assert!(!good || there == Some(second), "{id}, step {step}");
+            assert!(id == 2 || [Some(first), Some(second)].contains(&there));
+            assert!(id == 1 || [None, Some(second)].contains(&there));
+            kept += u32::from(there == Some(first));
+            done += u32::from(good);
+        }
+        if left > 0 {
+            steps = step;
+            break;
+        }
+    }
+    assert!(steps > 12 && kept > 5 && done > 5, "{steps} {kept} {done}");
+    assert!(!saves::tape_path(&dir.0, 1, false).exists());
+    // What a cut left behind goes, once it is old. What is in use stays.
+    let orphan = saves::tape_path(&dir.0, 9, false);
+    let other = dir.0.join("009.run");
+    for path in [&orphan, &saves::tape_path(&dir.0, 1, false), &other] {
+        one.write(path).unwrap();
+    }
+    let sweep = |w: &mut super::writer::Writer| {
+        w.send(Job::Sweep(dir.0.clone()));
+        w.finish();
+    };
+    sweep(&mut w);
+    assert!(orphan.exists(), "it may be written right now");
+    for e in fs::read_dir(&dir.0).unwrap().flatten() {
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(9000);
+        let file = fs::File::open(e.path()).unwrap();
+        file.set_modified(then).unwrap();
+    }
+    sweep(&mut w);
+    assert!(!orphan.exists() && !saves::tape_path(&dir.0, 1, false).exists());
+    assert!(other.exists(), "not a name of ours");
+    assert_eq!([find(1), find(2)], [Some(second); 2]);
 }
 
 #[test]
@@ -297,7 +399,7 @@ fn leftover_pieces_go_but_never_those_that_may_be_needed() {
     let stays = [age("abc-3", 5), age("holiday.txt", 9000)];
     let sweep = || {
         let mut w = super::writer::Writer::default();
-        w.send(super::Job::Sweep(dir.0.clone()));
+        w.send(Job::Sweep(dir.0.clone()));
         w.finish();
     };
     // Nobody can say what a damaged one needs.
@@ -922,10 +1024,10 @@ fn the_last_copy_of_a_run_stays_when_nothing_else_could_be_written() {
     fs::write(&no, "").unwrap();
     let mut w = super::writer::Writer::default();
     for good in [false, true] {
-        w.send(super::Job::Live(Some(sample()), live.clone()));
+        w.send(Job::Live(Some(sample()), live.clone()));
         let to = if good { &dir.0 } else { &no };
-        w.send(super::Job::Keep(sample(), Some(to.clone())));
-        w.send(super::Job::Live(None, live.clone()));
+        w.send(Job::Keep(sample(), Some(to.clone())));
+        w.send(Job::Live(None, live.clone()));
         w.finish();
         assert_eq!(live.exists(), !good);
     }
@@ -933,15 +1035,18 @@ fn the_last_copy_of_a_run_stays_when_nothing_else_could_be_written() {
     // said once.
     fs::write(&live, "theirs").unwrap();
     let theirs = own(&dir.0).unwrap();
+    while w.done().is_some() {}
     for _ in 0..3 {
-        w.send(super::Job::Live(Some(sample()), live.clone()));
+        w.send(Job::Live(Some(sample()), live.clone()));
     }
-    w.send(super::Job::Live(None, live.clone()));
+    w.send(Job::Live(None, live.clone()));
     let mut said = vec![];
     while said.is_empty() {
         said.extend(w.done());
     }
-    let text = said.remove(0).err().unwrap();
+    let Said::Failed(text) = said.remove(0) else {
+        panic!("no word of it");
+    };
     assert!(text.contains("another game"), "{text}");
     w.finish();
     assert_eq!(fs::read(&live).unwrap(), b"theirs");

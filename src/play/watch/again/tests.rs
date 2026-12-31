@@ -10,6 +10,10 @@ use crate::{
             tests::{Folder, Hand, game},
         },
     },
+    replay::{
+        Move,
+        flight::{self, controls},
+    },
     video::Event,
 };
 use std::time::Duration;
@@ -125,6 +129,9 @@ fn practice_back_in_the_own_run_and_on_from_there() {
     // Only a save of it: the viewer stays, to the bit where it was.
     let picture = (state(&g.player), clock(&g), w.at);
     act(&mut g, &mut c, "viewer save");
+    assert!(note(&g).starts_with("Saving #1"));
+    g.record.writer.finish();
+    g.new_times(&mut c);
     assert!(note(&g).starts_with("Saved #1"));
     shown(&mut g, &mut c);
     let w = g.watch.as_ref().unwrap();
@@ -348,6 +355,204 @@ fn practice_any_recording_can_be_played_on() {
             sound(&mut g, 2);
         }
     }
+}
+
+/// The whole course as a new start of the game has it. The world is another one
+/// each time: nothing but the files is left of the time before.
+fn start_game(dir: &Folder) -> (Game, Console) {
+    let map = "surf_anubis";
+    let mut g = Game::new(crate::pack::MAP, None).unwrap();
+    g.points = crate::maps::viewpoints(&crate::maps::open(map).unwrap()).unwrap();
+    let maps = crate::paths::maps();
+    g.course = Some(crate::course::Course::load(&maps, map).unwrap());
+    g.saves.open_in(map, &dir.0.join("saves"));
+    g.enable_history().unwrap();
+    g.record.open(map, false);
+    g.record.dir = Some(dir.0.join("runs"));
+    g.record.map_bytes = g.saves.map_bytes;
+    g.place(0, 1, false).unwrap();
+    (g, Console::new(map, false))
+}
+fn quit(mut g: Game) {
+    g.record.writer.finish();
+}
+fn control(g: &mut Game, c: &mut Console, m: Move) {
+    controls(c, m);
+    [g.player.pitch, g.player.yaw] = m.view();
+    g.tick(c);
+}
+/// Everything of a moment that a tick, a picture or the timer knows.
+fn moment(g: &Game) -> ([u32; 10], String) {
+    let a = g.course.as_ref().unwrap().attempt();
+    (state(&g.player), a.text())
+}
+
+/// On a ramp, or the map still owes a push: a position says least about these.
+fn hard(g: &Game) -> bool {
+    g.player.boarding != 0 || !crate::play::record::carried().1
+}
+
+/// Saved in the middle of something, quit, begun again, back to before it and
+/// another way, quit again, and on to the finish: every tick is the one of the
+/// same run without a break, and its input alone leads to the same time.
+/// `off`: where the first evening leaves the way, and by how much it turns.
+fn evenings(
+    name: &str,
+    start: &dyn Fn(&Folder) -> (Game, Console),
+    way: &[Move],
+    off: usize,
+    turn: f32,
+) -> Vec<u8> {
+    let dir = Folder::new(name);
+    // In one go.
+    let (mut g, mut c) = start(&dir);
+    let mut one = vec![];
+    for &m in way {
+        control(&mut g, &mut c, m);
+        one.push(moment(&g));
+    }
+    let whole = g.record.last_kept.take().expect("it reaches the finish");
+    assert!(whole.lead.is_some());
+    quit(g);
+
+    // The first evening: a bit off the line.
+    let (mut g, mut c) = start(&dir);
+    way[..off].iter().for_each(|m| control(&mut g, &mut c, *m));
+    let mut i = off;
+    while i < off + 15 || !hard(&g) {
+        control(&mut g, &mut c, way[i].turned(turn));
+        i += 1;
+    }
+    act(&mut g, &mut c, "sl_save");
+    let saved = moment(&g);
+    assert!(!one.contains(&saved), "it is another way");
+    let after = 40;
+    let future = |g: &mut Game, c: &mut Console| {
+        let fly = way[i..i + after].iter().map(|m| {
+            control(g, c, m.turned(turn));
+            moment(g)
+        });
+        fly.collect::<Vec<_>>()
+    };
+    let seen = future(&mut g, &mut c);
+    quit(g);
+
+    // The second one: it goes on from there, then back to before the mistake.
+    let (mut g, mut c) = start(&dir);
+    act(&mut g, &mut c, "sl_load");
+    assert_eq!(moment(&g), saved);
+    assert_eq!(future(&mut g, &mut c), seen);
+    rewind(&mut g, &mut c);
+    let w = g.watch.as_mut().unwrap();
+    w.seek(w.at - (i + after - off) as f64 - 5.);
+    shown(&mut g, &mut c);
+    act(&mut g, &mut c, "viewer go");
+    let go = one.iter().position(|m| *m == moment(&g));
+    let go = go.expect("a moment of the run in one go") + 1;
+    assert!(go < off);
+    let mut i = go;
+    while i < off + 20 || !hard(&g) {
+        control(&mut g, &mut c, way[i]);
+        assert_eq!(moment(&g), one[i], "tick {i} of the second evening");
+        i += 1;
+    }
+    act(&mut g, &mut c, "sl_save");
+    quit(g);
+
+    // The third one.
+    let (mut g, mut c) = start(&dir);
+    act(&mut g, &mut c, "sl_load");
+    for i in i..way.len() {
+        control(&mut g, &mut c, way[i]);
+        assert_eq!(moment(&g), one[i], "tick {i} of the third evening");
+    }
+    let broken = g.record.last_kept.take().expect("the same finish");
+    let [a, b] = [&whole, &broken].map(|r| r.time.unwrap());
+    assert_eq!((a.kind, b.kind), (Kind::Clean, Kind::Segmented));
+    assert_eq!(a.seconds, b.seconds);
+    // What was left behind is as good as ever.
+    act(&mut g, &mut c, "sl_load 1");
+    assert_eq!(moment(&g), saved);
+    act(&mut g, &mut c, "sl_load 1");
+    let [a, b] = [whole, broken].map(|run| {
+        // As a file, like anybody else's.
+        let path = dir.0.join("one.run");
+        run.write(&path).unwrap();
+        g.export(Run::read(&path).unwrap()).unwrap()
+    });
+    // The first load is on the part that was taken back.
+    assert_eq!((a.segments, b.segments), (1, 3));
+    assert!(a.tape.inputs == b.tape.inputs, "the same line of input");
+    assert_eq!(a.tape.inputs.len(), way.len());
+    assert_eq!(a.tape.elapsed_ticks, b.tape.elapsed_ticks);
+    quit(g);
+    let bytes = b.tape.encode().unwrap();
+    #[cfg(feature = "checker")]
+    if name == "evenings" {
+        use wosnext::{checker::Checker, commands::Tape};
+        let mut checker = Checker::open(&crate::paths::maps()).unwrap();
+        let tape = Tape::decode(&bytes).unwrap();
+        let done = checker.verify_observed(&tape, |i, _, p, course| {
+            let now = (state(p), course.attempt().text());
+            assert_eq!(now, one[i], "checked tick {i}");
+            Ok(())
+        });
+        assert_eq!(done.unwrap().elapsed_ticks, tape.elapsed_ticks);
+    }
+    bytes
+}
+
+#[test]
+#[ignore = "requires local Anubis fixtures, zones, approach and private movement QA pack"]
+fn practice_a_run_over_three_evenings_is_the_run_in_one_go() {
+    let _guard = MOVER.lock().unwrap_or_else(|e| e.into_inner());
+    // The wait is longer than a recording keeps.
+    let mut way = vec![flight::IDLE; 900];
+    way.extend(flight::main().unwrap());
+    let bytes = evenings("evenings", &start_game, &way, 2300, 1.5);
+    // For whoever checks files like it, on this computer only.
+    if let Some(path) = std::env::var_os("WOS_EXPORT_FIXTURE") {
+        let mut file = std::fs::File::create_new(path).unwrap();
+        std::io::Write::write_all(&mut file, &bytes).unwrap();
+    }
+}
+
+/// The map's boosts are all far from the way through the main course, so this
+/// one is a short course through one of them.
+#[test]
+#[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
+fn practice_three_evenings_with_a_save_in_the_middle_of_a_boost() {
+    let _guard = MOVER.lock().unwrap_or_else(|e| e.into_inner());
+    let bsp = std::fs::read(crate::maps::find("surf_anubis").unwrap().1).unwrap();
+    let [x, y, z] = crate::play::saves::tests::pushes(&bsp)[2];
+    // Out of the start at once, and half a second later down into the boost.
+    let from = [x - 335., y, z + 20.];
+    let start = |dir: &Folder| {
+        let (mut g, c) = start_game(dir);
+        let above = [from[0] + 35., y, z + 380.];
+        g.points = vec![
+            ("hall".into(), above, [0.; 3]),
+            ("hall2".into(), above, [0.; 3]),
+        ];
+        g.course = Some(walk(from, from[0] + 900., "hall"));
+        g.place(0, 1, false).unwrap();
+        (g, c)
+    };
+    let mut way = vec![flight::IDLE.forward(); 400];
+    // Up to its finish.
+    let dir = Folder::new("boost-length");
+    let (mut g, mut c) = start(&dir);
+    let mut boost = None;
+    let end = way.iter().enumerate().position(|(i, &m)| {
+        control(&mut g, &mut c, m);
+        if !crate::play::record::carried().1 {
+            boost.get_or_insert((i, g.player.pos, g.player.vel));
+        }
+        g.course.as_ref().unwrap().finished()
+    });
+    quit(g);
+    way.truncate(end.expect("it reaches the finish") + 1);
+    evenings("boost", &start, &way, boost.unwrap().0 - 20, 20.);
 }
 
 #[test]

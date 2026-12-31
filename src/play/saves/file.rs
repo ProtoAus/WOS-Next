@@ -5,7 +5,7 @@ use super::{Line, line::POINTS};
 use crate::{
     course::{Attempt, Kind},
     pack::*,
-    play::Player,
+    play::{Player, record::file::put},
     scene::V,
 };
 use std::{
@@ -34,6 +34,9 @@ pub struct Head {
     pub carried: Option<Carried>,
     /// Bytes and ticks of the recording up to here, in a file beside this one.
     pub tape: Option<(usize, u32)>,
+    /// That file has the second of its two names. A save written over an older
+    /// one takes the other name: until it is whole, the older one is.
+    pub spare: bool,
     pub(in crate::play) seen: u8,
 }
 
@@ -79,6 +82,9 @@ impl Head {
         }
         if let Some((bytes, ticks)) = self.tape {
             out.push_str(&format!("tape {bytes} {ticks}\n"));
+            if self.spare {
+                out.push_str("name b\n");
+            }
         }
         out
     }
@@ -123,9 +129,25 @@ impl Head {
                 let (bytes, ticks) = v.split_once(' ').ok_or_else(bad)?;
                 self.tape = Some((bytes.parse()?, ticks.parse()?));
             }
+            "name" => self.spare = v == "b",
             _ => {}
         }
         Ok(())
+    }
+
+    /// Whether this is the very moment that was saved: every bit of the pose,
+    /// and the timer. What the run is worth may have changed since.
+    pub fn same(&self, p: &Player, a: Option<Attempt>) -> bool {
+        let numbers = |p: &Player| {
+            let [x, y, z] = p.pos;
+            let [u, v, w] = p.vel;
+            [x, y, z, u, v, w, p.pitch, p.yaw, p.eye].map(f32::to_bits)
+        };
+        let stands = |p: &Player| [p.grounded, p.ducked].map(|x| x != 0);
+        let timer = |a: Option<Attempt>| a.map(|a| a.text());
+        numbers(&self.player) == numbers(p)
+            && stands(&self.player) == stands(p)
+            && timer(self.attempt) == timer(a)
     }
 
     /// Every line a load cannot do without was there.
@@ -146,13 +168,19 @@ pub fn write(path: &Path, map: &str, h: &Head, line: &Line) -> Result<()> {
     )?;
     out.extend(breaks.iter().flat_map(|b| b.to_le_bytes()));
     out.extend(line.points.iter().flatten().flat_map(|x| x.to_le_bytes()));
-    // Never leave half a save under the real name.
-    let tmp = path.with_extension("tmp");
-    let done = fs::write(&tmp, out).and_then(|()| fs::rename(&tmp, path));
-    if done.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    Ok(done?)
+    Ok(put(path, &out)?)
+}
+/// Which name its recording has, whatever map it is of. None: not a save.
+pub fn spare(path: &Path) -> Option<bool> {
+    let mut start = vec![];
+    let file = fs::File::open(path).ok()?;
+    file.take(HEAD).read_to_end(&mut start).ok()?;
+    let text = String::from_utf8_lossy(&start);
+    let mut lines = text.lines();
+    (lines.next()? == MAGIC).then(|| {
+        let head = lines.take_while(|l| !l.starts_with("line "));
+        head.into_iter().any(|l| l == "name b")
+    })
 }
 
 fn parse(path: &Path, map: &str, whole: bool) -> Result<(Head, Line)> {

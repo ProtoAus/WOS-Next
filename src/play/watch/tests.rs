@@ -582,3 +582,52 @@ fn preparing_uses_what_a_frame_limit_leaves() {
     assert_eq!(super::share(ms(16.), ms(16.)), ms(12.));
     assert_eq!(super::share(ms(100.), ms(96.)), ms(25.));
 }
+
+/// Saves all through a long run, some of them deleted, and another way on from
+/// an early one: after a restart every one that is left is exact.
+#[test]
+#[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
+fn practice_every_save_of_a_long_run_is_exact_after_a_restart() {
+    let _guard = MOVER.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = crate::play::record::tests::Folder::new("long-saves");
+    let begin = || {
+        let mut g = game();
+        g.saves.open_in("surf_anubis", &dir.0.join("saves"));
+        g.record.open("surf_anubis", false);
+        g.enable_history().unwrap();
+        let lap = Lap::new(&mut g, 1000);
+        (g, lap, Console::new("surf_anubis", false))
+    };
+    let now = |g: &Game| {
+        (
+            state(&g.player),
+            g.course.as_ref().unwrap().attempt().text(),
+        )
+    };
+    let (mut g, mut lap, mut c) = begin();
+    g.restart();
+    let mut made = vec![];
+    for i in 0..24 {
+        if i == 16 {
+            act(&mut g, &mut c, "sl_load 3");
+        }
+        lap.go(&mut g, &mut c, 47, |_| {});
+        act(&mut g, &mut c, "sl_save");
+        made.push(now(&g));
+    }
+    // From the back: the numbers of the ones before stay.
+    for i in [20, 13, 7, 2] {
+        act(&mut g, &mut c, &format!("sl_del {i}"));
+        made.remove(i - 1);
+    }
+    g.record.writer.finish();
+    drop(g);
+    let (mut g, _, mut c) = begin();
+    assert_eq!(g.saves.list.len(), made.len());
+    for (i, was) in made.iter().enumerate() {
+        act(&mut g, &mut c, &format!("sl_load {}", i + 1));
+        let (note, bad) = g.saves.note().unwrap();
+        assert!(!bad && note.ends_with("u/s"), "{note}");
+        assert_eq!(now(&g), *was, "save {}", i + 1);
+    }
+}

@@ -4,6 +4,7 @@
 pub use super::data::Spot;
 use super::{
     data::{self, Data, Piece},
+    export::Lead,
     snap::Snap,
 };
 use crate::{
@@ -195,6 +196,26 @@ pub fn rules(c: &Cmd) -> [f32; 9] {
         c.maxvelocity,
         c.noclipspeed,
     ]
+}
+
+/// Forward, side, up, and bits for jump, duck and walk.
+pub fn held(c: &Cmd) -> ([f32; 3], u8) {
+    let keys = [c.jump, c.duck, c.walk];
+    let on = |bits, (i, &on): (usize, &i32)| bits | (u8::from(on != 0) << i);
+    let bits = keys.iter().enumerate().fold(0, on);
+    ([c.forward, c.side, c.up], bits)
+}
+pub fn moves(cmd: &mut Cmd, [forward, side, up]: [f32; 3], bits: u8) {
+    (cmd.forward, cmd.side, cmd.up) = (forward, side, up);
+    [cmd.jump, cmd.duck, cmd.walk] = [0, 1, 2].map(|i| i32::from(bits >> i & 1));
+}
+/// All of a short piece.
+pub fn items(bytes: &[u8]) -> impl Iterator<Item = Result<Item>> {
+    let mut r = Reader(bytes);
+    std::iter::from_fn(move || {
+        let more = !r.0.is_empty();
+        more.then(|| r.item().ok_or_else(|| "damaged recording".into()))
+    })
 }
 
 fn varint(out: &mut Vec<u8>, mut n: u64) {
@@ -453,6 +474,8 @@ pub struct Run {
     /// Moments to begin showing it from, in order. Nothing that checks a run
     /// ever begins at one.
     pub snaps: Vec<Arc<Snap>>,
+    /// How the last restart leads to its start. None: nobody can say.
+    pub lead: Option<Lead>,
     pub data: Data,
 }
 
@@ -487,6 +510,8 @@ struct Header {
     inside: usize,
     parts: Vec<Part>,
     all: usize,
+    /// How long its lead is, and how long packed.
+    lead: (usize, usize),
 }
 
 impl Run {
@@ -601,26 +626,29 @@ impl Run {
         let mut text = self.text(connected);
         let mut body = vec![];
         let sealed = self.data.pieces();
-        let long = sealed.iter().map(|p| p.pack().len()).sum::<usize>() > WHOLE;
-        let mut add = |len: usize, bytes: &[u8], name: Option<&str>| {
-            if name.is_none() {
-                body.extend(bytes);
+        let sizes = sealed.iter().map(|p| p.packed());
+        let sizes = sizes.collect::<Result<Vec<_>>>()?;
+        let long = sizes.iter().sum::<usize>() > WHOLE;
+        for (p, size) in sealed.iter().zip(sizes) {
+            let mut name = "-";
+            if let Some(dir) = parts.filter(|_| long && size >= SMALL) {
+                name = &p.name;
+                store(p, size, &dir.join(name))?;
+            } else {
+                body.extend(&*p.pack()?);
             }
-            let name = name.unwrap_or("-");
-            writeln!(text, "part {name} {len} {}", bytes.len()).unwrap();
-        };
-        for p in sealed {
-            let bytes = p.pack();
-            let own = parts.filter(|_| long && bytes.len() >= SMALL);
-            if let Some(dir) = own {
-                store(p, &bytes, &dir.join(&p.name))?;
-            }
-            add(p.len, &bytes, own.map(|_| &p.name[..]));
+            writeln!(text, "part {name} {} {size}", p.len).unwrap();
         }
         let rest = self.data.rest();
         if !rest.is_empty() {
             let packed = crate::zstd::pack(rest);
-            add(rest.len(), packed.as_deref().unwrap_or(rest), None);
+            let bytes = packed.as_deref().unwrap_or(rest);
+            body.extend(bytes);
+            writeln!(text, "part - {} {}", rest.len(), bytes.len()).unwrap();
+        }
+        if let Some(lead) = &self.lead {
+            writeln!(text, "lead {}", lead.text()?).unwrap();
+            body.extend(&*lead.data.pack()?);
         }
         writeln!(text, "data {}", body.len()).unwrap();
         let mut out = text.into_bytes();
@@ -634,7 +662,9 @@ impl Run {
             info.is_file() && info.len() <= (LONGEST + TEXT) as u64,
             "not a run recording",
         )?;
-        Self::parse(&fs::read(path)?, Some(&path.with_file_name(PARTS)))
+        let run = Self::parse(&fs::read(path)?, Some(&path.with_file_name(PARTS)))?;
+        run.data.fetch();
+        Ok(run)
     }
 
     /// Everything but the input, and how much of that there is: for a list.
@@ -684,24 +714,17 @@ impl Run {
                 None => {
                     let (piece, rest) = inside.split_at(p.packed);
                     inside = rest;
-                    Piece::stored(None, p.len, piece.to_vec())
+                    Piece::stored(p.len, piece.to_vec())
                 }
-                Some(name) => match Piece::known(name).filter(|k| k.len == p.len) {
-                    Some(piece) => piece,
-                    None => {
-                        let missing = "a part of this recording is missing";
-                        let path = dir.ok_or(missing)?.join(name);
-                        let info = fs::symlink_metadata(&path).map_err(|_| missing)?;
-                        check(
-                            info.is_file() && info.len() == p.packed as u64,
-                            "cut or changed recording",
-                        )?;
-                        let bytes = fs::read(&path)?;
-                        Piece::stored(Some((name, path)), p.len, bytes)
-                    }
-                },
+                Some(name) => {
+                    let dir = dir.ok_or("a part of this recording is missing")?;
+                    Piece::open(name, dir.join(name), p.len, p.packed)?
+                }
             };
             run.data.push(piece);
+        }
+        if let Some(lead) = run.lead.as_mut().filter(|_| h.lead.0 > 0) {
+            lead.data = Piece::stored(h.lead.0, inside.to_vec());
         }
         Ok(run)
     }
@@ -709,6 +732,7 @@ impl Run {
     fn lines(bytes: &[u8]) -> Result<Header> {
         let mut run = Self::default();
         let mut parts = Vec::<Part>::new();
+        let mut lead = (0, 0);
         let mut mapped = false;
         let mut version = None;
         let mut at = 0;
@@ -774,12 +798,16 @@ impl Run {
                     run.snaps.extend(next.map(Arc::new));
                 }
                 "part" => parts.push(Part::parse(v).ok_or_else(bad)?),
+                "lead" if version == MAGIC => {
+                    let (what, len, packed) = Lead::parse(v).ok_or_else(bad)?;
+                    (run.lead, lead) = (Some(what), (len, packed));
+                }
                 "data" => {
                     let inside = v.parse::<usize>()?;
                     let own = parts.iter().filter(|p| p.name.is_none());
                     let (all, listed) = if version == MAGIC {
                         let all = parts.iter().map(|p| p.len).sum::<usize>();
-                        (all, own.map(|p| p.packed).sum())
+                        (all, own.map(|p| p.packed).sum::<usize>() + lead.1)
                     } else {
                         parts.clear();
                         (inside, inside)
@@ -807,6 +835,7 @@ impl Run {
                         inside,
                         parts,
                         all,
+                        lead,
                     });
                 }
                 _ => run.start.line(k, v)?, // or a later version's extra
@@ -822,41 +851,78 @@ impl Run {
 }
 
 /// Never half a file under the real name.
-fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    // Not the name the save itself uses, which may be written right now.
+    disk::step(path)?;
     let tmp = path.with_added_extension("tmp");
     // On the disk before it gets the name: the whole computer may crash.
     let done = fs::File::create(&tmp)
         .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
         .and_then(|()| fs::rename(&tmp, path));
-    if done.is_err() {
+    if done.is_err() && disk::step(path).is_ok() {
         let _ = fs::remove_file(&tmp);
     }
     done
 }
+/// Names are on the disk as well after this, not only what is in the files.
+pub fn settle(dir: &Path) -> std::io::Result<()> {
+    disk::step(dir)?;
+    // Where a folder cannot be opened, the system looks after that itself.
+    match fs::File::open(dir) {
+        Ok(dir) if cfg!(unix) => dir.sync_all(),
+        _ => Ok(()),
+    }
+}
+
+/// A test takes the disk away here: from some step on nothing works any more in
+/// a folder, or it is full for a while.
+pub mod disk {
+    use std::{io::Result, path::Path};
+    #[cfg(not(test))]
+    pub fn step(_: &Path) -> Result<()> {
+        Ok(())
+    }
+    #[cfg(test)]
+    pub static ENDS: std::sync::Mutex<Vec<(std::path::PathBuf, u32)>> =
+        std::sync::Mutex::new(vec![]);
+    #[cfg(test)]
+    pub fn step(path: &Path) -> Result<()> {
+        let mut ends = ENDS.lock().unwrap();
+        let end = ends.iter_mut().find(|(dir, _)| path.starts_with(dir));
+        match end.map(|(_, left)| left) {
+            Some(0) => Err(std::io::Error::other("no space left")),
+            Some(left) => {
+                *left -= 1;
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+}
+
 /// Once: a piece never changes. For the same reason one that is in another
 /// folder already takes no more room: both are names of one file.
-fn store(piece: &Piece, bytes: &[u8], path: &Path) -> std::io::Result<()> {
+fn store(piece: &Piece, size: usize, path: &Path) -> Result<()> {
     let there = || {
         let info = fs::symlink_metadata(path);
-        info.is_ok_and(|i| i.is_file() && i.len() == bytes.len() as u64)
+        info.is_ok_and(|i| i.is_file() && i.len() == size as u64)
     };
     if there() {
         return Ok(());
     }
-    let mut home = piece.home.lock().unwrap();
-    if let Some((home, dir)) = home.as_ref().zip(path.parent()) {
+    let home = piece.home.lock().unwrap().clone();
+    if let Some((home, dir)) = home.zip(path.parent()) {
+        disk::step(path)?;
         fs::create_dir_all(dir)?;
         if fs::hard_link(home, path).is_ok() && there() {
             // As new for a sweep, until something in this folder names it.
-            return fs::File::open(path)?.set_modified(SystemTime::now());
+            return Ok(fs::File::open(path)?.set_modified(SystemTime::now())?);
         }
     }
-    put(path, bytes)?;
-    *home = Some(path.to_owned());
+    put(path, &piece.pack()?)?;
+    *piece.home.lock().unwrap() = Some(path.to_owned());
     Ok(())
 }
 

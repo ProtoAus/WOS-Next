@@ -46,6 +46,22 @@ rule change or automatic return to the start interrupts that attempt. A fresh
 restart discards abandoned commands. It never joins attempts across saves.
 Stages 1 and 2 end on handover, stage 3 and main at the course finish.
 
+A finished run from the regular recorder can be checked as well, also one with
+saves and rewinds in it, flown over several days:
+
+```sh
+./target/release/wosnext --export-run runs/surf_anubis/NAME.run run.wosc
+./target/release/wos-check maps run.wosc
+```
+
+The new file holds only the commands that led to the finish, from the last
+restart on, in one unbroken line. It is written only if that line, flown in one
+go, gives the recorded run tick for tick. The command prints the route, the
+ticks and the number of parts the run was flown in. That number is a label, the
+checker does not prove it. It refuses a run that does not begin at a restart
+(or more than about ten minutes after one), one where the map sent you back to
+the start since, one with a stage retry inside, and one from another movement.
+
 The 60,000-command limit includes time before departure (15 minutes per try).
 These opt-in developer fixtures contain movement and view commands and are
 separate from the regular practice recorder and `.run` saves. Keep them private.

@@ -173,9 +173,8 @@ impl Replay {
                 }
                 Seen::Tick
             }
-            Item::Moves([forward, side, up], bits) => {
-                (cmd.forward, cmd.side, cmd.up) = (forward, side, up);
-                [cmd.jump, cmd.duck, cmd.walk] = [0, 1, 2].map(|i| i32::from(bits >> i & 1));
+            Item::Moves(axes, bits) => {
+                file::moves(cmd, axes, bits);
                 Seen::Set
             }
             Item::Rules(v) => {

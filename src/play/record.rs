@@ -8,6 +8,7 @@
 //! hours of it survive a crash.
 pub mod check;
 mod data;
+pub(super) mod export;
 pub mod file;
 pub mod snap;
 #[cfg(test)]
@@ -36,7 +37,7 @@ use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
-pub use writer::{Job, own};
+pub use writer::{Job, Said, ToSave, own};
 
 unsafe extern "C" {
     fn motion_carried(out: *mut f32) -> i32;
@@ -49,6 +50,9 @@ const LEAD: u32 = 667;
 const MARK: u32 = 64;
 /// A snapshot about once a minute. Each is half a kilobyte.
 const SNAP: u32 = 4096;
+/// Ticks from one try to the next for the snapshot a save takes with it: how
+/// far a load has to fly after a new start of the game, about a millisecond.
+const NEAR: u32 = 64;
 /// Ticks between two writings of the run so far: five seconds.
 const LIVE: u64 = 333;
 /// Seconds on the clock. A shorter run is nothing to go back to after a crash.
@@ -77,6 +81,8 @@ pub struct Recorder {
     live: Option<u64>,
     // System number and name, asked once per map: a name costs a call.
     known: Vec<(bool, u32, String)>,
+    // All input since the last restart.
+    since: export::Since,
     pub writer: writer::Writer,
     #[cfg(test)]
     pub last_kept: Option<Run>,
@@ -110,6 +116,9 @@ pub struct Tape {
     pub run: Run,
     state: State,
     last: u64,
+    /// The last moment that a snapshot holds whole. Only copies get it: a long
+    /// recording has one a minute.
+    near: Option<Arc<Snap>>,
     // Keeps count but no input: recording is off, or could not begin.
     mute: bool,
     // After noclip or setpos: only to go back in. Never a time, never a file
@@ -146,6 +155,7 @@ pub struct Mark {
     clean: u32,
     state: State,
     gap: u64,
+    since: Option<export::Mark>,
 }
 
 /// The map a recording was made on.
@@ -180,6 +190,7 @@ impl Tape {
             id: 0,
             state: State::default(),
             last: 0,
+            near: None,
             mute: run.data.len() == 0,
             practice: run.start.attempt.is_some_and(|a| practice(&a)),
             kept: run.splits.len(),
@@ -202,21 +213,8 @@ impl Tape {
         run.cuts.retain(|&c| c < r.ticks);
         run.clean = clean;
         (run.time, run.end) = (None, None);
-        let (look, trace, pace) = r.knows();
-        let mut out = Self {
-            state: State {
-                view: g.player,
-                look,
-                trace,
-                pace,
-                split: run.data.len(),
-                timed: a.clock().map(|_| (r.ticks, a)),
-                done: a.handed_over(),
-                ..State::default()
-            },
-            last: g.record.now,
-            ..Self::of(run)
-        };
+        let mut out = Self::of(run);
+        out.flown(r, g);
         out.practice = practice(&a);
         // As a save has it: where it is, for whoever checks the run.
         if !r.marked {
@@ -224,6 +222,22 @@ impl Tape {
         }
         out.run.data.seal();
         Some(out)
+    }
+    /// `r` has played all of it: go on as if the recorder had been there.
+    pub fn flown(&mut self, r: &Replay, g: &Game) {
+        let (look, trace, pace) = r.knows();
+        let a = g.course.as_ref().map(|c| c.attempt()).unwrap_or_default();
+        self.state = State {
+            view: g.player,
+            look,
+            trace,
+            pace,
+            split: self.run.data.len(),
+            timed: a.clock().map(|_| (r.ticks, a)),
+            done: a.handed_over(),
+            ..State::default()
+        };
+        self.last = g.record.now;
     }
     /// A save made in practice goes on in practice, whatever its recording was.
     pub fn in_practice(mut self, a: Option<Attempt>) -> Self {
@@ -283,6 +297,12 @@ impl Tape {
             _ => 1 + (cuts + earlier).max(1),
         }
     }
+    /// For a copy: with this one it is never far from a snapshot to its end.
+    fn with_near(mut self) -> Self {
+        let last = self.run.snaps.last().map_or(0, |s| s.at);
+        self.run.snaps.extend(self.near.take_if(|s| s.at > last));
+        self
+    }
     /// Back at a save or an earlier moment.
     fn cut(&mut self, at: u64, item: Item) {
         self.run.cuts.push(self.run.ticks);
@@ -327,6 +347,7 @@ impl Recorder {
                 ..State::default()
             },
             last: self.now,
+            near: None,
             mute,
             practice: start.attempt.is_some_and(|a| practice(&a)),
             kept: 0,
@@ -438,11 +459,13 @@ impl Recorder {
             clean: t.run.clean,
             state: t.state,
             gap: self.now - t.last.min(self.now),
+            since: self.since.mark(),
         })
     }
 
     /// Time went back to that moment. The part after it is gone.
     pub fn rewound(&mut self, mark: Option<Mark>) {
+        self.since.rewound(mark.and_then(|m| m.since));
         let here = |t: &Tape| mark.is_some_and(|m| m.id == t.id);
         let lost = |t: &Tape| !here(t) || mark.is_some_and(|m| m.splits < t.run.splits.len());
         if self.tape.as_ref().is_some_and(lost) {
@@ -458,6 +481,7 @@ impl Recorder {
         self.old.retain(|(_, t)| t.id < m.id);
         if !t.mute {
             t.run.truncate(m.len);
+            t.near.take_if(|s| s.at > m.len);
         }
         t.run.ticks = m.ticks;
         t.run.splits.truncate(m.splits);
@@ -475,7 +499,7 @@ impl Recorder {
         if let Some(piece) = tape.run.data.seal() {
             self.writer.send(Job::Pack(piece));
         }
-        let mut copy = tape.clone();
+        let mut copy = tape.clone().with_near();
         copy.mark(at, p);
         copy.run.data.seal();
         copy.kept = copy.run.splits.len();
@@ -487,6 +511,7 @@ impl Recorder {
         self.leave();
         self.shelve();
         self.old.clear();
+        self.since.forget();
         self.made += 1;
         self.tape = tape.map(|t| Tape { id: self.made, ..t });
         if let Some(t) = &mut self.tape {
@@ -512,6 +537,7 @@ impl Recorder {
         self.now.saturating_sub(last)
     }
     pub fn go_on(&mut self, since: u64) {
+        self.since.back();
         if let Some(t) = &mut self.tape {
             t.cut(self.now.saturating_sub(since), Item::Cut);
         }
@@ -559,7 +585,7 @@ impl Recorder {
         Some(self.copied(p)?.run)
     }
     fn copied(&self, p: &Player) -> Option<Tape> {
-        let mut tape = self.tape.clone()?;
+        let mut tape = self.tape.clone()?.with_near();
         tape.mark(self.now, p);
         tape.run.player.clone_from(&self.player);
         Some(tape)
@@ -641,8 +667,11 @@ impl Game {
         r.old.retain(|(t, _)| tick < t + u64::from(LEAD));
         let Some(course) = self.course.as_ref().filter(|_| !self.noclip) else {
             r.stop(tick);
+            r.since.forget();
             return;
         };
+        let reset = self.course_reset == Some(self.hud_revision);
+        r.since.tick((self.hud_revision, tick), reset, cmd, course);
         let a = course.attempt();
         r.before = a;
         if r.player != c.player() {
@@ -684,9 +713,11 @@ impl Game {
                 r.stop(tick);
                 let mut tape = r.new_tape(start, mute);
                 tape.run.earlier = parts - 1;
+                tape.run.lead = r.since.lead();
                 r.tape = Some(tape);
             }
         }
+        r.since.push(&self.player, cmd);
         let Some(tape) = &mut r.tape else { return };
         if !wanted && !tape.mute {
             tape.silence();
@@ -702,13 +733,7 @@ impl Game {
         if bits(&tape.state.view) != bits(p) {
             tape.put(Item::View([p.pitch, p.yaw]));
         }
-        let moves = (
-            [cmd.forward, cmd.side, cmd.up],
-            [cmd.jump, cmd.duck, cmd.walk]
-                .iter()
-                .enumerate()
-                .fold(0, |bits, (i, &on)| bits | u8::from(on != 0) << i),
-        );
+        let moves = file::held(cmd);
         if tape.state.moves != Some(moves) {
             tape.state.moves = Some(moves);
             tape.put(Item::Moves(moves.0, moves.1));
@@ -725,6 +750,7 @@ impl Game {
         let p = self.player;
         let tick = self.ticks;
         let r = &mut self.record;
+        r.since.after((self.hud_revision, tick));
         if let Some(t) = &mut r.tape {
             t.run.ticks += 1;
             t.state.view = p;
@@ -821,10 +847,17 @@ impl Game {
         let every = self.record.snap_every.unwrap_or(every);
         // The mover alone knows that it is on a ramp, and the map's triggers
         // what they are waiting for. A moment without that is never far.
-        if t.run.ticks - last >= every && p.boarding == 0 && carried().1 {
-            let snap = t.snap(&p, Local::from_game(self));
+        let near = t.near.as_ref().map_or(0, |s| s.ticks).max(last);
+        let [far, due] = [(last, every), (near, NEAR)].map(|(t0, n)| t.run.ticks - t0 >= n);
+        if (far || due) && p.boarding == 0 && carried().1 {
+            let snap = Arc::new(t.snap(&p, Local::from_game(self)));
             let t = self.record.tape.as_mut().unwrap();
-            t.run.snaps.push(Arc::new(snap));
+            if far {
+                t.run.snaps.push(snap);
+                t.near = None;
+            } else {
+                t.near = Some(snap);
+            }
         }
         let (tick, r) = (self.ticks, &self.record);
         let due = r.live.is_none_or(|t| tick.abs_diff(t) >= LIVE);

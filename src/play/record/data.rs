@@ -5,10 +5,12 @@
 use crate::{pack::*, zstd};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    fs,
+    path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
+        mpsc::{Sender, channel},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -21,6 +23,8 @@ pub const PIECE: usize = 65 << 20;
 enum Body {
     Raw(Arc<Vec<u8>>),
     Packed(Arc<Vec<u8>>),
+    /// Only in its file so far, and how long that is.
+    Disk(usize),
 }
 pub struct Piece {
     /// Its file name, wherever it is stored on its own.
@@ -32,7 +36,8 @@ pub struct Piece {
 }
 
 /// Pieces read from disk that are still in use, by name: many saves of one run
-/// take the memory of one.
+/// take the memory of one. Whoever looks for a file or removes one holds this,
+/// so that no piece loses its file unread.
 static READ: LazyLock<Mutex<HashMap<String, Weak<Piece>>>> = LazyLock::new(Mutex::default);
 
 fn name() -> String {
@@ -53,7 +58,7 @@ pub fn named(s: &str) -> bool {
 }
 
 impl Piece {
-    fn new(raw: Vec<u8>) -> Self {
+    pub fn new(raw: Vec<u8>) -> Self {
         Self {
             name: name(),
             len: raw.len(),
@@ -61,55 +66,118 @@ impl Piece {
             home: Mutex::default(),
         }
     }
-    /// From a file: packed if that is shorter than the piece.
-    pub fn stored(file: Option<(&str, PathBuf)>, len: usize, bytes: Vec<u8>) -> Arc<Self> {
+    /// As a file has it: packed if that is shorter than the piece.
+    fn body(len: usize, bytes: Vec<u8>) -> Body {
         let bytes = Arc::new(bytes);
-        let (name, home) = file.unzip();
-        let piece = Arc::new(Self {
-            name: name.map_or_else(self::name, str::to_owned),
-            len,
-            home: Mutex::new(home),
-            body: Mutex::new(if bytes.len() < len {
-                Body::Packed(bytes)
-            } else {
-                Body::Raw(bytes)
-            }),
-        });
-        if name.is_some() {
-            let mut read = READ.lock().unwrap();
-            if read.len() == read.capacity() {
-                read.retain(|_, p| p.strong_count() > 0);
-            }
-            read.insert(piece.name.clone(), Arc::downgrade(&piece));
+        if bytes.len() < len {
+            Body::Packed(bytes)
+        } else {
+            Body::Raw(bytes)
         }
-        piece
     }
-    pub fn known(name: &str) -> Option<Arc<Self>> {
-        READ.lock().unwrap().get(name)?.upgrade()
+    /// From inside the file of a recording.
+    pub fn stored(len: usize, bytes: Vec<u8>) -> Arc<Self> {
+        Arc::new(Self {
+            name: name(),
+            len,
+            home: Mutex::default(),
+            body: Mutex::new(Self::body(len, bytes)),
+        })
+    }
+    /// One with a file of its own. Nothing is read of it yet: hours of a run
+    /// must not keep its last moment waiting.
+    pub fn open(name: &str, path: PathBuf, len: usize, packed: usize) -> Result<Arc<Self>> {
+        let mut read = READ.lock().unwrap();
+        let known = read.get(name).and_then(Weak::upgrade);
+        if let Some(piece) = known.filter(|p| p.len == len) {
+            return Ok(piece);
+        }
+        let info =
+            fs::symlink_metadata(&path).map_err(|_| "a part of this recording is missing")?;
+        let whole = info.is_file() && info.len() == packed as u64;
+        check(whole, "cut or changed recording")?;
+        let piece = Arc::new(Self {
+            name: name.to_owned(),
+            len,
+            home: Mutex::new(Some(path)),
+            body: Mutex::new(Body::Disk(packed)),
+        });
+        if read.len() == read.capacity() {
+            read.retain(|_, p| p.strong_count() > 0);
+        }
+        read.insert(piece.name.clone(), Arc::downgrade(&piece));
+        Ok(piece)
+    }
+    fn read_file(&self, packed: usize) -> Result<Vec<u8>> {
+        let home = self.home.lock().unwrap().clone();
+        let bytes = fs::read(home.ok_or("a part of this recording is missing")?)?;
+        check(bytes.len() == packed, "cut or changed recording")?;
+        Ok(bytes)
+    }
+    /// From here on it needs its file no more.
+    fn fetch(&self) -> Result<()> {
+        let Body::Disk(packed) = *self.body.lock().unwrap() else {
+            return Ok(());
+        };
+        let body = Self::body(self.len, self.read_file(packed)?);
+        *self.body.lock().unwrap() = body;
+        Ok(())
     }
 
     pub fn bytes(&self) -> Result<Arc<Vec<u8>>> {
-        let body = match &*self.body.lock().unwrap() {
+        let packed = match &*self.body.lock().unwrap() {
             Body::Raw(raw) => return Ok(raw.clone()),
-            Body::Packed(packed) => packed.clone(),
+            Body::Packed(packed) => Ok(packed.clone()),
+            Body::Disk(packed) => Err(*packed),
         };
-        let raw = zstd::unpack(&body, self.len).ok_or("damaged recording")?;
+        let packed = packed.or_else(|n| self.read_file(n).map(Arc::new))?;
+        if packed.len() == self.len {
+            return Ok(packed);
+        }
+        let raw = zstd::unpack(&packed, self.len).ok_or("damaged recording")?;
         Ok(Arc::new(raw))
     }
     /// As it goes into a file. Takes milliseconds the first time.
-    pub fn pack(&self) -> Arc<Vec<u8>> {
+    pub fn pack(&self) -> Result<Arc<Vec<u8>>> {
         let raw = match &*self.body.lock().unwrap() {
-            Body::Packed(packed) => return packed.clone(),
-            Body::Raw(raw) => raw.clone(),
+            Body::Packed(packed) => return Ok(packed.clone()),
+            Body::Raw(raw) => Ok(raw.clone()),
+            Body::Disk(packed) => Err(*packed),
+        };
+        let raw = match raw {
+            Ok(raw) => raw,
+            Err(n) => return self.read_file(n).map(Arc::new),
         };
         // Not under the lock: the game may be cutting this one right now.
-        match zstd::pack(&raw).map(Arc::new) {
+        Ok(match zstd::pack(&raw).map(Arc::new) {
             Some(packed) => {
                 *self.body.lock().unwrap() = Body::Packed(packed.clone());
                 packed
             }
             None => raw,
+        })
+    }
+    /// How long it is in a file.
+    pub fn packed(&self) -> Result<usize> {
+        let Body::Disk(packed) = *self.body.lock().unwrap() else {
+            return Ok(self.pack()?.len());
+        };
+        Ok(packed)
+    }
+}
+
+/// Remove the file of a piece. One that is still in use is read before.
+pub fn remove(name: &str, path: &Path) -> Result<()> {
+    let read = READ.lock().unwrap();
+    if let Some(piece) = read.get(name).and_then(Weak::upgrade) {
+        let here = piece.home.lock().unwrap().as_deref() == Some(path);
+        if here && path.exists() {
+            piece.fetch()?;
         }
+    }
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
     }
 }
 
@@ -149,6 +217,23 @@ impl Data {
     }
     pub fn pieces(&self) -> &[Arc<Piece>] {
         &self.sealed
+    }
+    /// Read what is only on the disk, the end first, while the game goes on.
+    pub fn fetch(&self) {
+        static ALL: LazyLock<Sender<Weak<Piece>>> = LazyLock::new(|| {
+            let (all, todo) = channel::<Weak<Piece>>();
+            std::thread::spawn(move || {
+                for piece in todo {
+                    // Whoever needs one that cannot be read will say so.
+                    let _ = piece.upgrade().map(|p| p.fetch());
+                }
+            });
+            all
+        });
+        let away = |p: &&Arc<Piece>| matches!(*p.body.lock().unwrap(), Body::Disk(_));
+        for piece in self.sealed.iter().rev().filter(away) {
+            let _ = ALL.send(Arc::downgrade(piece));
+        }
     }
     /// What no piece holds yet.
     pub fn rest(&self) -> &[u8] {
@@ -264,7 +349,7 @@ mod tests {
                 let piece = d.seal().unwrap();
                 assert!(d.seal().is_none());
                 if i % 2 == 0 {
-                    assert!(piece.pack().len() < piece.len, "{i}");
+                    assert!(piece.packed().unwrap() < piece.len, "{i}");
                 }
             }
         }
@@ -303,8 +388,8 @@ mod tests {
     #[test]
     fn damaged_pieces_are_noticed() {
         let raw = [1, 2, 3, 4].repeat(200);
-        let packed = Piece::new(raw.clone()).pack();
-        let read = |len, bytes: &[u8]| Piece::stored(None, len, bytes.to_vec()).bytes();
+        let packed = Piece::new(raw.clone()).pack().unwrap();
+        let read = |len, bytes: &[u8]| Piece::stored(len, bytes.to_vec()).bytes();
         assert_eq!(*read(800, &packed).unwrap(), raw);
         assert!(read(799, &packed).is_err() && read(801, &packed).is_err());
         assert!(read(800, &packed[..packed.len() - 1]).is_err());

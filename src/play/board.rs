@@ -5,7 +5,7 @@ use super::{
     Console, Game,
     demoline::Which,
     record::{
-        Job,
+        Job, Said,
         file::{Run, Time},
     },
 };
@@ -264,6 +264,11 @@ impl Game {
     }
 
     /// Once a frame: what the disk threads have finished.
+    /// Before the game ends: until all is written, and what became of it.
+    pub fn last_times(&mut self, c: &mut Console) {
+        self.record.writer.finish();
+        self.new_times(c);
+    }
     pub fn new_times(&mut self, c: &mut Console) {
         if let Some(loading) = &self.times.loading
             && let Ok(files) = loading.try_recv()
@@ -282,14 +287,19 @@ impl Game {
             self.times.loading = None;
             files.into_iter().for_each(|f| self.times.add(f));
         }
-        while let Some(done) = self.record.writer.done() {
-            match done {
-                Err(e) => c.log(&format!("error: {e}")),
-                Ok(file) => {
+        while let Some(said) = self.record.writer.done() {
+            match said {
+                Said::Failed(e) => c.log(&format!("error: {e}")),
+                Said::Saved(ticket, done) => {
+                    if let Some(text) = self.saves.written(ticket, done) {
+                        c.log(&text);
+                    }
+                }
+                Said::Kept(file) => {
                     if let Source::Disk(path) = &file.source {
                         c.log(&format!("Input recorded: {}", path.display()));
                     }
-                    self.times.add(file);
+                    self.times.add(*file);
                     // Not before all are known: the best may be among the rest.
                     if self.times.ready() {
                         for path in self.times.drop_surplus() {

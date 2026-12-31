@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Practice saves: one list per map, kept on disk. The state of the moment
-//! also stays in memory, so a load in the same session is exact to the tick;
-//! later, or with another build, a save gives back its pose and speed.
+//! also stays in memory, so a load in the same session is exact to the tick.
+//! After a new start of the game the recorded input leads there once more, just
+//! as exact. Without a recording, a save gives back its pose and speed.
 pub mod file;
 mod line;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::{
     Game, Player,
     history::{Local, Slot},
     record::{
         self, Job, Tape,
+        check::Replay,
         file::{Item, Run},
     },
     surf,
@@ -21,6 +23,7 @@ pub use line::{Line, POINTS, Track, joined};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -43,10 +46,14 @@ pub(super) enum Exact {
 
 pub struct Save {
     id: u32,
+    /// Of this session alone: a number is used again.
+    ticket: u64,
     pub head: file::Head,
     exact: Option<(Exact, Local)>,
     // None: read it from its file when this save is loaded.
     tape: Option<Tape>,
+    /// The recording does not lead to this moment. No need to try again.
+    astray: bool,
     // None: read it from the file when it is wanted.
     line: Option<Line>,
     on_disk: bool,
@@ -70,6 +77,9 @@ pub struct Saves {
     pub cursor: usize,
     sure: Option<Instant>,
     note: Option<(Instant, String, bool)>,
+    made: u64,
+    // What to say of a save once it is on the disk.
+    waits: Vec<(u64, String)>,
     live: bool,
     /// Anything the window or the lines in the world show has changed.
     pub revision: u64,
@@ -90,13 +100,26 @@ struct Base {
     at_start: bool,
 }
 
+/// Where a save is in the folder of its map.
+pub fn path(dir: &Path, id: u32) -> PathBuf {
+    dir.join(format!("{id:04}.save"))
+}
+/// Its recording has one of two names, see Head::spare.
+pub fn tape_path(dir: &Path, id: u32, spare: bool) -> PathBuf {
+    dir.join(format!("{id:04}{}.run", if spare { "b" } else { "" }))
+}
+/// The save a recording is of. None: a name that no save gives.
+pub fn of_tape(tape: &Path) -> Option<(u32, bool)> {
+    let name = tape.file_name()?.to_str()?.strip_suffix(".run")?;
+    let (id, spare) = match name.strip_suffix('b') {
+        Some(id) => (id, true),
+        None => (name, false),
+    };
+    let id = id.parse().ok()?;
+    (tape_path(tape.parent()?, id, spare) == tape).then_some((id, spare))
+}
+
 impl Saves {
-    fn path(dir: &Path, id: u32) -> PathBuf {
-        dir.join(format!("{id:04}.save"))
-    }
-    fn tape_path(dir: &Path, id: u32) -> PathBuf {
-        dir.join(format!("{id:04}.run"))
-    }
     /// Held at a save.
     pub(super) fn held(&self) -> bool {
         self.parked
@@ -147,7 +170,7 @@ impl Saves {
                 let name = e.ok()?.file_name().into_string().ok()?;
                 let id = name.strip_suffix(".save")?.parse().ok()?;
                 // Only names this list would write itself.
-                let ours = id < 1_000_000 && Self::path(&dir, id).file_name()? == name.as_str();
+                let ours = id < 1_000_000 && path(&dir, id).file_name()? == name.as_str();
                 ours.then_some(id)
             })
             .collect::<Vec<u32>>();
@@ -160,12 +183,14 @@ impl Saves {
             ids.truncate(LIMIT);
         }
         for id in ids {
-            match file::head(&Self::path(&dir, id), map) {
+            match file::head(&path(&dir, id), map) {
                 Ok(head) => self.list.push(Save {
                     id,
+                    ticket: 0,
                     head,
                     exact: None,
                     tape: None,
+                    astray: false,
                     line: None,
                     on_disk: true,
                     last_try: Line::default(),
@@ -197,7 +222,7 @@ impl Saves {
         if s.line.is_none()
             && let Some(dir) = &self.dir
         {
-            s.line = Some(file::line(&Self::path(dir, s.id), &self.map).unwrap_or_default());
+            s.line = Some(file::line(&path(dir, s.id), &self.map).unwrap_or_default());
         }
         s.line.as_ref().unwrap_or(&NONE)
     }
@@ -243,24 +268,53 @@ impl Saves {
         Ok(())
     }
 
-    fn forget(&mut self, i: usize) -> Result<Option<PathBuf>> {
-        let tape = self.dir.as_ref();
-        let tape = tape.map(|dir| Self::tape_path(dir, self.list[i].id));
-        if let Some(dir) = &self.dir {
-            match fs::remove_file(Self::path(dir, self.list[i].id)) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
-        }
-        let gone = self.list.remove(i);
-        if self.base.is_some_and(|b| b.id == gone.id) {
+    /// Take these out of the list, and what the disk has to forget.
+    fn forget(&mut self, which: std::ops::Range<usize>) -> Option<Job> {
+        let gone = self.list.drain(which).collect::<Vec<_>>();
+        if self.base.is_some_and(|b| gone.iter().any(|s| s.id == b.id)) {
             self.base = None;
         }
         self.cursor = self.cursor.min(self.list.len().saturating_sub(1));
         self.touch();
-        Ok(tape)
+        let names = gone.iter().map(|s| (s.id, s.head.spare)).collect();
+        Some(Job::Forget(self.dir.clone()?, names))
+    }
+
+    /// The disk has a save, or cannot take it. Returns what there is to log.
+    pub(super) fn written(
+        &mut self,
+        ticket: u64,
+        done: std::result::Result<(), String>,
+    ) -> Option<String> {
+        let Some(i) = self.waits.iter().position(|w| w.0 == ticket) else {
+            // Of the map before this one.
+            let e = done.err()?;
+            return Some(format!("error: a save is not on the disk: {e}"));
+        };
+        let text = self.waits.remove(i).1;
+        let i = self.list.iter().position(|s| s.ticket == ticket)?;
+        match done {
+            Ok(()) => {
+                self.list[i].on_disk = true;
+                // Something newer may have been said since.
+                if let Some((_, now, false)) = &mut self.note
+                    && now.strip_prefix(SAVING) == text.strip_prefix(SAVED)
+                {
+                    now.clone_from(&text);
+                }
+                Some(text)
+            }
+            Err(e) => {
+                let text = format!("#{} is not on the disk: {e}", i + 1);
+                self.say(&text, true);
+                Some(format!("error: {text}"))
+            }
+        }
     }
 }
+/// The same words but for the first one.
+pub(super) const SAVING: &str = "Saving";
+const SAVED: &str = "Saved";
 
 /// "0:52.110" or "1:02:52.110", the timer's own format.
 pub fn clock(seconds: f64) -> String {
@@ -376,7 +430,7 @@ impl Game {
         };
         let mut line = s.trail.clone();
         line.reach(head.player.pos);
-        self.put_save(at, head, exact, tape, line)
+        Ok(self.put_save(at, head, exact, tape, line))
     }
 
     /// A run that a crash ended: its stages count, and a save goes on from its
@@ -417,11 +471,8 @@ impl Game {
                 if !run.splits.is_empty() {
                     self.record.keep(run.clone());
                 }
-                let said = self.put_save(None, head, None, Some(Tape::of(run)), line)?;
-                let list = &self.saves.list;
-                // The next start tries again.
-                check(list.last().is_some_and(|s| s.on_disk), &said)?;
-                let n = list.len();
+                self.put_save(None, head, None, Some(Tape::of(run)), line);
+                let n = self.saves.list.len();
                 format!("The last run ended in a crash. Save #{n} goes on from there")
             }
             None => {
@@ -434,7 +485,8 @@ impl Game {
                 format!("The last run ended in a crash. Its recording is kept, but no save{why}")
             }
         };
-        // After both are written.
+        // After both are written. If they could not be, it stays, and the next
+        // start tries again.
         self.record.writer.send(Job::Live(None, path));
         Ok(Some(text))
     }
@@ -459,7 +511,7 @@ impl Game {
             &format!("{LIMIT} saves is the limit; remove one first"),
         )?;
         let exact = f.exact.take();
-        self.put_save(None, f.head, exact, f.tape.clone(), f.line.clone())
+        Ok(self.put_save(None, f.head, exact, f.tape.clone(), f.line.clone()))
     }
 
     /// Play on from a moment of a recording, and have a save of it.
@@ -482,42 +534,46 @@ impl Game {
         Ok(said.replacen("Loaded", "Going on from", 1))
     }
 
+    /// There at once in memory. The disk has it a moment later: no file is ever
+    /// written while the game waits.
     fn put_save(
         &mut self,
         at: Option<usize>,
-        head: file::Head,
+        mut head: file::Head,
         exact: Option<(Exact, Local)>,
         tape: Option<Tape>,
         line: Line,
-    ) -> Result<String> {
+    ) -> String {
         let s = &mut self.saves;
+        let over = at.map(|i| s.list[i].head.spare);
+        head.spare = over.is_some_and(|spare| !spare);
         let id = match at {
             Some(i) => s.list[i].id,
             None => s.list.iter().map(|s| s.id).max().unwrap_or(0) + 1,
         };
-        let mut failed = None;
+        s.made += 1;
+        let ticket = s.made;
         if let Some(dir) = &s.dir {
-            let path = Saves::path(dir, id);
-            failed = fs::create_dir_all(dir)
-                .map_err(Into::into)
-                .and_then(|()| {
-                    check(at.is_some() || !path.exists(), "file name is taken")?;
-                    file::write(&path, &s.map, &head, &line)
-                })
-                .err();
-            let path = Saves::tape_path(dir, id);
-            self.record.writer.send(match &tape {
-                Some(t) if failed.is_none() => Job::Save(t.run.clone(), path),
-                _ => Job::Remove(path),
-            });
+            self.record.writer.send(Job::Save(Box::new(record::ToSave {
+                ticket,
+                dir: dir.clone(),
+                id,
+                map: s.map.clone(),
+                head,
+                line: line.clone(),
+                run: tape.as_ref().map(|t| t.run.clone()),
+                over,
+            })));
         }
         let save = Save {
             id,
+            ticket,
             head,
             exact,
             tape,
+            astray: false,
             line: Some(line),
-            on_disk: s.dir.is_some() && failed.is_none(),
+            on_disk: false,
             last_try: Line::default(),
         };
         s.cursor = match at {
@@ -534,16 +590,18 @@ impl Game {
             }
         };
         s.touch();
-        let text = format!(
-            "Saved #{}   {}   {:.0} u/s",
+        let what = format!(
+            " #{}   {}   {:.0} u/s",
             s.cursor + 1,
             clock(s.list[s.cursor].time()),
             head.player.speed()
         );
-        match failed {
-            None => Ok(text),
-            Some(e) => Ok(format!("{text}   (this session only: {e})")),
+        let saved = format!("{SAVED}{what}");
+        if s.dir.is_none() {
+            return saved;
         }
+        s.waits.push((ticket, saved));
+        format!("{SAVING}{what}")
     }
 
     fn load(&mut self, held: bool) -> Result<String> {
@@ -557,12 +615,43 @@ impl Game {
             && let Some(dir) = &self.saves.dir
         {
             // It may still be on its way to the disk.
-            tape = Tape::read(&Saves::tape_path(dir, self.saves.list[i].id), wanted);
-            self.saves.list[i].tape.clone_from(&tape);
+            let spare = self.saves.list[i].head.spare;
+            tape = Tape::read(&tape_path(dir, self.saves.list[i].id, spare), wanted);
         }
-        let head = self.saves.list[i].head;
-        let exact = self.saves.list[i].exact.take();
-        let note = self.enter(&head, exact.as_ref(), tape);
+        let mut head = self.saves.list[i].head;
+        let mut exact = self.saves.list[i].exact.take();
+        // Of an earlier map activation: only the recording leads there.
+        if let Some((Exact::Course(slot), _)) = &exact
+            && slot.load(&mut self.player).is_err()
+        {
+            exact = None;
+        }
+        if exact.is_none()
+            && !self.saves.list[i].astray
+            && let Some(tape) = &mut tape
+        {
+            exact = self.fly_in(&head, tape);
+            self.saves.list[i].astray = exact.is_none();
+        }
+        // As it is now: the recorder can go on from it at once.
+        self.saves.list[i].tape.clone_from(&tape);
+        let mut note = "";
+        if exact.is_none() && self.course.is_some() && !head.noclip {
+            note = match &tape {
+                None if head.tape.is_some() => "   (its recording is missing: not exact)",
+                None => "",
+                // What comes now could not follow what was flown before.
+                Some(t) if t.run.motion != record::file::MOTION => {
+                    head.attempt = head.attempt.map(|a| a.of([Kind::Practice; 2]));
+                    "   (the movement has changed since: practice)"
+                }
+                Some(_) => "   (not exact)",
+            };
+        }
+        let more = self.enter(&head, exact.as_ref(), tape);
+        if !more.is_empty() {
+            note = more;
+        }
         let s = &mut self.saves;
         s.list[i].exact = exact;
         let base = Base {
@@ -578,6 +667,45 @@ impl Game {
             clock(s.list[i].time()),
             head.player.speed()
         ))
+    }
+
+    /// The moment of a save from its recording alone: the last part of the input
+    /// flown once more, from a snapshot. None: this does not lead there.
+    fn fly_in(&mut self, head: &file::Head, tape: &mut Tape) -> Option<(Exact, Local)> {
+        /// Ticks, all tries together: half a second at the most.
+        const MOST: u32 = 30_000;
+        if self.course.is_none() || self.surf.is_some() || head.noclip || tape.run.data.len() == 0 {
+            return None;
+        }
+        // As while preparing: teleports of the flying are not of the picture.
+        let epoch = self.strafe_epoch;
+        let run = Arc::new(tape.run.clone());
+        let snaps = run.snaps.iter().rev().map(|s| Some(&**s));
+        let mut left = MOST;
+        let mut found = None;
+        // One more, should the last one not be what it says.
+        for from in snaps.chain([None]).take(2) {
+            let ticks = run.ticks - from.map_or(0, |s| s.ticks);
+            let Some(rest) = left.checked_sub(ticks) else {
+                break;
+            };
+            left = rest;
+            self.ticks = 0;
+            self.warped = false;
+            let flown = Replay::begin(run.clone(), from, self)
+                .and_then(|mut r| r.reach(f64::from(run.ticks) + 1., self).map(|()| r));
+            let Ok(r) = flown else { continue };
+            let a = self.course.as_ref().map(|c| c.attempt());
+            if !head.same(&self.player, a) {
+                continue;
+            }
+            tape.flown(&r, self);
+            let local = Local::from_game(self);
+            found = self.capture(local).ok().map(|state| (state, local));
+            break;
+        }
+        self.strafe_epoch = epoch;
+        found
     }
 
     /// Put the game into a saved moment. Returns what there is to say about it.
@@ -651,12 +779,11 @@ impl Game {
         kept
     }
 
-    fn forget(&mut self, i: usize) -> Result<()> {
-        // After any write of it that is still under way.
-        if let Some(tape) = self.saves.forget(i)? {
-            self.record.writer.send(Job::Remove(tape));
+    fn forget(&mut self, which: std::ops::Range<usize>) {
+        // After any write of them that is still under way.
+        if let Some(job) = self.saves.forget(which) {
+            self.record.writer.send(job);
         }
-        Ok(())
     }
 
     /// Every sl_ command, savepos and loadpos.
@@ -692,7 +819,7 @@ impl Game {
             "sl_del" => {
                 let i = chosen.unwrap_or(i);
                 self.saves.select(i)?;
-                self.forget(i)?;
+                self.forget(i..i + 1);
                 return Ok(format!("Removed #{}", i + 1));
             }
             "sl_delall" => {
@@ -703,9 +830,7 @@ impl Game {
                         "Again within 3 s to delete all {n} saves of this map"
                     ));
                 }
-                while !self.saves.list.is_empty() {
-                    self.forget(self.saves.list.len() - 1)?;
-                }
+                self.forget(0..n);
                 return Ok(format!("Deleted {n} saves"));
             }
             _ => return Err("unknown save command".into()),
@@ -741,6 +866,7 @@ impl Saves {
         self.list = (0..n)
             .map(|i| Save {
                 id: i as u32 + 1,
+                ticket: 0,
                 head: file::Head {
                     player: Player {
                         vel: [1200. + i as f32 * 40., 0., 0.],
@@ -751,6 +877,7 @@ impl Saves {
                 },
                 exact: None,
                 tape: None,
+                astray: false,
                 line: Some(Line::default()),
                 on_disk: false,
                 last_try: Line::default(),

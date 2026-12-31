@@ -52,6 +52,7 @@ impl Request {
                         | "--preview"
                         | "--replay"
                         | "--check-run"
+                        | "--export-run"
                         | "--trace"
                         | "--views"
                         | "--drops"

@@ -683,7 +683,10 @@ impl Game {
         match result {
             Ok(msg) => {
                 self.saves.say(&msg, false);
-                c.log(&msg);
+                // A save is logged once it is on the disk.
+                if !msg.starts_with(saves::SAVING) {
+                    c.log(&msg);
+                }
             }
             Err(e) => {
                 let e = e.to_string();

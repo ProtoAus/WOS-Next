@@ -233,6 +233,7 @@ fn list_survives_a_restart_and_stops_at_its_limit() {
     g.player.pos = [-5., 0., 0.];
     run(&mut g, "savepos 1").unwrap();
     // Quit, start again.
+    g.record.writer.finish();
     let foreign = dir.0.join("surf_test/readme.txt");
     fs::write(&foreign, "mine").unwrap();
     fs::write(dir.0.join("surf_test/0002.save"), "broken").unwrap();
@@ -260,6 +261,7 @@ fn list_survives_a_restart_and_stops_at_its_limit() {
     assert_eq!(g.saves.list.len(), LIMIT - 1);
     run(&mut g, "sl_delall").unwrap();
     assert!(g.saves.list.is_empty());
+    g.record.writer.finish();
     // Never anything it did not write or could not read.
     let mut left = fs::read_dir(dir.0.join("surf_test"))
         .unwrap()
@@ -413,7 +415,7 @@ fn state(g: &Game) -> [u32; 9] {
 
 #[test]
 #[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
-fn practice_saves_are_exact_now_and_whole_after_a_restart() {
+fn practice_saves_are_exact_now_and_after_a_restart() {
     let _guard = MOVER.lock().unwrap();
     for native in [true, false] {
         let dir = Folder::new(if native { "course" } else { "free" });
@@ -471,7 +473,16 @@ fn practice_saves_are_exact_now_and_whole_after_a_restart() {
         act(&mut g, &mut c, "sl_load");
         assert_eq!(state(&g), saved, "native {native}");
         assert!(g.saves.trail.points.len().abs_diff(line) <= 1);
-        // It flies on nearly as before: only hidden mover state is new.
+        if native {
+            // The recording leads back to all that the mover knew.
+            for (i, want) in future.iter().enumerate() {
+                g.tick(&mut c);
+                assert_eq!(state(&g), *want, "tick {i} after a restart");
+            }
+            continue;
+        }
+        // Free play has no recording. It flies on nearly as before: only hidden
+        // mover state is new.
         for _ in 0..20 {
             g.tick(&mut c);
         }
@@ -480,5 +491,294 @@ fn practice_saves_are_exact_now_and_whole_after_a_restart() {
             .fold(0., f32::max);
         assert!(far < 4., "native {native}: {far} units off after 20 ticks");
         assert_eq!(g.player.ducked, 1);
+    }
+}
+
+/// Keys and mouse of one tick, the same however often it is flown.
+type Moved = (Option<(&'static str, bool)>, [f32; 2]);
+struct Hand(Vec<Moved>);
+impl Hand {
+    const KEYS: [&'static str; 6] = ["forward", "moveleft", "moveright", "jump", "duck", "left"];
+    fn new(seed: u64, ticks: usize) -> Self {
+        let mut x = seed | 1;
+        let mut random = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut down = [false; 6];
+        let mut turn = 0.;
+        let tick = |i| {
+            let key = (i == 0 || random(9) == 0).then(|| {
+                // Off at once, and rarely stopping.
+                let k = if i == 0 {
+                    0
+                } else {
+                    random(24).min(5) as usize
+                };
+                down[k] = !down[k];
+                turn = random(41) as f32 - 20.;
+                (Self::KEYS[k], down[k])
+            });
+            (key, [turn, random(3) as f32 - 1.])
+        };
+        Self((0..ticks).map(tick).collect())
+    }
+    /// As if the hand had been there from the start. Of two opposite keys the
+    /// later one counts.
+    fn take_over(&self, c: &mut Console, at: usize) {
+        Self::KEYS.iter().for_each(|key| c.run(&format!("-{key}")));
+        let keys = self.0[..at].iter().enumerate();
+        let keys = keys.filter_map(|(i, t)| Some((i, t.0?)));
+        for (i, (key, down)) in keys.clone() {
+            if down && !keys.clone().any(|(k, other)| k > i && other.0 == key) {
+                c.run(&format!("+{key}"));
+            }
+        }
+    }
+    fn tick(&self, g: &mut Game, c: &mut Console, at: usize) {
+        let (key, [dx, dy]) = self.0[at];
+        if let Some((key, down)) = key {
+            c.run(&format!("{}{key}", if down { '+' } else { '-' }));
+        }
+        (c.dx, c.dy) = (dx, dy);
+        g.look(c);
+        g.tick(c);
+    }
+}
+/// All that shows whether two flights are the same one.
+fn moment(g: &Game) -> ([u32; 9], i32, String) {
+    let timer = g.course.as_ref().unwrap().attempt().text();
+    (state(g), g.player.grounded, timer)
+}
+
+/// Where a map pushes or slows whoever is there: a little above the middle of
+/// each of its brushes.
+pub(in crate::play) fn pushes(bsp: &[u8]) -> Vec<[f32; 3]> {
+    let lump = |i: usize| {
+        let word = |at| u32::from_le_bytes(bsp[at..at + 4].try_into().unwrap()) as usize;
+        crate::pack::lump(bsp, word(8 + i * 16), word(12 + i * 16)).unwrap()
+    };
+    let (models, text) = (lump(14), lump(0));
+    let models = models.as_chunks::<48>().0;
+    let text = String::from_utf8_lossy(&text);
+    let mut out = vec![];
+    for e in text.split('}') {
+        let value = |key: &str| {
+            let at = e.find(&format!("\"{key}\""))? + key.len() + 2;
+            e[at..].split('"').nth(1)
+        };
+        let class = value("classname").unwrap_or("");
+        let gives = class == "trigger_multiple" && e.contains("basevelocity")
+            || ["trigger_push", "trigger_setspeed"].contains(&class)
+            || e.contains("ModifySpeed");
+        let model = value("model").and_then(|m| m.strip_prefix('*')?.parse::<usize>().ok());
+        let Some(m) = model.filter(|_| gives).and_then(|m| models.get(m)) else {
+            continue;
+        };
+        let f = |i: usize| f32::from_le_bytes(m[i * 4..i * 4 + 4].try_into().unwrap());
+        let origin = value("origin").unwrap_or("0 0 0").split(' ');
+        let origin = origin.flat_map(str::parse::<f32>).collect::<Vec<_>>();
+        out.push([
+            (f(0) + f(3)) / 2. + origin[0],
+            (f(1) + f(4)) / 2. + origin[1],
+            f(2) + origin[2] + 30.,
+        ]);
+    }
+    out
+}
+
+/// In flight, on ramps, crouching, before a teleport, and above all while the
+/// map still owes the player a push: only the recording knows of that.
+#[test]
+#[ignore = "requires the local reviewed maps and exclusive mover access"]
+fn practice_a_save_is_exact_after_a_restart() {
+    use crate::{course::Course, maps, play::record::carried};
+    const TICKS: usize = 600;
+    const AFTER: usize = 200;
+    enum From {
+        Start(usize, usize),
+        Drop([f32; 3]),
+    }
+    let _guard = MOVER.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("cold");
+    let (mut saves, mut owed, mut ramps, mut wrong) = (0, 0, 0, vec![]);
+    let mut longest = 0;
+    for level in ["anubis", "boreas", "demise", "tensor2", "garden", "null"] {
+        let level = &format!("surf_{level}");
+        let files = maps::open(level).unwrap();
+        let path = maps::find(level).unwrap().1;
+        let begin = || {
+            let mut g = Game::new(path.to_str().unwrap(), None).unwrap();
+            g.points = maps::viewpoints(&files).unwrap();
+            g.course = Some(Course::load(&crate::paths::maps(), level).unwrap());
+            g.saves.open_in(level, &dir.0);
+            g
+        };
+        let mut g = begin();
+        let starts = (1..30).map(|s| (0, s)).chain((1..12).map(|b| (b, 1)));
+        let mut from = starts.map(|(t, s)| From::Start(t, s)).collect::<Vec<_>>();
+        let push = pushes(&fs::read(&path).unwrap());
+        from.extend(
+            push.iter()
+                .cycle()
+                .take(push.len() * 6)
+                .copied()
+                .map(From::Drop),
+        );
+        // Ahead of the starts and above: mostly down onto a ramp.
+        for (i, (_, p, angles)) in g.points.iter().enumerate().take(30) {
+            let far = 300. + (i * 977 % 2000) as f32;
+            let (y, x) = angles[1].to_radians().sin_cos();
+            from.push(From::Drop([p[0] + x * far, p[1] + y * far, p[2] + 150.]));
+        }
+        for (n, from) in from.into_iter().enumerate() {
+            let mut c = Console::new(level, false);
+            c.run("run_prestrafe 0");
+            let place = |g: &mut Game, c: &mut Console| match from {
+                From::Start(track, stage) => g.place(track, stage, true).is_ok(),
+                From::Drop([x, y, z]) => {
+                    g.place(0, 1, false).unwrap();
+                    c.run(&format!("setpos {x} {y} {z}"));
+                    g.actions(c);
+                    true
+                }
+            };
+            if !place(&mut g, &mut c) {
+                continue;
+            }
+            let hand = Hand::new(0x2545_f491_4f6c * (n as u64 + 3), TICKS + AFTER);
+            let mut seen = vec![];
+            let mut made = vec![];
+            let (mut was, mut since) = ([false; 2], 0);
+            for t in 0..TICKS + AFTER {
+                hand.tick(&mut g, &mut c, t);
+                seen.push(moment(&g));
+                let is = [!carried().1, g.player.boarding != 0];
+                since = if is == [false; 2] { 0 } else { since + 1 };
+                longest = longest.max(since);
+                let new = is[0] && !was[0] || is[1] && !was[1];
+                was = is;
+                let due = t < TICKS && (new || t % 131 == 130) && made.len() < 8;
+                let kept = |g: &Game| g.record.kept_now(&g.player);
+                if due && kept(&g).is_some_and(|r| r.data.len() > 0) {
+                    run(&mut g, "sl_save").unwrap();
+                    owed += u32::from(is[0]);
+                    ramps += u32::from(is[1]);
+                    made.push(t);
+                }
+            }
+            g.record.writer.finish();
+            // One real new start a map, with the world built anew.
+            if n == 0 {
+                drop(g);
+                g = begin();
+                assert!(place(&mut g, &mut c));
+            }
+            g.saves.forget_memory();
+            for (i, &t) in made.iter().enumerate() {
+                let said = run(&mut g, &format!("sl_load {}", i + 1)).unwrap();
+                hand.take_over(&mut c, t + 1);
+                let mut off = None;
+                for k in 0..=AFTER {
+                    if k > 0 {
+                        hand.tick(&mut g, &mut c, t + k);
+                    }
+                    if moment(&g) != seen[t + k] {
+                        off = Some((k, moment(&g), seen[t + k].clone()));
+                        break;
+                    }
+                }
+                if let Some((k, is, was)) = off {
+                    let f = |m: ([u32; 9], i32, String)| (m.0.map(f32::from_bits), m.1, m.2);
+                    let (is, was) = (f(is), f(was));
+                    wrong.push(format!(
+                        "{level} {n}, saved at {t}, after {k} ticks ({said})\n  {is:?}\n  {was:?}"
+                    ));
+                }
+                saves += 1;
+            }
+            run(&mut g, "sl_delall").unwrap();
+            run(&mut g, "sl_delall").unwrap();
+        }
+    }
+    eprintln!("{saves} saves: {owed} with a push to come, {ramps} on a ramp");
+    eprintln!("up to {longest} ticks in a row on a ramp or with a push to come");
+    for w in wrong.iter().take(8) {
+        eprintln!("{w}");
+    }
+    assert!(wrong.is_empty(), "{} of {saves}", wrong.len());
+    assert!(saves > 500 && owed > 40 && ramps > 50);
+}
+
+/// The recording of a save is gone, does not lead to it, or was made with
+/// another movement: it is said, and it never passes for exact.
+#[test]
+#[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
+fn practice_a_save_says_when_it_is_not_exact() {
+    use crate::play::record::{file::MOTION, tests as recorder};
+    let _guard = MOVER.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("inexact");
+    let mut g = recorder::game();
+    let from = g.player.pos;
+    g.course = Some(crate::course::display_tests::walk(
+        from,
+        from[0] + 50_000.,
+        "hall",
+    ));
+    g.saves.open_in("surf_anubis", &dir.0);
+    g.record.open("surf_anubis", false);
+    g.restart();
+    let mut c = Console::new("surf_anubis", false);
+    let mut hand = recorder::Hand::new(0);
+    hand.play(&mut g, &mut c, 3.);
+    run(&mut g, "sl_save").unwrap();
+    g.record.writer.finish();
+    let there = moment(&g);
+    let at = dir.0.join("surf_anubis");
+    let files = [super::tape_path(&at, 1, false), super::path(&at, 1)].map(|p| {
+        let bytes = fs::read(&p).unwrap();
+        (p, bytes)
+    });
+    let [(tape, good), (save, head)] = &files;
+    let swap = |bytes: &[u8], from: &str, to: &str| {
+        let at = bytes.windows(from.len()).position(|w| w == from.as_bytes());
+        let at = at.unwrap_or_else(|| panic!("no {from}"));
+        [&bytes[..at], to.as_bytes(), &bytes[at + from.len()..]].concat()
+    };
+    let text = String::from_utf8_lossy(head).into_owned();
+    let vel = text.lines().find(|l| l.starts_with("vel ")).unwrap();
+    let moved = swap(head, vel, "vel 100 0 0");
+    let older = swap(good, MOTION, &"0".repeat(MOTION.len()));
+    for (run_file, save_file, said, kind) in [
+        (Some(good), head, "u/s", Kind::Segmented),
+        // Another version's, but it still flies the same.
+        (Some(&older), head, "u/s", Kind::Segmented),
+        (
+            Some(&older),
+            &moved,
+            "changed since: practice)",
+            Kind::Practice,
+        ),
+        (Some(good), &moved, "(not exact)", Kind::Segmented),
+        (None, head, "missing: not exact)", Kind::Segmented),
+    ] {
+        let _ = fs::remove_file(tape);
+        if let Some(bytes) = run_file {
+            fs::write(tape, bytes).unwrap();
+        }
+        fs::write(save, save_file).unwrap();
+        g.saves.open_in("surf_anubis", &dir.0);
+        g.restart();
+        for _ in 0..2 {
+            let note = run(&mut g, "sl_load").unwrap();
+            assert!(note.ends_with(said), "{note}, not {said}");
+            // All that can be seen of it is right even without a recording.
+            assert_eq!(moment(&g) == there, save_file == head, "{note}");
+            let kinds = g.course.as_ref().unwrap().attempt().kinds();
+            assert_eq!(kinds[0], kind, "{note}");
+            hand.play(&mut g, &mut c, 0.5);
+        }
     }
 }

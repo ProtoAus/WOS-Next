@@ -347,6 +347,8 @@ impl Replay {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod flight;
 #[cfg(all(test, feature = "checker"))]
 mod stage_tests;
 

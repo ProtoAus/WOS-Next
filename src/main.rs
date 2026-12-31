@@ -158,6 +158,7 @@ fn run() -> Result<()> {
         return maps::survey(opt(&args, "--survey").unwrap_or(""));
     }
     let recorded = opt(&args, "--check-run")
+        .or_else(|| opt(&args, "--export-run"))
         .map(|path| play::record::map(path.as_ref()))
         .transpose()?;
     let selected = opt(&args, "--map")
@@ -180,6 +181,7 @@ fn run() -> Result<()> {
             "--shot",
             "--trace",
             "--check-run",
+            "--export-run",
             "--replay",
             "--drops",
             "--frames",
@@ -249,7 +251,7 @@ fn run() -> Result<()> {
     }
     if has("--help") {
         println!(
-            "Run without a map to open the picker. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
+            "Run without a map to open the picker. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --export-run RUN.run NEW.wosc | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
         );
         return Ok(());
     }
@@ -340,6 +342,16 @@ fn run() -> Result<()> {
     }
     if let Some(path) = opt(&args, "--check-run") {
         println!("{}", g.check_run(path.as_ref())?);
+        return Ok(());
+    }
+    if let Some(i) = args.iter().position(|a| a == "--export-run") {
+        let [from, to] = args
+            .get(i + 1..i + 3)
+            .ok_or("--export-run needs FILE.run NEW.wosc")?
+        else {
+            unreachable!()
+        };
+        println!("{}", g.export_run(from.as_ref(), to.as_ref())?);
         return Ok(());
     }
     if let Some(path) = opt(&args, "--trace") {
@@ -906,6 +918,7 @@ fn run() -> Result<()> {
     }
     recording.finish(&mut c);
     g.leave_map();
+    g.last_times(&mut c);
     c.finish_history();
     if c.dirty && !has("--factory") {
         c.save("config")?;
