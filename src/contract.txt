@@ -1,0 +1,10 @@
+What a .wosc recording means, besides the movement (motion/ has its own name).
+
+Did you change one of the files that build.rs lists for this?
+- An old recording can now give another result, another time or cannot be read:
+  raise "rules" by one. All recordings made before are refused from then on.
+- Everything else, such as a comment, a test, a message or a speed-up: leave it.
+In both cases put the new number that the test shows after "sources".
+
+rules 1
+sources e31e828ce4090a2b

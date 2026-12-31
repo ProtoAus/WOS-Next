@@ -100,15 +100,34 @@ fn trace_tick(
     Ok(())
 }
 
+// One fixed word for each way a recording can fail, for whoever has to tell
+// the player. The sentences are the library's, the words are part of --job.
+const WHY: [(&str, &str); 9] = [
+    ("wrong simulation revision", "version"),
+    ("invalid recording length", "length"),
+    ("invalid command count", "length"),
+    ("wrong command count", "length"),
+    ("damaged recording", "damaged"),
+    ("unfinished route", "unfinished"),
+    ("attempt restarted", "restarted"),
+    ("commands after first finish", "continued"),
+    ("claimed time differs from simulation", "time"),
+];
+
+fn why(message: &str) -> &'static str {
+    let known = WHY.iter().find(|(sentence, _)| *sentence == message);
+    known.map_or("other", |(_, word)| word)
+}
+
 // For a disposable worker with an immutable input file. Exit 1 means a
 // service error. Only explicit format or simulation rejections exit 2.
 fn job(maps: &Path, path: &Path, max_ticks: usize) -> Result<()> {
     byte_limit(max_ticks)?;
-    let reject = |err: Box<dyn std::error::Error>, reason: &str| -> ! {
+    let reject = |err: Box<dyn std::error::Error>, stage: &str| -> ! {
         if err.is::<io::Error>() {
             std::process::exit(1)
         }
-        println!("WOS1 rejected {reason}");
+        println!("WOS1 rejected {stage} {}", why(&err.to_string()));
         std::process::exit(2)
     };
     let tape = Recording::open(std::fs::File::open(path)?, max_ticks)
@@ -197,5 +216,24 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("wos-check: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_word_belongs_to_a_sentence_the_library_still_says() {
+        let library = [
+            include_str!("../commands.rs"),
+            include_str!("../checker.rs"),
+        ]
+        .concat();
+        for (sentence, word) in WHY {
+            assert!(library.contains(&format!("\"{sentence}\"")), "{sentence}");
+            assert_eq!(why(sentence), word);
+        }
+        assert_eq!(why("invalid axis"), "other");
     }
 }

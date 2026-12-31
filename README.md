@@ -82,7 +82,15 @@ commands. An operator can opt into a limit of up to 960,000 commands (four
 hours including the start-box wait). This does not change the desktop capture
 limit. Exit 0 with `WOS1 checked` means the finish replayed, exit 2 with
 `WOS1 rejected` means invalid format or replay, and other failures mean no
-verdict.
+verdict. After `rejected` come two words: `format` with `version`, `length`,
+`damaged` or `other`, or `replay` with `unfinished`, `restarted`, `continued`
+(more input after the finish), `time` or `other`.
+
+A recording belongs to one movement and one set of rules around it: timer,
+zones and input format. Changing the movement's sources in `motion/` gives a
+new name by itself. For the rest there is a number in `src/contract.txt`. A
+test fails when one of those files changes and says how to decide whether old
+recordings are still good.
 
 A successful replay means the local simulation matched the claimed finish,
 **not** that somebody played live, or that the run is ranked. No data is sent.

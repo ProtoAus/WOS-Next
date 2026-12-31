@@ -6,18 +6,21 @@ fn run(command: &mut Command) {
         "{command:?}"
     );
 }
-fn include_source(mut hash: u64, path: impl AsRef<std::path::Path>) -> u64 {
-    for byte in std::fs::read(path).expect("simulation source") {
-        // A checkout with Windows line ends is the same movement.
-        if byte != b'\r' {
-            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
-        }
-    }
-    hash
+fn include_bytes(hash: u64, bytes: &[u8]) -> u64 {
+    // A checkout with Windows line ends is the same movement.
+    let bytes = bytes.iter().filter(|&&b| b != b'\r');
+    bytes.fold(hash, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    })
+}
+fn include_source(hash: u64, path: impl AsRef<std::path::Path>) -> u64 {
+    include_bytes(hash, &std::fs::read(path).expect("simulation source"))
 }
 
+const START: u64 = 0xcbf29ce484222325;
+
 /// Names the movement in recorded runs: any change to its sources, a new name.
-fn source_ids() -> (String, String) {
+fn motion_id() -> u64 {
     let mut files: Vec<_> = ["motion", "motion/collision"]
         .into_iter()
         .flat_map(|dir| std::fs::read_dir(dir).expect(dir))
@@ -28,11 +31,17 @@ fn source_ids() -> (String, String) {
         })
         .collect();
     files.sort();
-    let mut hash = files.into_iter().fold(0xcbf29ce484222325, include_source);
-    // Keep the original motion-only name for legacy practice recordings.
-    // The new replay contract additionally pins the Rust timer, command
-    // format, zones and ABI. This is a compatibility tag, not authentication.
-    let motion = format!("{hash:016x}");
+    files.into_iter().fold(START, include_source)
+}
+
+/// Names what an input recording means: the movement above, and the number of
+/// the rules around it (timer, course, zones, input format). That number is
+/// raised by hand in src/contract.txt. A name made from those files' text would
+/// refuse every earlier recording after a changed comment. Instead a test
+/// (tests/contract.rs) asks for a decision whenever one of them changes.
+/// This is a compatibility tag, not authentication.
+fn contract(motion: u64) -> (String, String) {
+    let mut sources = START;
     for path in [
         "bridge.h",
         "src/simulation.rs",
@@ -44,15 +53,28 @@ fn source_ids() -> (String, String) {
         "src/course/saved.rs",
     ] {
         println!("cargo:rerun-if-changed={path}");
-        hash = include_source(hash, path);
+        sources = include_source(sources, path);
     }
-    (motion, format!("{hash:016x}"))
+    let path = "src/contract.txt";
+    println!("cargo:rerun-if-changed={path}");
+    let text = std::fs::read_to_string(path).expect(path);
+    let rules: u32 = text
+        .lines()
+        .find_map(|line| line.strip_prefix("rules "))
+        .and_then(|n| n.trim().parse().ok())
+        .expect("src/contract.txt: a line \"rules NUMBER\"");
+    let id = include_bytes(motion, format!("rules {rules}").as_bytes());
+    (format!("{id:016x}"), format!("{sources:016x}"))
 }
+
 fn main() {
     let out = env::var("OUT_DIR").unwrap();
-    let (motion, contract) = source_ids();
+    let motion = motion_id();
+    let (contract, sources) = contract(motion);
+    let motion = format!("{motion:016x}");
     println!("cargo:rustc-env=MOTION_ID={motion}");
     println!("cargo:rustc-env=COURSE_ID={contract}");
+    println!("cargo:rustc-env=COURSE_SOURCES={sources}");
     for path in ["build.rs", "motion"] {
         println!("cargo:rerun-if-changed={path}");
     }

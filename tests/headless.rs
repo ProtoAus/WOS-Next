@@ -62,7 +62,7 @@ fn job_protocol_distinguishes_rejections_from_missing_maps() {
     };
     let bad = run(b"bad tape");
     assert_eq!(bad.status.code(), Some(2));
-    assert_eq!(bad.stdout, b"WOS1 rejected format\n");
+    assert_eq!(bad.stdout, b"WOS1 rejected format length\n");
     let bytes = Tape {
         route: Route::MAIN,
         inputs: vec![Input::capture([0.; 2], &Cmd::default()).unwrap(); 3],
@@ -70,6 +70,11 @@ fn job_protocol_distinguishes_rejections_from_missing_maps() {
     }
     .encode()
     .unwrap();
+    let mut changed = bytes.clone();
+    changed[36] ^= 1;
+    assert_eq!(run(&changed).stdout, b"WOS1 rejected format damaged\n");
+    changed[8] ^= 1;
+    assert_eq!(run(&changed).stdout, b"WOS1 rejected format version\n");
     let unavailable = run(&bytes);
     assert_eq!(unavailable.status.code(), Some(1));
     assert!(unavailable.stdout.is_empty());
