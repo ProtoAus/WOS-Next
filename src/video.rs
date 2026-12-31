@@ -262,7 +262,10 @@ impl Video {
     ) -> Result<Self> {
         macro_rules! spv {
             ($n:literal) => {{
+                #[cfg(not(feature = "rooms"))]
                 let b = include_bytes!(concat!(env!("OUT_DIR"), "/", $n, ".spv"));
+                #[cfg(feature = "rooms")]
+                let b = include_bytes!(concat!(env!("WOS_SHADER_DIR"), "/", $n, ".spv"));
                 Shader {
                     data: b.as_ptr(),
                     len: b.len(),

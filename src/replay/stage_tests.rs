@@ -43,14 +43,30 @@ fn check_flight(
     )?;
     let initial = g.player;
     assert_eq!(initial.vel, [0.; 3]);
+    #[cfg(feature = "rooms")]
+    let mut social = if route == Route::MAIN {
+        std::env::var("SURF_ROOM_FLIGHT")
+            .ok()
+            .map(|dir| crate::social::Room::open(&dir, surf_rooms::Scope::Local))
+    } else {
+        None
+    };
     let mut states = Vec::with_capacity(frames.len());
     for &m in frames {
         controls(&mut c, m);
         g.player.pitch = m.p;
         g.player.yaw = m.y;
         recorder.tick(&mut g, &mut c);
+        #[cfg(feature = "rooms")]
+        if let Some(room) = social.as_mut() {
+            room_trial(room, &g, &mut c, states.len());
+        }
         assert_eq!([g.cmd.forward, g.cmd.side, g.cmd.up], m.moves);
         states.push((g.player, g.course.as_ref().unwrap().attempt().text()));
+    }
+    #[cfg(feature = "rooms")]
+    if let Some(worker) = social.and_then(crate::social::Room::disconnect) {
+        worker.join().unwrap();
     }
     recorder.finish(&mut c);
     assert!(g.course.as_ref().unwrap().finished());
@@ -91,6 +107,62 @@ fn check_flight(
     tape.inputs.pop();
     assert_eq!(checker.verify(&tape)?, result);
     Ok(())
+}
+
+// Real relay with seven or 31 peers. Synchronization belongs only to this test,
+// never to Game::tick. A room loss must not alter the pending capture.
+#[cfg(feature = "rooms")]
+fn room_trial(room: &mut crate::social::Room, g: &Game, c: &mut Console, tick: usize) {
+    use crate::social::Action;
+    use std::time::{Duration, Instant};
+    use surf_rooms::Status;
+    if tick == 1000 {
+        c.room_actions
+            .push_back(Action::Say("hello from flight".into()));
+    }
+    if tick == 1400 {
+        c.room_actions.push_back(Action::Leave);
+    }
+    if tick == 1401 {
+        c.room_actions.push_back(Action::Join);
+    }
+    let expected = std::env::var("ROOM_SIZE").map_or(8, |s| s.parse::<usize>().unwrap()) - 1;
+    let start = Instant::now();
+    loop {
+        room.frame(g, c, Instant::now());
+        let ok = match tick {
+            1 | 1401 => room.client().is_some_and(|p| {
+                p.status() == Status::Online
+                    && p.members().len() == expected
+                    && p.members()
+                        .iter()
+                        .all(|m| m.ghost(Instant::now()).is_some())
+            }),
+            1000 => room
+                .client()
+                .is_some_and(|p| p.lines().any(|s| s.ends_with(": hello from flight"))),
+            1400 => room.client().is_none(),
+            2300 => room
+                .client()
+                .is_some_and(|p| p.status() == Status::Offline && p.members().is_empty()),
+            _ => true,
+        };
+        if ok {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(12),
+            "room not ready at tick {tick}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if tick == 1800 {
+        let ready = std::env::var("SURF_ROOM_DROP").unwrap();
+        std::fs::write(ready, b"drop").unwrap();
+    }
+    if tick % 8 == 0 {
+        std::thread::sleep(Duration::from_millis(8));
+    }
 }
 
 #[test]

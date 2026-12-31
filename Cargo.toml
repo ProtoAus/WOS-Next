@@ -5,6 +5,7 @@ edition = "2024"
 license = "GPL-2.0-or-later"
 publish = false
 default-run = "wosnext"
+links = "wosnext"
 
 [features]
 default = ["desktop"]

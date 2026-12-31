@@ -15,6 +15,8 @@ mod paths;
 mod play;
 mod replay;
 mod scene;
+#[cfg(feature = "rooms")]
+mod social;
 mod telemetry;
 mod transition;
 mod ui;
@@ -56,6 +58,25 @@ fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     paths::init(&mut args)?;
     let has = |k: &str| args.iter().any(|a| a == k);
+    #[cfg(feature = "rooms")]
+    if has("--room-version") {
+        check(args.len() == 1, "use --room-version by itself")?;
+        println!("{}", env!("COURSE_ID"));
+        return Ok(());
+    }
+    #[cfg(feature = "rooms")]
+    if has("--check-lan-room") {
+        check(
+            args.len() == 2 && args[0] == "--check-lan-room" && !args[1].starts_with('-'),
+            "use --check-lan-room INVITATION_DIRECTORY by itself",
+        )?;
+        return social::check_lan(&args[1]);
+    }
+    #[cfg(not(feature = "rooms"))]
+    check(
+        !has("--room") && !has("--lan-room") && !has("--check-lan-room") && !has("--room-version"),
+        "use the optional wosnext-rooms build for room options",
+    )?;
     let capture = capture::Request::parse(&args)?;
     paths::prepare()?;
     let profile_load = has("--load-profile");
@@ -207,6 +228,8 @@ fn run() -> Result<()> {
     let anubis = level == "surf_anubis";
     let mode = transition::Mode::select(&level, has("--preview"), has("--practice"))?;
     let practice = mode == transition::Mode::Practice;
+    #[cfg(feature = "rooms")]
+    let invitation = social::invitation(&args, anubis && practice)?;
     let playable = mode != transition::Mode::Preview;
     if capture.is_some() {
         check(
@@ -562,6 +585,16 @@ fn run() -> Result<()> {
     } else {
         None
     };
+    #[cfg(feature = "rooms")]
+    let mut retiring = None;
+    #[cfg(feature = "rooms")]
+    let mut room = invitation.map(|(dir, scope)| {
+        c.invited = true;
+        c.log(
+            "Room enabled: sharing poses and typed chat while connected. Type leave to disconnect.",
+        );
+        social::Room::open(dir, scope)
+    });
     let mut first_submit = None;
     let mut startup_samples = Vec::with_capacity(3);
     let mut index = 0;
@@ -623,6 +656,12 @@ fn run() -> Result<()> {
             },
             |[yaw, pitch]| [-yaw, pitch],
         );
+        #[cfg(feature = "rooms")]
+        if let Some(room) = &mut room {
+            room.frame(&g, &mut c, Instant::now());
+        } else {
+            c.room_actions.clear();
+        }
         if c.board.open {
             c.board.sync(&g);
         }
@@ -658,6 +697,16 @@ fn run() -> Result<()> {
                     c.load_failed(&format!("Cannot load {next}: {e}"));
                 }
                 Ok(Some((prepared, spawn))) => {
+                    #[cfg(feature = "rooms")]
+                    {
+                        // A successful switch ends the invitation, even on reload.
+                        if let Some(old) = room.take() {
+                            retiring = old.disconnect();
+                            c.log("Room closed on map change.");
+                        }
+                        c.invited = false;
+                        c.room_actions.clear();
+                    }
                     // All fallible stages succeeded. Retire the old mover
                     // before activating the new one, keeping device state.
                     let gamepad = std::mem::take(&mut g.gamepad);
@@ -757,6 +806,17 @@ fn run() -> Result<()> {
             ui.over_world(&c, &g, &view, t);
         }
         ui.draw(&c, &g, &scene, fps, t, hud && !level.is_empty());
+        #[cfg(feature = "rooms")]
+        {
+            let visible = room
+                .as_ref()
+                .filter(|_| hud && c.on("cl_drawhud") && poses.is_empty() && !g.watching());
+            let at = Instant::now();
+            scene.room_ghosts(visible, at, view.eye);
+            if let Some(room) = visible {
+                ui.room(room, &view, at);
+            }
+        }
         c.watch.pads = ui.pads;
         ui.foreground(&c, &g, t, &telemetry);
         let ui_ms = telemetry::since(ui_start);
@@ -916,10 +976,20 @@ fn run() -> Result<()> {
             (first - start).as_secs_f64() * 1000.
         );
     }
+    #[cfg(feature = "rooms")]
+    if let Some(active) = room {
+        retiring = active.disconnect();
+    }
     recording.finish(&mut c);
     g.leave_map();
     g.last_times(&mut c);
     c.finish_history();
+    // At process exit only: give QUIC time to release the ticket. No wait on
+    // the render path, interactive leave, or a successful map change.
+    #[cfg(feature = "rooms")]
+    if let Some(worker) = retiring {
+        let _ = worker.join();
+    }
     if c.dirty && !has("--factory") {
         c.save("config")?;
     }

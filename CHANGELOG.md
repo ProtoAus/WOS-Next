@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Invite friends to Anubis practice** (optional Linux build). See each other as coloured figures and type `say` in the console to chat. Run the room on one computer or a private LAN. The room shares poses and chat, not inputs or saves. You can keep surfing and recording if it goes offline. See [Practice rooms](rooms/README.md).
+
 - **Saves are exact after a restart too.** Until now a save made while the map was still pushing you could fly on differently after you had quit the game: 30 u/s instead of 3500 in the worst case. Saves you already have get this as well, if their recording is there.
 - Saving no longer waits for the disk. "Saving #1" becomes "Saved #1" when it is really there, and if it cannot be written you are told. Saving over an older save keeps the old one until the new one is whole, even if the power goes in between.
 - **Check a run with saves and rewinds**: `--export-run RUN.run NEW.wosc` turns a finished surf_anubis run into one unbroken line of input for `wos-check`. Loads and rewinds leave no trace in it: it is flown again in one go from the start, and only written if every tick is the same. The run has to begin at a restart, so press restart before a run you want to check.

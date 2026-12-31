@@ -32,10 +32,17 @@ pub fn init(args: &mut [String]) -> Result<()> {
             if matches!(
                 args[i - 1].as_str(),
                 "--trace" | "--replay" | "--check-run" | "--views" | "--drops"
-            ) || ((args[i - 1] == "--capture-main"
-                || (i >= 2 && args[i - 2] == "--capture-stage"))
-                && !args[i].starts_with('-')
-                && !args[i].is_empty())
+            ) || (cfg!(feature = "rooms")
+                && matches!(
+                    args[i - 1].as_str(),
+                    "--room" | "--lan-room" | "--check-lan-room"
+                )
+                && !args[i].is_empty()
+                && !args[i].starts_with('-'))
+                || ((args[i - 1] == "--capture-main"
+                    || (i >= 2 && args[i - 2] == "--capture-stage"))
+                    && !args[i].starts_with('-')
+                    && !args[i].is_empty())
                 || (args[i - 1] == "--import"
                     && (args[i].contains('/')
                         || (args[i].to_ascii_lowercase().ends_with(".bsp")

@@ -90,6 +90,8 @@ mod mirror;
 mod trails;
 pub(crate) use trails::LIFT;
 pub use trails::Path;
+#[cfg(all(test, feature = "rooms"))]
+pub(crate) use trails::draw_ghost;
 mod tree;
 mod weather;
 mod zones;

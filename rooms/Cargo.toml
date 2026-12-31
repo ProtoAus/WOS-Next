@@ -1,0 +1,27 @@
+[workspace]
+members = ["desktop"]
+resolver = "3"
+
+[package]
+name = "surf-rooms"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+
+[features]
+relay = ["dep:subtle", "dep:bytes"]
+
+[[bin]]
+name = "room-relay"
+path = "src/bin/room-relay.rs"
+required-features = ["relay"]
+
+[dependencies]
+bytes = { version = "1", optional = true }
+subtle = { version = "2.6", optional = true }
+quinn = { version = "=0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+tokio = { version = "=1.55.1", features = ["rt", "time", "sync", "macros"] }
+
+[profile.release]
+overflow-checks = true

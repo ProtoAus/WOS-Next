@@ -207,6 +207,124 @@ impl Ui {
         self.under.clone_from(&self.verts);
     }
 
+    #[cfg(feature = "rooms")]
+    pub(crate) fn room(
+        &mut self,
+        room: &crate::social::Room,
+        view: &View,
+        now: std::time::Instant,
+    ) {
+        use surf_rooms::Status;
+        let eye = Eye::new(view, self.screen);
+        let [w, h] = self.screen;
+        for (name, [r, g, b], ghost) in room.ghosts(now, view.eye) {
+            let lift = if ghost.pose.ducked { 61. } else { 84. };
+            if let Some([x, y]) = eye.seen(add(ghost.pose.feet, [0., 0., lift]))
+                && (0.0..w).contains(&x)
+                && (16.0..h).contains(&y)
+            {
+                self.text(
+                    x + 1.,
+                    y + 1.,
+                    15.,
+                    [0., 0., 0., ghost.alpha],
+                    name,
+                    false,
+                    true,
+                );
+                self.text(x, y, 15., [r, g, b, ghost.alpha], name, false, true);
+            }
+        }
+        let x = 18.;
+        let y = (h * 0.68).min(h - 45.).max(20.);
+        let width = (w - 2. * x).clamp(0., 475.);
+        if width < 120. || h < 80. {
+            return;
+        }
+        let Some(client) = room.client() else {
+            self.clipped(
+                [x, y],
+                15.,
+                super::DIM,
+                room.notice().unwrap_or("Room left  /  join to reconnect"),
+                width,
+            );
+            return;
+        };
+        let status = match client.status() {
+            Status::Joining => "Joining room...",
+            Status::Offline => client.problem().unwrap_or("Room offline  /  join to retry"),
+            Status::Online => client.name().unwrap_or(""),
+        };
+        self.scratch.clear();
+        self.scratch.push_str("ROOM   /   ");
+        self.scratch.push_str(status);
+        for m in client.members() {
+            self.scratch.push_str("   ");
+            self.scratch.push_str(m.name());
+        }
+        let title = std::mem::take(&mut self.scratch);
+        // All room text is bounded printable ASCII. Wrap on actual advance,
+        // preferring spaces. When short of height keep the newest chat rows.
+        let mut rows = [("", 0.); 48];
+        let mut used = 0;
+        let mut longest = 0f32;
+        for (line, size) in std::iter::once((title.as_str(), 15.))
+            .chain(client.lines().chain(room.notice()).map(|s| (s, 14.)))
+        {
+            let mut rest = line;
+            while !rest.is_empty() && used < rows.len() {
+                let n = self.room_break(rest, size, width);
+                let text = &rest[..n];
+                longest = longest.max(self.width(size, text));
+                rows[used] = (text, size);
+                used += 1;
+                rest = rest[n..].trim_start();
+            }
+        }
+        let capacity = (((h - 36.) / 19.) as usize).min(used);
+        let top = y.min(h - 22. - capacity as f32 * 19.);
+        self.card(
+            x - 7.,
+            top - 16.,
+            longest + 16.,
+            13. + capacity as f32 * 19.,
+        );
+        let first = rows[..used]
+            .iter()
+            .take_while(|(_, size)| *size == 15.)
+            .count()
+            .min(capacity);
+        for (i, &(text, size)) in rows[..first]
+            .iter()
+            .chain(rows[used - (capacity - first)..used].iter())
+            .enumerate()
+        {
+            self.label(
+                x,
+                top + 19. * i as f32,
+                size,
+                if i < first { super::ICE } else { super::INK },
+                text,
+            );
+        }
+        self.scratch = title;
+    }
+    #[cfg(feature = "rooms")]
+    fn room_break(&self, text: &str, size: f32, max: f32) -> usize {
+        let mut width = 0.;
+        let mut split = 0;
+        for i in 0..text.len() {
+            width += self.width(size, &text[i..i + 1]);
+            if width > max {
+                return if split == 0 { i.max(1) } else { split };
+            }
+            if text.as_bytes()[i] == b' ' {
+                split = i + 1;
+            }
+        }
+        text.len()
+    }
     fn lines(&mut self, c: &Console, g: &Game, view: &View, t: f32) {
         let dt = (t - self.lines_at).clamp(0., 0.1);
         self.lines_at = t;
@@ -531,6 +649,88 @@ mod tests {
         // Turned around it is the same picture.
         let back = Eye::new(&view(180.), [1600., 1200.]);
         assert!(near(back.seen([-100., 0., 0.]).unwrap(), [800., 600.]));
+    }
+
+    #[cfg(feature = "rooms")]
+    #[test]
+    #[ignore = "private loopback measuring the UI and ghost draw preparation, not GPU time"]
+    fn room_frame_cost() {
+        use crate::{
+            scene::{Frustum, draw_ghost},
+            social::Room,
+        };
+        use std::time::{Duration, Instant};
+        let mut ui = super::super::tick_tests::blank();
+        ui.resize([1920., 1200.]);
+        let mut room = Room::open(
+            &std::env::var("SURF_ROOM_BENCH").unwrap(),
+            surf_rooms::Scope::Local,
+        );
+        let size: usize = std::env::var("ROOM_SIZE").unwrap().parse().unwrap();
+        let (game, mut console) = (
+            Game::new("", Some(([0.; 3], [0.; 3]))).unwrap(),
+            Console::new("surf_anubis", true),
+        );
+        let view = view(0.);
+        let frustum = Frustum::new(
+            view.eye,
+            [1., 0., 0.],
+            [0., -1., 0.],
+            [0., 0., 1.],
+            1.2,
+            1.6,
+            1920.,
+        );
+        let mut effects = vec![];
+        let mut samples = Vec::with_capacity(4096);
+        let begin = Instant::now();
+        while samples.len() < 4096 {
+            let now = Instant::now();
+            assert!(now.duration_since(begin) < Duration::from_secs(8));
+            room.frame(&game, &mut console, now);
+            effects.clear();
+            ui.verts.clear();
+            for (_, rgb, ghost) in room.ghosts(now, view.eye) {
+                draw_ghost(&mut effects, frustum, rgb, ghost);
+            }
+            ui.room(&room, &view, now);
+            std::hint::black_box((&ui.verts, &effects));
+            let duration = now.elapsed();
+            if room.ghosts(now, view.eye).count() == size - 1 {
+                assert!(!effects.is_empty());
+                samples.push(duration.as_nanos());
+            } else {
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            if samples.len() % 128 == 0 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        room.disconnect().unwrap().join().unwrap();
+        samples.sort_unstable();
+        let us = |p| samples[samples.len() * p / 100] as f64 / 1e3;
+        println!(
+            "{size} players, 4096 iterations: room pump + HUD + CPU effects p50/p95/p99: {:.1}/{:.1}/{:.1} us",
+            us(50usize),
+            us(95usize),
+            us(99usize)
+        );
+    }
+    #[cfg(feature = "rooms")]
+    #[test]
+    fn full_roster_and_long_messages_wrap_without_losing_text() {
+        let ui = super::super::tick_tests::blank();
+        for text in ["W".repeat(114), "abcdefghijklmnop   ".repeat(8)] {
+            let mut remaining = text.as_str();
+            let mut all = String::new();
+            while !remaining.is_empty() {
+                let n = ui.room_break(remaining, 15., 475.);
+                assert!(n > 0 && ui.width(15., &remaining[..n]) <= 475.);
+                all.push_str(&remaining[..n]);
+                remaining = &remaining[n..];
+            }
+            assert_eq!(all, text);
+        }
     }
 
     #[test]

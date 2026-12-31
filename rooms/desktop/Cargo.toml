@@ -1,0 +1,21 @@
+[package]
+name = "wosnext-rooms"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+
+[features]
+default = ["rooms"]
+rooms = []
+checker = ["wosnext/checker"]
+goose = ["wosnext/goose"]
+
+[[bin]]
+name = "wosnext-rooms"
+path = "../../src/main.rs"
+required-features = ["rooms"]
+
+[dependencies]
+wosnext = { path = "../.." }
+surf-rooms = { path = ".." }

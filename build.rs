@@ -75,6 +75,12 @@ fn main() {
     println!("cargo:rustc-env=MOTION_ID={motion}");
     println!("cargo:rustc-env=COURSE_ID={contract}");
     println!("cargo:rustc-env=COURSE_SOURCES={sources}");
+    // rooms/desktop uses this same engine without adding registry dependencies
+    // to the default build or the standalone checker.
+    println!("cargo:rustc-check-cfg=cfg(feature, values(\"rooms\"))");
+    println!("cargo::metadata=motion_id={motion}");
+    println!("cargo::metadata=course_id={contract}");
+    println!("cargo::metadata=shaders={out}");
     for path in ["build.rs", "motion"] {
         println!("cargo:rerun-if-changed={path}");
     }

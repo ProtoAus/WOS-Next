@@ -267,6 +267,8 @@ pub(super) struct Trails {
     /// Ticks since the clock of the watched run started.
     run_now: u32,
     body: Vec<[V; 2]>,
+    #[cfg(feature = "rooms")]
+    ghosts: Vec<(V, surf_rooms::Ghost)>,
 }
 
 /// A box around the player and where they look.
@@ -360,8 +362,21 @@ impl Scene {
         }
     }
 
+    #[cfg(feature = "rooms")]
+    pub(crate) fn room_ghosts(&mut self, room: Option<&crate::social::Room>, now: Instant, eye: V) {
+        self.trails.ghosts.clear();
+        if let Some(room) = room {
+            self.trails
+                .ghosts
+                .extend(room.ghosts(now, eye).map(|(_, rgb, g)| (rgb, g)));
+        }
+    }
     pub(crate) fn draw_trails(&mut self, camera: Frustum) {
         let t = &mut self.trails;
+        #[cfg(feature = "rooms")]
+        for &(rgb, ghost) in &t.ghosts {
+            draw_ghost(&mut self.effects, camera, rgb, ghost);
+        }
         let pen = Lines::new(camera, 3.);
         for &edge in &t.body {
             let vertex = Vertex {
@@ -399,6 +414,61 @@ impl Scene {
     }
 }
 
+// A small pose glyph in the existing depth-tested effects batch. No world
+// entity, collision, shadow, light query, model asset or additional pass.
+#[cfg(feature = "rooms")]
+pub(crate) fn draw_ghost(
+    out: &mut Vec<Vertex>,
+    camera: Frustum,
+    colour: V,
+    ghost: surf_rooms::Ghost,
+) {
+    let p = ghost.pose;
+    let (sy, cy) = p.yaw.to_radians().sin_cos();
+    let (sp, cp) = p.pitch.to_radians().sin_cos();
+    let height = if p.ducked { 0.66 } else { 1. };
+    let at = |forward: f32, side: f32, z: f32| {
+        add(
+            p.feet,
+            [
+                cy * forward - sy * side,
+                sy * forward + cy * side,
+                z * height,
+            ],
+        )
+    };
+    let head = at(3., 0., 65.);
+    let neck = at(1., 0., 56.);
+    let hips = at(-3., 0., 34.);
+    let tip = add(head, [cp * cy * 15., cp * sy * 15., -sp * 15.]);
+    let pen = Lines::new(camera, 3.);
+    let vertex = Vertex {
+        // The solid FX pass multiplies light.x by .95 when light.y is set.
+        light: [ghost.alpha * 0.83 / 0.95, 1.],
+        colour,
+        ..Vertex::default()
+    };
+    let head_left = at(3., -5., 65.);
+    let head_right = at(3., 5., 65.);
+    let crown = at(3., 0., 72.);
+    for edge in [
+        [head, tip],
+        [head_left, crown],
+        [crown, head_right],
+        [head_right, neck],
+        [neck, head_left],
+        [neck, hips],
+        [neck, at(3., -17., 41.)],
+        [neck, at(3., 17., 41.)],
+        [hips, at(-7., -8., 2.)],
+        [hips, at(8., 7., 2.)],
+    ] {
+        if !pen.emit(edge, vertex, out) {
+            break;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,6 +476,27 @@ mod tests {
         play::saves::Track,
         scene::{dot, scale},
     };
+
+    #[cfg(feature = "rooms")]
+    #[test]
+    fn room_geometry_is_bounded_and_behind_eye_is_culled() {
+        let mut out = vec![];
+        let ghost = surf_rooms::Ghost {
+            pose: surf_rooms::Pose {
+                feet: [250., 0., 0.],
+                ..Default::default()
+            },
+            alpha: 0.25,
+        };
+        draw_ghost(&mut out, camera([0., 0., 64.], 180.), [1.; 3], ghost);
+        assert!(out.is_empty());
+        draw_ghost(&mut out, camera([0., 0., 64.], 0.), [1.; 3], ghost);
+        assert!(!out.is_empty() && out.len() <= 60);
+        for v in out {
+            assert_eq!(v.light[1], 1.);
+            assert!((v.light[0] * 0.95 - ghost.alpha * 0.83).abs() < 1e-6);
+        }
+    }
 
     fn camera(eye: V, yaw: f32) -> Frustum {
         let (s, c) = yaw.to_radians().sin_cos();

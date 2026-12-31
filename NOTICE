@@ -70,6 +70,12 @@ FreeType, libzip, liblzma, Zstandard and zlib are loaded from the system (see
 licenses/libraries.txt). tools/licenses.sh puts all these texts into a binary
 package.
 
+The optional practice room client and relay also link third-party Rust
+crates, including Quinn, rustls, ring and Tokio. See rooms/Cargo.lock for
+versions. The default package scripts do not collect their notices. Before
+distributing those binaries include the licences and notices of all linked
+dependencies and their corresponding source as required.
+
 Preserve the upstream notices. For binary distribution provide the GPL licence
 and complete corresponding source including the collision code, the mover, all modifications and build scripts; this notice is not a substitute.
 Roboto, Google Sans Code Medium and Bebas Neue are included under the SIL

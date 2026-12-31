@@ -12,6 +12,14 @@ cargo build --release
 
 Put `.bsp` maps in `maps/`, then run `./wosnext`.
 
+## Optional practice rooms (Linux)
+
+[Set up an invitation-only room](rooms/README.md) on one machine or a private
+IPv4 LAN. In `surf_anubis --practice`, invited players can see one another's
+movement and chat. Use `leave` in the console to go offline. The default game
+and replay checker do not include the room transport. Rooms do not verify or
+submit runs.
+
 ## Local replay experiment: main and standalone stages (Linux)
 
 The desktop and `wos-check` use the same native player step and course timer.

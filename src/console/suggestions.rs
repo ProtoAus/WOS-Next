@@ -33,6 +33,16 @@ impl Menu {
 impl Console {
     pub(super) fn suggest(&mut self, explicit: bool) {
         self.suggestions = Suggestions::default();
+        #[cfg(feature = "rooms")]
+        if self.invited
+            && self
+                .input
+                .split_whitespace()
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case("say"))
+        {
+            return;
+        }
         let input = &self.input;
         let mut begin = 0;
         let mut quoted = false;

@@ -13,6 +13,11 @@
 .env.*
 *.key
 *.pem
+# Local practice room invitations, including copied player directories
+*.der
+**/ticket
+**/relay/members/
+**/players/*/address
 
 # Build and runtime output
 /target/

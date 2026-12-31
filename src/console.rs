@@ -264,6 +264,10 @@ pub struct Console {
     // Physical press order, including alternates. Key-up removes only its owner.
     held: Vec<(Button, &'static str)>,
     pub actions: VecDeque<String>,
+    #[cfg(feature = "rooms")]
+    pub room_actions: VecDeque<crate::social::Action>,
+    #[cfg(feature = "rooms")]
+    pub invited: bool,
     pub visible: bool,
     pub picker: picker::Picker,
     /// The save window. Play goes on under it; only its number keys are taken.
@@ -434,9 +438,7 @@ impl Console {
         }
         c.log(&format!("WOS NEXT    /    {level}    /    Vulkan"));
         if practice {
-            c.log(
-                "Offline practice: R retry, main, stage <n>, bonus <n>, course. V toggles noclip.",
-            );
+            c.log("Practice: R retry, main, stage <n>, bonus <n>, course. V toggles noclip.");
         }
         c.log("Esc opens the map picker. Use ` for the console. Type mapmenu to browse.");
         c.log("Type any part of a name. Up/Down select, Tab completes. Try cl_showfps 1.");
@@ -1223,6 +1225,21 @@ impl Console {
             "return" | "enter" => {
                 let line = std::mem::take(&mut self.input);
                 self.cursor = 0;
+                #[cfg(feature = "rooms")]
+                if self.invited
+                    && let Some(action) = crate::social::Action::typed(&line)
+                {
+                    // Never delay a request to go offline behind queued chat.
+                    if matches!(action, crate::social::Action::Leave) {
+                        self.room_actions.clear();
+                    }
+                    if self.room_actions.len() < 8 {
+                        self.room_actions.push_back(action);
+                    }
+                    self.hpos = self.history.len();
+                    self.suggestions = Suggestions::default();
+                    return;
+                }
                 if !line.trim().is_empty() {
                     self.log(&format!("> {line}"));
                     if !log::sensitive(&line) {
