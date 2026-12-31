@@ -509,10 +509,10 @@ impl Run {
         while self.snaps.pop_if(|s| s.at > bytes).is_some() {}
     }
 
-    /// The way of its last `ticks`, as far as a save shows one.
-    pub fn line(&self, ticks: u32) -> Result<Line> {
-        let first = self.ticks.saturating_sub(ticks);
-        let long = self.ticks.saturating_sub(POINTS as u32 * 2);
+    /// The way of the last `ticks` before `end`, as far as a save shows one.
+    pub fn line(&self, end: u32, ticks: u32) -> Result<Line> {
+        let first = end.saturating_sub(ticks);
+        let long = end.saturating_sub(POINTS as u32 * 2);
         let near = |s: &&Arc<Snap>| s.ticks <= first.max(long);
         let from = self.snaps.iter().rev().find(near);
         let (mut spot, mut trace, mut tick) = match from {
@@ -524,7 +524,9 @@ impl Run {
             ..Line::default()
         };
         let mut last = None;
-        while let Some(item) = self.next(&mut spot)? {
+        while tick < end
+            && let Some(item) = self.next(&mut spot)?
+        {
             match item {
                 Item::Path(off) => {
                     tick += 1;

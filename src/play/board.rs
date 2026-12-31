@@ -3,6 +3,7 @@
 //! of a run through the whole course.
 use super::{
     Console, Game,
+    demoline::Which,
     record::{
         Job,
         file::{Run, Time},
@@ -67,6 +68,16 @@ impl File {
         match &self.source {
             Source::Disk(path) => Run::read(path),
             Source::Memory(run) => Ok((**run).clone()),
+        }
+    }
+    /// To find a run of the list again.
+    pub fn which(&self, time: &Time, tick: u32) -> Which {
+        Which {
+            created: self.head.start.created,
+            ticks: self.head.ticks,
+            tick,
+            leg: time.leg,
+            at: time.at,
         }
     }
     fn times(&self) -> impl Iterator<Item = (Time, u32)> {
@@ -230,6 +241,7 @@ impl Times {
     #[cfg(test)]
     pub fn sample(&mut self, map: &str, runs: Vec<Run>) {
         self.map = map.into();
+        self.map_bytes = runs.first().map_or(0, |r| r.start.map_bytes);
         self.files = runs.into_iter().map(File::memory).collect();
         self.revision += 1;
     }

@@ -4,13 +4,16 @@
 //! direction and between two ticks, with the HUD as the player had it. A run
 //! may take hours: showing begins at once and stays behind the flying. A moment
 //! far ahead is flown to from the snapshot before it, and the rest later.
-mod flown;
+mod again;
+pub(super) mod flown;
 mod store;
 
 use super::{
     Console, Game, Player, V,
+    demoline::{Which, marks::Mark},
     history::{Local, Slot},
     record::{
+        Own,
         check::Replay,
         file::{self, Run, Time},
     },
@@ -95,6 +98,26 @@ pub struct Watch {
     turn: f32,
     normal: Option<V>,
     live: Live,
+    /// To go back in it: the player's own try that is shown, and the other one
+    /// if there is one. Empty for a run from the list.
+    pub tries: Vec<Own>,
+    /// How long a key for back or forth is held, in seconds.
+    scrub: f32,
+}
+
+/// What to show of a run, in ticks.
+struct Show {
+    run: Arc<Run>,
+    time: Time,
+    /// Where the clock starts, and where showing begins and ends.
+    from: u32,
+    begin: u32,
+    last: u32,
+    tries: Vec<Own>,
+}
+
+fn axis(c: &Console, a: &str, b: &str) -> f32 {
+    f32::from(i8::from(c.down(a)) - i8::from(c.down(b)))
 }
 
 fn wrap(a: f32) -> f32 {
@@ -154,6 +177,16 @@ impl Watch {
     pub fn along(&self, at: f64) -> f32 {
         ((at - self.begin) / (self.end - self.begin)).clamp(0., 1.) as f32
     }
+    /// Is it this run, whatever part of it?
+    pub fn shows(&self, which: Which) -> bool {
+        (self.run.start.created, self.run.ticks) == (which.created, which.ticks)
+    }
+    /// Jumps, landings and so on of some ticks, as far as they are prepared.
+    pub fn marks(&self, from: f32, to: f32) -> impl Iterator<Item = &Mark> {
+        let near = move |p: &&Part| (p.first as f32) <= to && p.end() as f32 >= from;
+        let parts = self.parts.iter().filter(near);
+        parts.flat_map(move |p| p.marks.between(from, to))
+    }
     fn view(&self) -> Option<Camera> {
         match self.posed {
             None => Some(self.live.view),
@@ -165,15 +198,25 @@ impl Watch {
     fn next(&mut self, g: &mut Game) -> Result<Option<usize>> {
         let tick = self.tick(self.at);
         let i = self.part(tick);
+        let mut i = i;
+        // The last tick to begin at.
+        let mut most = tick.saturating_sub(BACK);
         if self.ready_in(&self.parts[i]) {
-            let n = self.parts.len();
-            let mut order = (i..n).chain((0..i).rev());
-            return Ok(order.find(|&i| !self.parts[i].ready()));
+            let open = |&i: &usize| !self.parts[i].ready();
+            if let Some(i) = (i..self.parts.len()).find(open) {
+                return Ok(Some(i));
+            }
+            let Some(before) = (0..i).rev().find(open) else {
+                return Ok(None);
+            };
+            // Whoever goes back comes by its end first.
+            i = before;
+            most = self.parts[i + 1].first.saturating_sub(1);
         }
         // From a snapshot, if this stretch has not got that far by itself.
         let flown = self.parts[i].flown().unwrap_or(0);
         let near = self.run.snaps.iter().rev();
-        let near = near.filter(|_| self.snaps).find(|s| s.ticks + BACK <= tick);
+        let near = near.filter(|_| self.snaps).find(|s| s.ticks <= most);
         let Some(snap) = near.filter(|s| s.ticks > flown + NEAR).cloned() else {
             return Ok(Some(i));
         };
@@ -296,6 +339,27 @@ impl Game {
     }
 
     pub fn watch_run(&mut self, run: Run, time: Time, tick: u32) -> Result<()> {
+        let ticks = (time.seconds / STEP.as_secs_f64()).round() as u32;
+        let from = tick.saturating_sub(ticks);
+        self.show(Show {
+            run: Arc::new(run),
+            time,
+            from,
+            begin: from.saturating_sub(LEAD),
+            last: tick,
+            tries: vec![],
+        })
+    }
+
+    fn show(&mut self, s: Show) -> Result<()> {
+        let Show {
+            run,
+            time,
+            from,
+            begin,
+            last: tick,
+            tries,
+        } = s;
         check(tick <= run.ticks && tick > 0, "damaged recording")?;
         let live = match self.watch.take() {
             Some(w) => Live {
@@ -315,9 +379,6 @@ impl Game {
                 }
             }
         };
-        let ticks = (time.seconds / STEP.as_secs_f64()).round() as u32;
-        let from = tick.saturating_sub(ticks);
-        let begin = from.saturating_sub(LEAD);
         let ends = run.splits.iter().filter(|s| s.time.leg.0 == 0);
         let stages = ends
             .filter(|s| time.leg == (0, 0) && s.tick < tick)
@@ -325,21 +386,24 @@ impl Game {
             .collect();
         let cuts = run.cuts.iter().filter(|&&c| c > from && c < tick);
         let cuts = cuts.map(|&c| f64::from(c) + 1.).collect();
+        let end = f64::from(tick) + 1.;
+        // Going back begins at the end.
+        let own = !tries.is_empty();
         let mut watch = Box::new(Watch {
             player: run.player.clone(),
             time,
-            run: Arc::new(run),
+            run,
             parts: vec![],
             snaps: true,
             first: begin,
             last: tick,
             begin: f64::from(begin) + 1.,
             from: f64::from(from) + 1.,
-            end: f64::from(tick) + 1.,
+            end,
             stages,
             cuts,
-            at: f64::from(begin) + 1.,
-            playing: true,
+            at: if own { end } else { f64::from(begin) + 1. },
+            playing: !own,
             speed: 1.,
             drawn: false,
             camera: None,
@@ -352,6 +416,8 @@ impl Game {
             turn: 0.,
             normal: None,
             live,
+            tries,
+            scrub: 0.,
         });
         self.noclip = false;
         match watch.start(self) {
@@ -440,11 +506,15 @@ impl Game {
     }
 
     fn watch_fly(&mut self, c: &Console, seconds: f32) {
-        let axis = |a, b| f32::from(i8::from(c.down(a)) - i8::from(c.down(b)));
+        let Some(w) = &self.watch else { return };
+        // As the player saw it, left and right go back and forth in time.
+        let free = w.camera.is_some();
+        let starts = free || w.tries.is_empty();
+        let axis = |on, a, b| if on { axis(c, a, b) } else { 0. };
         let wish = [
-            axis("+forward", "+back"),
-            axis("+moveright", "+moveleft"),
-            axis("+moveup", "+movedown"),
+            axis(starts, "+forward", "+back"),
+            axis(free, "+moveright", "+moveleft"),
+            axis(starts, "+moveup", "+movedown"),
         ];
         if wish == [0.; 3] {
             return;
@@ -469,6 +539,7 @@ impl Game {
     pub fn watch_frame(&mut self, c: &mut Console, elapsed: Duration) -> Option<[f32; 2]> {
         c.watch.show(self.watch.is_some());
         c.watch.hours = (self.watch.as_ref()).is_some_and(|w| w.time.seconds >= 3600.);
+        c.watch.own = self.watch.as_ref().is_some_and(|w| w.own());
         let mut w = self.watch.take()?;
         if !w.all() {
             let most = if w.ready() {
@@ -504,6 +575,7 @@ impl Game {
                 return Some([0.; 2]);
             }
         }
+        w.scrub(c, elapsed.as_secs_f32());
         let steady = w.shown.is_some();
         if w.playing {
             w.at += elapsed.as_secs_f64() / STEP.as_secs_f64() * f64::from(w.speed);

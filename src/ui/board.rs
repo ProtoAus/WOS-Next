@@ -5,7 +5,7 @@ use super::{
     CARD, Colour, DIM, GOLD, ICE, INK, Ui, WELL, alpha,
     window::{BODY, HOVER, Look, SELECTED, SMALL},
 };
-use crate::console::board::{Board, Hit, KINDS, List, PAD};
+use crate::console::board::{Board, Hit, KINDS, List, Menu, PAD};
 
 const RANK: f32 = 34.;
 /// From the right edge: date, parts and difference.
@@ -87,6 +87,16 @@ impl Ui {
             let r = b.list.slot(i);
             let y = base(r);
             self.row(r, i == b.selected, b.hover == Hit::Row(i));
+            if let Some([red, green, blue]) = l.demoline {
+                self.rect(
+                    r[0] + 6.,
+                    r[1] + 4.,
+                    4.,
+                    r[3] - 8.,
+                    2.,
+                    [red, green, blue, 1.],
+                );
+            }
             let faded = |c: Colour| if l.playable { c } else { alpha(c, 0.55) };
             let first = if i == 0 { GOLD } else { INK };
             self.label(left + PAD, y, SMALL, DIM, &(i + 1).to_string());
@@ -108,12 +118,28 @@ impl Ui {
             (_, None) => ("Left/Right stage   S clean or segmented   Esc closes", DIM),
             (_, Some(l)) if !l.playable => ("Only the time of this run was kept", DIM),
             _ => (
-                "Click or Enter to watch   Left/Right stage   S clean or segmented",
+                "Click to watch   Right-click for its demoline   S clean or segmented",
                 DIM,
             ),
         };
         let [x, _, w, _] = b.panel;
         self.footer(b.panel, x + w, colour, tip);
+        if let Some(menu) = &b.menu {
+            self.menu(menu, b.hover);
+        }
+    }
+
+    fn menu(&mut self, m: &Menu, hover: Hit) {
+        let [x, y, w, h] = m.rect;
+        self.rect(x - 1., y - 1., w + 2., h + 2., CARD, alpha(DIM, 0.35));
+        self.rect(x, y, w, h, CARD, super::PANEL);
+        for (i, offer) in m.offers.iter().enumerate() {
+            let r = m.slot(i);
+            let on = hover == Hit::Menu(i);
+            self.row(r, false, on);
+            let colour = if on { ICE } else { INK };
+            self.label(r[0] + 10., base(r), BODY, colour, offer.text());
+        }
     }
 
     fn bar(&mut self, l: &List, hovered: bool) {

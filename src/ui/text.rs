@@ -22,6 +22,9 @@ fn index(row: usize, b: u8) -> usize {
 fn regular(size: f32) -> usize {
     size.round().clamp(12., 38.) as usize - 12
 }
+fn display(px: f32) -> usize {
+    42 + px.round().clamp(16., 120.) as usize - 16
+}
 fn advance(row: usize, b: u8) -> f32 {
     ADVANCES
         .get()
@@ -75,6 +78,10 @@ impl Ui {
     pub(super) fn width(&self, size: f32, text: &str) -> f32 {
         self.run_width(regular(size), text)
     }
+    /// Of the narrow letters of the big readouts.
+    pub(super) fn display_width(&self, px: f32, text: &str) -> f32 {
+        self.run_width(display(px), text)
+    }
     fn run(&mut self, xy: [f32; 2], row: usize, c: Colour, s: &str, center: bool) {
         let mut pen = (xy[0]
             - if center {
@@ -114,7 +121,7 @@ impl Ui {
         center: bool,
     ) {
         let row = if display {
-            42 + px.round().clamp(16., 120.) as usize - 16
+            self::display(px)
         } else {
             regular(px)
         };

@@ -4,7 +4,7 @@
 use super::{Console, picker::Rect, window::contains};
 use crate::video::Event;
 
-pub const HEIGHT: f32 = 92.;
+pub const HEIGHT: f32 = 104.;
 const WIDTH: f32 = 860.;
 /// A space beside the HUD must be this wide to be used.
 const LEAST: f32 = 620.;
@@ -18,6 +18,8 @@ pub enum Hit {
     Faster,
     Camera,
     Line,
+    Go,
+    Save,
     #[default]
     None,
 }
@@ -33,6 +35,9 @@ pub struct Layout {
     pub camera: Rect,
     /// The timeline: what is drawn. A click may miss it by a little.
     pub line: Rect,
+    /// Play on from here, and only have a save of it.
+    pub go: Rect,
+    pub save: Rect,
 }
 impl Layout {
     /// In the widest space beside `pads`, or over them if none is enough.
@@ -71,6 +76,8 @@ impl Layout {
         let slower = button(speed[0] - 28., 28.);
         let play = [x + EDGE, y + 44., 36., 26.];
         let from = play[0] + play[2] + 16.;
+        let go = [end - 124., y + 74., 124., 24.];
+        let save = [go[0] - 6. - 88., go[1], 88., go[3]];
         Self {
             panel: [x, y, width, HEIGHT],
             close,
@@ -80,6 +87,8 @@ impl Layout {
             faster,
             camera,
             line: [from, y + 51., end - times - from, 12.],
+            go,
+            save,
         }
     }
     fn hit(&self, x: f32, y: f32) -> Hit {
@@ -90,6 +99,8 @@ impl Layout {
             (self.slower, Hit::Slower),
             (self.faster, Hit::Faster),
             (self.camera, Hit::Camera),
+            (self.go, Hit::Go),
+            (self.save, Hit::Save),
             ([a - 6., b - 8., w + 12., h + 16.], Hit::Line),
         ]
         .into_iter()
@@ -113,6 +124,8 @@ pub struct Bar {
     pub pads: [Rect; 2],
     /// The run shown takes an hour or more.
     pub hours: bool,
+    /// It is the player's own, to go back in.
+    pub own: bool,
 }
 impl Default for Bar {
     fn default() -> Self {
@@ -125,6 +138,7 @@ impl Default for Bar {
             speed: 3,
             pads: Default::default(),
             hours: false,
+            own: false,
         }
     }
 }
@@ -197,6 +211,8 @@ impl Console {
                         Hit::Slower => self.change_speed(false),
                         Hit::Faster => self.change_speed(true),
                         Hit::Camera => send(self, "camera"),
+                        Hit::Go => send(self, "go"),
+                        Hit::Save => send(self, "save"),
                         Hit::Line => {
                             self.watch.drag = true;
                             send(self, &format!("to {along}"));
@@ -204,6 +220,9 @@ impl Console {
                         Hit::None => {}
                     }
                 }
+            }
+            8 if e.dy != 0. && self.watch.own => {
+                send(self, &format!("tick {}", e.dy.signum() * 10.));
             }
             8 if e.dy != 0. => send(self, &format!("skip {}", e.dy.signum())),
             _ => {}
@@ -242,11 +261,14 @@ impl Console {
             "up" => return self.change_speed(true),
             "down" => return self.change_speed(false),
             "f" => return self.actions.push_back("viewer camera".into()),
+            "return" | "keypadenter" => {
+                return self.actions.push_back("viewer go".into());
+            }
             _ => {}
         }
-        // Flying the camera, and what means the same everywhere. Never what
-        // would start something in the game underneath.
-        const FLY: [&str; 7] = [
+        // Back and forth, flying the camera, and what is still held when play
+        // goes on from here.
+        const HELD: [&str; 11] = [
             "+forward",
             "+back",
             "+moveleft",
@@ -254,7 +276,13 @@ impl Console {
             "+moveup",
             "+movedown",
             "+speed",
+            "+jump",
+            "+duck",
+            "+left",
+            "+right",
         ];
+        // What means the same everywhere. Never what would start something in the
+        // game underneath.
         const SAME: [&str; 6] = [
             "+showscores",
             "screenshot",
@@ -266,11 +294,21 @@ impl Console {
         let Some(cmd) = self.binds.get(&super::event_key(e, name)).cloned() else {
             return;
         };
-        if FLY.contains(&cmd.as_str()) {
-            self.held
-                .push((button, FLY[FLY.iter().position(|k| *k == cmd).unwrap()]));
-        } else if SAME.contains(&cmd.as_str()) {
-            self.run_from(&cmd, &button);
+        match cmd.as_str() {
+            // The save keys work as in the game: one more, or back to the last.
+            "sl_save" | "savepos" => self.actions.push_back("viewer save".into()),
+            "sl_load" | "loadpos" => self.actions.push_back("sl_load".into()),
+            "+sl_hold" => {
+                self.held.push((button, "+sl_hold"));
+                self.actions.push_back("sl_load".into());
+            }
+            "rewind" => self.actions.push_back("rewind".into()),
+            cmd if SAME.contains(&cmd) => self.run_from(cmd, &button),
+            cmd => {
+                if let Some(action) = HELD.iter().find(|k| **k == cmd) {
+                    self.held.push((button, action));
+                }
+            }
         }
     }
 }

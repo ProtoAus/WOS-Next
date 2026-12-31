@@ -5,6 +5,7 @@ use super::{Game, Player, V, wrap};
 use crate::{
     pack::*,
     play::{
+        demoline::marks::{Marker, Moment},
         history::{Local, Slot},
         record::{
             check::{Replay, Seen},
@@ -13,6 +14,7 @@ use crate::{
         },
         saves::{Line, Track},
     },
+    telemetry::STEP,
 };
 use std::sync::Arc;
 
@@ -23,7 +25,7 @@ const FINE: f64 = 1. / 15.;
 
 /// The state after one tick.
 #[derive(Clone, Copy)]
-pub(super) struct Sample {
+pub(in crate::play) struct Sample {
     pub player: Player,
     pub local: Local,
     pub normal: Option<V>,
@@ -35,14 +37,14 @@ pub(super) struct Sample {
 
 /// Pitch and yaw from a moment on, in ticks.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Look {
+pub(in crate::play) struct Look {
     pub at: f64,
     pub angles: [f32; 2],
 }
 
 /// Where the player looked, oldest first.
 #[derive(Default)]
-pub(super) struct Looks(pub Store<Look, 4096>);
+pub(in crate::play) struct Looks(pub Store<Look, 4096>);
 impl Looks {
     pub fn add(&mut self, at: f64, now: [f32; 2]) {
         let at = self.0.last().map_or(at, |l| at.max(l.at));
@@ -87,6 +89,8 @@ struct Flight {
     replay: Replay,
     turn: [f32; 2],
     jump: bool,
+    /// A save was loaded since the last tick.
+    loaded: bool,
     /// The mover and the game where this flight waits, while the game shows
     /// another moment or another stretch is flown.
     slot: Slot,
@@ -107,17 +111,19 @@ impl Flight {
 }
 
 /// Up to where a stretch is flown: the last tick, or where the next one begins.
-pub(super) struct Stop {
+pub(in crate::play) struct Stop {
     pub tick: u32,
     pub pos: usize,
 }
 
-pub(super) struct Part {
+pub(in crate::play) struct Part {
     /// The tick of the first sample, and the snapshot it was flown from.
     pub first: u32,
     pub from: Option<Arc<Snap>>,
     pub samples: Store<Sample, 512>,
     pub looks: Looks,
+    /// Jumps, landings and so on, with their speeds.
+    pub marks: Marker,
     line: Track,
     /// None: all of it is there.
     flight: Option<Flight>,
@@ -146,11 +152,13 @@ impl Part {
             from,
             samples: Store::default(),
             looks: Looks::default(),
+            marks: Marker::default(),
             line: Track::from((f64::from(first) - clock).max(0.) as u32),
             flight: Some(Flight {
                 replay,
                 turn: [0.; 2],
                 jump: true,
+                loaded: false,
                 slot: Slot::reserve(&g.player)?,
                 prev: g.prev,
                 warped: false,
@@ -191,6 +199,18 @@ impl Part {
         }
         let turn = std::mem::take(&mut f.turn);
         let jump = std::mem::take(&mut f.jump) || g.warped;
+        self.marks.add(Moment {
+            tick: ticks,
+            pos: p.pos,
+            vel: p.vel,
+            grounded: p.grounded != 0,
+            ramp: p.boarding != 0,
+            jump: g.cmd.jump != 0,
+            apart: jump,
+            loaded: std::mem::take(&mut f.loaded),
+            gravity: g.cmd.gravity,
+            dt: STEP.as_secs_f32(),
+        });
         if ticks < self.first {
             return;
         }
@@ -229,6 +249,7 @@ impl Part {
             self.line.end(self.samples.last().map(|s| s.player.pos));
             self.samples.close();
             self.looks.0.close();
+            self.marks.end();
         } else {
             f.wait(g)?;
         }
@@ -302,7 +323,7 @@ impl Part {
                     g.step_drawn(&f.replay, pos);
                     self.keep(g, clock);
                 }
-                Seen::Cut(_) => {}
+                Seen::Cut(_) => f.loaded = true,
                 Seen::Retry => {
                     f.jump = true;
                     let ticks = f64::from(f.replay.ticks);

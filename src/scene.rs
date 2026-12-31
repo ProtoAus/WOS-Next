@@ -88,6 +88,7 @@ mod frustum;
 pub(crate) mod lights;
 mod mirror;
 mod trails;
+pub(crate) use trails::LIFT;
 pub use trails::Path;
 mod tree;
 mod weather;

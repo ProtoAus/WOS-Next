@@ -7,7 +7,7 @@ use super::{
 };
 use crate::console::{bindings::*, window::TEXT};
 
-fn legend(key: &str) -> String {
+pub(super) fn legend(key: &str) -> String {
     match key {
         "mwheelup" => "Wheel up".into(),
         "mwheeldown" => "Wheel down".into(),

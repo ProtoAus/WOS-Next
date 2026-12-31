@@ -25,6 +25,11 @@ fn everything_stays_inside_the_window_at_every_size() {
         c.board.segmented = true;
         c.board.sync(&g);
         assert_eq!(c.board.lines.len(), 40);
+        // With its menu, opened in the last corner.
+        c.board.lines[0].demoline = Some([0.3, 1., 0.35]);
+        let [x, y, w, h] = c.board.panel;
+        c.board.open_menu(0, [x + w, y + h]);
+        assert!(c.board.menu.is_some());
         ui.board(&c.board, 0, [0.94, 15., 0.]);
         let [x, y, w, h] = c.board.panel;
         assert!(x + w <= size[0] && y + h <= size[1]);

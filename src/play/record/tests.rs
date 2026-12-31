@@ -461,9 +461,9 @@ fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     files.sort_by_key(|p| fs::metadata(p).unwrap().modified().unwrap());
     files
 }
-struct Folder(std::path::PathBuf);
+pub(in crate::play) struct Folder(pub std::path::PathBuf);
 impl Folder {
-    fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("wosnext-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();

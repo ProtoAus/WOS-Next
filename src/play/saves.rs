@@ -36,7 +36,7 @@ const NOTE: Duration = Duration::from_secs(2);
 /// Shorter tries are missed starts. They do not replace the last real one.
 const TRY_TICKS: u32 = 17;
 
-enum Exact {
+pub(super) enum Exact {
     Course(Slot),
     Free(Player, Box<surf::Moment>),
 }
@@ -53,10 +53,18 @@ pub struct Save {
     pub last_try: Line,
 }
 
+/// A moment of a recording as a save has it.
+pub(super) struct Found {
+    pub head: file::Head,
+    pub exact: Option<(Exact, Local)>,
+    pub tape: Option<Tape>,
+    pub line: Line,
+}
+
 #[derive(Default)]
 pub struct Saves {
     map: String,
-    map_bytes: u64,
+    pub(super) map_bytes: u64,
     dir: Option<PathBuf>, // None: this session only
     pub list: Vec<Save>,
     pub cursor: usize,
@@ -216,6 +224,14 @@ impl Saves {
         }
     }
 
+    /// Flying on along this line, from the save it leads to.
+    fn begin_at(&mut self, line: Line, base: Option<Base>, held: bool) {
+        self.base = base;
+        self.trail = line;
+        self.parked = held;
+        self.touch();
+    }
+
     fn select(&mut self, i: usize) -> Result<()> {
         check(!self.list.is_empty(), "no saves on this map yet")?;
         check(
@@ -320,7 +336,7 @@ impl Game {
         }
     }
 
-    fn capture(&self, local: Local) -> Result<Exact> {
+    pub(super) fn capture(&self, local: Local) -> Result<Exact> {
         Ok(match &self.surf {
             Some(world) => Exact::Free(self.player, Box::new(world.moment()?)),
             None => {
@@ -387,7 +403,7 @@ impl Game {
             Some(s) => {
                 let clock = s.local.attempt.and_then(|a| a.clock()).unwrap_or(0.);
                 let ticks = (clock / STEP.as_secs_f64()).round() as u32;
-                let line = run.line(ticks)?;
+                let line = run.line(run.ticks, ticks)?;
                 let head = file::Head {
                     created: record::now(),
                     map_bytes: run.start.map_bytes,
@@ -421,6 +437,49 @@ impl Game {
         // After both are written.
         self.record.writer.send(Job::Live(None, path));
         Ok(Some(text))
+    }
+
+    /// A save of a moment of a recording, unless there is one: the player goes
+    /// back to the same place again and again.
+    pub(super) fn save_found(&mut self, f: &mut Found) -> Result<String> {
+        let same = |s: &Save| {
+            let place = |h: &file::Head| (h.player.pos, h.player.vel, h.ticks, h.tape);
+            let view = |h: &file::Head| (h.player.pitch, h.player.yaw, h.map_bytes);
+            let worth = |h: &file::Head| h.attempt.map(|a| a.kinds());
+            place(&s.head) == place(&f.head)
+                && view(&s.head) == view(&f.head)
+                && worth(&s.head) == worth(&f.head)
+        };
+        if let Some(i) = self.saves.list.iter().position(same) {
+            self.saves.select(i)?;
+            return Ok(format!("Save #{}", i + 1));
+        }
+        check(
+            self.saves.list.len() < LIMIT,
+            &format!("{LIMIT} saves is the limit; remove one first"),
+        )?;
+        let exact = f.exact.take();
+        self.put_save(None, f.head, exact, f.tape.clone(), f.line.clone())
+    }
+
+    /// Play on from a moment of a recording, and have a save of it.
+    pub(super) fn go_on_from(&mut self, mut f: Found) -> Result<String> {
+        if self.saves.list.len() >= LIMIT {
+            // The one time without a save. Better than not to play on.
+            self.saves.end_try();
+            let Found {
+                head,
+                exact,
+                tape,
+                line,
+            } = f;
+            self.enter(&head, exact.as_ref(), tape);
+            self.saves.begin_at(line, None, false);
+            return Ok(format!("Going on, without a save: {LIMIT} is the limit"));
+        }
+        self.save_found(&mut f)?;
+        let said = self.load(false)?;
+        Ok(said.replacen("Loaded", "Going on from", 1))
     }
 
     fn put_save(
@@ -492,7 +551,6 @@ impl Game {
         self.saves.select(i)?;
         self.saves.end_try();
         let line = self.saves.line().clone();
-        let mut note = "";
         let mut tape = self.saves.list[i].tape.clone();
         if tape.is_none()
             && let Some(wanted) = self.saves.list[i].head.tape
@@ -502,10 +560,37 @@ impl Game {
             tape = Tape::read(&Saves::tape_path(dir, self.saves.list[i].id), wanted);
             self.saves.list[i].tape.clone_from(&tape);
         }
-        let save = &self.saves.list[i];
-        let head = save.head;
+        let head = self.saves.list[i].head;
+        let exact = self.saves.list[i].exact.take();
+        let note = self.enter(&head, exact.as_ref(), tape);
+        let s = &mut self.saves;
+        s.list[i].exact = exact;
+        let base = Base {
+            id: s.list[i].id,
+            first: line.points.len(),
+            ticks: line.ticks,
+            at_start: head.attempt.is_some_and(|a| a.clock().is_none()),
+        };
+        s.begin_at(line, Some(base), held);
+        Ok(format!(
+            "Loaded #{}   {}   {:.0} u/s{note}",
+            i + 1,
+            clock(s.list[i].time()),
+            head.player.speed()
+        ))
+    }
+
+    /// Put the game into a saved moment. Returns what there is to say about it.
+    fn enter(
+        &mut self,
+        head: &file::Head,
+        exact: Option<&(Exact, Local)>,
+        tape: Option<Tape>,
+    ) -> &'static str {
+        let mut note = "";
+        let tape = tape.map(|t| t.in_practice(head.attempt));
         // A slot of an earlier map activation refuses; the pose still works.
-        let exact = save.exact.as_ref().and_then(|(state, local)| {
+        let exact = exact.and_then(|(state, local)| {
             match state {
                 Exact::Course(slot) => {
                     slot.load(&mut self.player).ok()?;
@@ -521,7 +606,7 @@ impl Game {
             local.restore(self, Kind::Segmented);
             self.record.resume(tape, Item::Cut, &self.player);
         } else {
-            let kept = self.pose(&head, Kind::Segmented);
+            let kept = self.pose(head, Kind::Segmented);
             // Without the mover's own values nobody could play this again.
             let tape = tape.filter(|_| kept);
             let place = Item::place(&self.player, head.carried.unwrap_or_default(), true);
@@ -532,22 +617,7 @@ impl Game {
         }
         self.record_resumed();
         self.clear_rewind();
-        let s = &mut self.saves;
-        s.base = Some(Base {
-            id: s.list[i].id,
-            first: line.points.len(),
-            ticks: line.ticks,
-            at_start: head.attempt.is_some_and(|a| a.clock().is_none()),
-        });
-        s.trail = line;
-        s.parked = held;
-        s.touch();
-        Ok(format!(
-            "Loaded #{}   {}   {:.0} u/s{note}",
-            i + 1,
-            clock(s.list[i].time()),
-            head.player.speed()
-        ))
+        note
     }
 
     /// Position, speed, view, posture and clock. False: with a fresh mover, as

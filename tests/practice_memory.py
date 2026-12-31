@@ -23,7 +23,7 @@ def require(ok, what):
 positions = [(i, 100 + i, -200 - i) for i in range(1, 9)]
 save = [f'setpos {x} {y} {z};savepos' for x, y, z in positions]
 load = [f'loadpos {x};getpos' for x, _, _ in reversed(positions)]
-log = run(';'.join(['loadpos', 'rewind', *save, 'restart', *load,
+log = run(';'.join(['loadpos', 'rewind 3', *save, 'restart', *load,
                     'setpos 9 8 7', 'savepos 1', 'restart', 'loadpos 1', 'getpos',
                     'sl_del 1', 'sl_first', 'getpos', 'sl_delall', 'sl_delall', 'loadpos']))
 require(log.count('error: no saves on this map yet') == 2 and
@@ -40,7 +40,7 @@ log = run(';'.join(['getpos', *invalid, 'getpos']))
 require(sum(s.startswith('error:') for s in log) == len(invalid), 'invalid argument accepted')
 poses = [line for line in log if line.startswith('setpos ')]
 require(len(poses) == 2 and poses[0] == poses[1], 'invalid command changed position')
-log = run('sv_cheats 0;rewind', '--commands')
+log = run('sv_cheats 0;rewind 1', '--commands')
 require(any('requires sv_cheats 1' in line for line in log), 'rewind')
 log = run('sv_cheats 0;savepos;loadpos', '--commands')
 require(not any('error' in line or 'requires' in line for line in log), 'saves need no cheats')

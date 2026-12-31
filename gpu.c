@@ -1656,6 +1656,7 @@ int gpu_fonts(Glyph *glyphs, Uint32 count, Uint8 *bitmap, Uint32 width,
   REQUIRE(!FT_Init_FreeType(&ft));
   // Built-in WOS fonts, hinted once per physical pixel size. Pack only
   // meter symbols at large sizes, not a full ASCII alphabet per digit row.
+  // The labels of lines in the world need letters at 16, 32 and 48 pixels.
   FT_Face faces[3] = {0};
   bool ok = false;
   for (int i = 0; i < 3; ++i)
@@ -1669,7 +1670,7 @@ int gpu_fonts(Glyph *glyphs, Uint32 count, Uint8 *bitmap, Uint32 width,
     if (FT_Set_Pixel_Sizes(face, 0, px))
       goto done;
     for (int ch = 32; ch <= 126; ++ch) {
-      if (role == 2 && px != 48 && !strchr(" +-0123456789", ch))
+      if (role == 2 && (px > 48 || px % 16) && !strchr(" +-0123456789", ch))
         continue;
       if (FT_Load_Char(face, ch, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT))
         goto done;

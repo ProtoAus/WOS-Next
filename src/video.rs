@@ -76,7 +76,7 @@ struct Level {
 }
 pub const ATLAS_W: u32 = 2048;
 pub const ATLAS_H: u32 = 4096;
-// 12–38 Roboto, 14–28 Google Sans Medium, 16–120 Bebas Neue digits.
+// 12–38 Roboto, 14–28 Google Sans Medium, 16–120 Bebas Neue digits, with letters at 16, 32 and 48.
 pub const GLYPHS: usize = 96 * (27 + 15 + 105);
 #[repr(C)]
 #[derive(Default, Copy, Clone)]

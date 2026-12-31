@@ -29,18 +29,29 @@ fn keys_steer_the_replay_and_never_the_game_under_it() {
         (".", "viewer tick 1"),
         ("Up", "viewer speed 2"),
         ("F", "viewer camera"),
+        ("Return", "viewer go"),
+        ("1", "viewer save"),
+        ("2", "sl_load"),
+        ("T", "rewind"),
         ("Escape", "viewer close"),
     ] {
         press(&mut c, 2, key);
         press(&mut c, 3, key);
         assert_eq!(sent(&mut c), [what], "{key}");
     }
-    for key in ["R", "1", "2", "4", "V", "Z", "Left Ctrl"] {
+    for key in ["R", "4", "V", "Z", "Left Ctrl"] {
         press(&mut c, 2, key);
         press(&mut c, 3, key);
         assert!(sent(&mut c).is_empty(), "{key}");
     }
     assert!(!c.saves && !c.down("+sl_hold"));
+    // The wheel: a second of a run, a moment of the player's own.
+    let mut wheel = Event::sample(0, 8, "");
+    wheel.dy = -1.;
+    c.event(&wheel);
+    c.watch.own = true;
+    c.event(&wheel);
+    assert_eq!(sent(&mut c), ["viewer skip -1", "viewer tick -10"]);
     // The walking keys fly the camera, held until they are let go.
     press(&mut c, 2, "W");
     assert!(c.down("+forward"));
@@ -129,7 +140,7 @@ fn the_bar_fits_every_size_beside_the_key_display() {
         let covers = |p: &[f32; 4]| p[0] < x + w && p[0] + p[2] > x && p[1] + p[3] > y;
         assert_eq!(!pads.iter().any(covers), free, "{size:?} {:?}", l.panel);
         let parts = [
-            l.close, l.play, l.slower, l.speed, l.faster, l.camera, l.line,
+            l.close, l.play, l.slower, l.speed, l.faster, l.camera, l.line, l.go, l.save,
         ];
         for (i, a) in parts.iter().enumerate() {
             assert!(a[0] >= x && a[0] + a[2] <= x + w && a[2] > 0.);

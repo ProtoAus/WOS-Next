@@ -193,7 +193,7 @@ impl From<Vec<u8>> for Data {
 }
 
 /// Where a reader is. Holds the piece it reads, unpacked.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Spot {
     piece: usize,
     /// Bytes of the pieces before that one, and of it.

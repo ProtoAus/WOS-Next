@@ -690,6 +690,10 @@ fn run() -> Result<()> {
         if measured || mode.graph != 0 {
             telemetry.moved(&frame, step);
         }
+        if let Some(why) = g.demoline_frame(g.feet(g.render_alpha), c.captured()) {
+            c.log(&format!("error: {why}"));
+            c.board_note(&why);
+        }
         let mut view = g.view(&c, g.render_alpha, t);
         if !poses.is_empty() {
             let (name, coords) = &poses[index];
@@ -724,6 +728,9 @@ fn run() -> Result<()> {
         let ui_start = measured.then(Instant::now);
         scene.configure_zones(&c, hud && poses.is_empty());
         scene.configure_trails(&c, &mut g, hud && poses.is_empty());
+        if hud && poses.is_empty() {
+            ui.over_world(&c, &g, &view, t);
+        }
         ui.draw(&c, &g, &scene, fps, t, hud && !level.is_empty());
         c.watch.pads = ui.pads;
         ui.foreground(&c, &g, t, &telemetry);

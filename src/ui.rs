@@ -11,6 +11,7 @@ mod bindings;
 mod board;
 mod editor;
 mod keys;
+mod lines;
 mod panels;
 mod picker;
 pub(crate) mod place;
@@ -64,6 +65,10 @@ struct Scrollback {
 }
 pub struct Ui {
     pub verts: Vec<Quad>,
+    /// What lies between the world and the HUD.
+    under: Vec<Quad>,
+    labels: lines::Labels,
+    lines_at: f32,
     screen: [f32; 2],
     hud_bg_alpha: f32,
     next_panel_y: f32,
@@ -101,6 +106,9 @@ impl Ui {
             hud_bg_alpha: 0.9,
             next_panel_y: HUD_MARGIN,
             verts: Vec::with_capacity(8192),
+            under: vec![],
+            labels: Default::default(),
+            lines_at: 0.,
             glyphs,
             meters: Default::default(),
             splits: Default::default(),
@@ -381,6 +389,7 @@ impl Ui {
     }
     pub fn draw(&mut self, c: &Console, g: &Game, s: &Scene, fps: f32, t: f32, hud: bool) {
         self.verts.clear();
+        self.verts.append(&mut self.under);
         self.hud_bg_alpha = c.num("hud_bg_alpha");
         // Only visible rows consume space. The right-hand chart has its own origin.
         self.next_panel_y = HUD_MARGIN;

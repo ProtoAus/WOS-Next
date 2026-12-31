@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 /// Above the feet: between the crouched and the standing eye. A player on the
 /// same path looks along the line instead of at a ramp hiding it.
-const LIFT: f32 = 55.;
+pub(crate) const LIFT: f32 = 55.;
 const WIDTH: f32 = 2.;
 const WAY: (V, f32) = ([0.45, 0.72, 1.], 0.7);
 const TRY: (V, f32) = ([1., 0.78, 0.42], 0.38);

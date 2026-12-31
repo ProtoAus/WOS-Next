@@ -266,11 +266,7 @@ impl Game {
 
     pub(super) fn rewind(&mut self, args: &str) -> Result<String> {
         let h = self.history.as_mut().ok_or("rewind needs a course map")?;
-        let seconds = if args.is_empty() {
-            3.
-        } else {
-            args.parse::<f64>().unwrap_or(0.)
-        };
+        let seconds = args.parse::<f64>().unwrap_or(0.);
         if !(seconds > 0. && seconds <= 10.) {
             return Err("rewind expects seconds in (0, 10]".into());
         }

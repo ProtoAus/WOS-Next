@@ -29,6 +29,8 @@ pub enum Hit {
     Kind(usize),
     Leg(usize),
     Row(usize),
+    /// An entry of a row's menu.
+    Menu(usize),
     /// The bars beside the stages and the times.
     Legs,
     Rows,
@@ -86,6 +88,43 @@ impl List {
     }
 }
 
+/// What a right click on a row offers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Offer {
+    Watch,
+    Show,
+    Hide,
+    /// All of them, if there are more.
+    HideAll,
+}
+impl Offer {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Watch => "Watch",
+            Self::Show => "Show demoline",
+            Self::Hide => "Hide demoline",
+            Self::HideAll => "Hide all demolines",
+        }
+    }
+}
+pub struct Menu {
+    /// Of which row.
+    pub line: usize,
+    pub rect: Rect,
+    pub offers: Vec<Offer>,
+}
+impl Menu {
+    pub const WIDTH: f32 = 190.;
+    pub const ROW: f32 = 30.;
+    /// Around its entries.
+    pub const EDGE: f32 = 5.;
+    pub fn slot(&self, i: usize) -> Rect {
+        let [x, y, w, _] = self.rect;
+        let top = y + Self::EDGE + i as f32 * Self::ROW;
+        [x + Self::EDGE, top, w - 2. * Self::EDGE, Self::ROW]
+    }
+}
+
 pub struct Leg {
     pub leg: (usize, usize),
     pub name: String,
@@ -99,6 +138,8 @@ pub struct Line {
     pub parts: String,
     pub date: [String; 2],
     pub playable: bool,
+    /// The colour of its line in the world.
+    pub demoline: Option<[f32; 3]>,
 }
 
 #[derive(Default)]
@@ -120,13 +161,16 @@ pub struct Board {
     pub lines: Vec<Line>,
     pub selected: usize,
     pub hover: Hit,
+    pub menu: Option<Menu>,
     pub(super) drag: Option<(Hit, f32)>,
     /// Why the last click did nothing.
     pub note: Option<String>,
     /// Still reading the folder, or no courses here at all.
     pub empty: &'static str,
+    /// So many lines are shown in the world.
+    demolines: usize,
     // What the lines were made from.
-    seen: Option<(u64, usize, bool)>,
+    seen: Option<(u64, u64, usize, bool)>,
     // Go to the leg being flown, at the next look.
     fresh: bool,
 }
@@ -206,6 +250,7 @@ impl Board {
         let rows = top + 60.;
         self.list
             .place([from, rows, right - 14. - from, (bottom - rows).max(1.)]);
+        self.menu = None;
         self.release();
         self.touch();
     }
@@ -229,8 +274,35 @@ impl Board {
     }
     pub(super) fn close(&mut self) {
         (self.open, self.pinned, self.since) = (false, false, None);
-        self.note = None;
+        (self.note, self.menu) = (None, None);
         self.release();
+    }
+
+    /// Beside the pointer, inside the window.
+    pub(crate) fn open_menu(&mut self, i: usize, [x, y]: [f32; 2]) {
+        self.select(i);
+        self.hover = Hit::Row(i);
+        self.note = None;
+        let Some(l) = self.lines.get(i).filter(|l| l.playable) else {
+            return;
+        };
+        let mut offers = vec![Offer::Watch];
+        offers.push(match l.demoline {
+            Some(_) => Offer::Hide,
+            None => Offer::Show,
+        });
+        if self.demolines > usize::from(l.demoline.is_some()) {
+            offers.push(Offer::HideAll);
+        }
+        let h = offers.len() as f32 * Menu::ROW + 2. * Menu::EDGE;
+        let [left, top, w, height] = self.panel;
+        let x = x.min(left + w - Menu::WIDTH - 8.).max(left);
+        let y = y.min(top + height - h - 8.).max(top);
+        self.menu = Some(Menu {
+            line: i,
+            rect: [x.round(), y.round(), Menu::WIDTH, h],
+            offers,
+        });
     }
 
     fn select(&mut self, i: usize) {
@@ -252,6 +324,10 @@ impl Board {
 
     fn hit(&self, x: f32, y: f32) -> Hit {
         let inside = |r| super::window::contains(r, x, y);
+        if let Some(m) = &self.menu {
+            let on = (0..m.offers.len()).find(|&i| inside(m.slot(i)));
+            return on.map_or(Hit::None, Hit::Menu);
+        }
         if inside(close(self.panel)) {
             return Hit::Close;
         }
@@ -279,7 +355,22 @@ impl Board {
     fn handle(&mut self, e: &Event, key: &str) -> Hit {
         let old = (self.hover, self.selected, self.leg, self.segmented);
         let firsts = (self.side.first, self.list.first);
+        let menu = self.menu.is_some();
         let mut done = Hit::None;
+        // Anything but the pointer on its way to an entry ends the menu.
+        if menu && matches!(e.kind, 2 | 6 | 8) {
+            self.hover = self.hit(e.x, e.y);
+            let entry = self.hover;
+            let row = self.menu.take().map(|m| m.line);
+            self.touch();
+            if e.kind != 6 || e.key != 3 {
+                if e.kind == 6 && e.key == 1 && entry != Hit::None {
+                    done = entry;
+                }
+                self.hover = row.map_or(Hit::None, Hit::Row);
+                return done;
+            }
+        }
         match e.kind {
             2 => match key {
                 "up" => self.select(self.selected.saturating_sub(1)),
@@ -312,6 +403,10 @@ impl Board {
                     }
                 }
                 self.hover = self.hit(e.x, e.y);
+                if let (6, 3, Hit::Row(i)) = (e.kind, e.key, self.hover) {
+                    self.open_menu(i, [e.x, e.y]);
+                    self.touch();
+                }
                 if e.kind == 6 && e.key == 1 {
                     match self.hover {
                         bar @ (Hit::Legs | Hit::Rows) => {
@@ -385,7 +480,8 @@ impl Board {
             }
             self.side.show(self.leg);
         }
-        let key = (g.times.revision, self.leg, self.segmented);
+        let lines = &g.demolines;
+        let key = (g.times.revision, lines.revision, self.leg, self.segmented);
         if self.seen == Some(key) {
             return;
         }
@@ -401,7 +497,9 @@ impl Board {
             .into_iter()
             .map(|row| {
                 let f = &g.times.files[row.file];
+                let shown = lines.shows(f.which(&row.time, row.tick));
                 Line {
+                    demoline: shown.map(|i| lines.colour(i, None)),
                     player: f.head.player.clone(),
                     time: clock(row.time.seconds),
                     behind: behind(row.behind),
@@ -423,6 +521,8 @@ impl Board {
             "No times here yet."
         };
         self.list.n = self.lines.len();
+        self.demolines = lines.lines.len();
+        self.menu = None;
         self.select(self.selected);
         self.list.scroll(self.list.first);
         self.side.scroll(self.side.first);
@@ -484,11 +584,20 @@ impl Console {
         self.board.note = Some(why.to_owned());
         self.board.touch();
     }
+    /// Something to say, if the list is there to say it.
+    pub fn board_note(&mut self, why: &str) {
+        if self.board.open {
+            self.board.note = Some(why.to_owned());
+            self.board.touch();
+        }
+    }
     pub(super) fn board_event(&mut self, e: &Event, name: &str) {
         let bound = self.binds.get(&super::event_key(e, name));
         let own = bound.is_some_and(|b| b == "+showscores");
         if matches!(e.kind, 2 | 6) && e.clicks <= 1 && own || e.kind == 2 && name == "escape" {
-            if e.kind == 6 || e.clicks == 0 {
+            if e.kind == 2 && name == "escape" && self.board.menu.take().is_some() {
+                self.board.touch();
+            } else if e.kind == 6 || e.clicks == 0 {
                 self.board.close();
                 self.release();
             }
@@ -502,7 +611,24 @@ impl Console {
                 _ => {}
             }
         }
-        match self.board.handle(e, name) {
+        let line = self.board.menu.as_ref().map(|m| (m.line, m.offers.clone()));
+        let hit = match (self.board.handle(e, name), line) {
+            (Hit::Menu(i), Some((line, offers))) => match offers[i] {
+                Offer::Watch => Hit::Row(line),
+                Offer::HideAll => return self.actions.push_back("demoline clear".into()),
+                Offer::Show | Offer::Hide => {
+                    let Some(l) = self.board.lines.get(line) else {
+                        return;
+                    };
+                    let ((track, stage), row) = (l.row.time.leg, l.row);
+                    let place = line + 1;
+                    let run = format!("{} {} {track} {stage} {place}", row.file, row.tick);
+                    return self.actions.push_back(format!("demoline {run}"));
+                }
+            },
+            (hit, _) => hit,
+        };
+        match hit {
             Hit::Close => {
                 self.board.close();
                 self.release();

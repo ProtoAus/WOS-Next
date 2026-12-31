@@ -59,6 +59,9 @@ def probe(sock, game, log, again):
     if os.environ.get('WOS_BOARD_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/board_keys.py')['check'](send, game, log, words, again)
+    if os.environ.get('WOS_REWIND_CHECK') == '1':
+        import runpy
+        return runpy.run_path('tests/rewind_keys.py')['check'](send, game, log, words, again)
     if os.environ.get('WOS_CRASH_CHECK') == '1':
         import runpy
         return runpy.run_path('tests/crash_keys.py')['check'](send, game, log, words, again)
@@ -202,7 +205,8 @@ if __name__ == '__main__':
                          '; echo OoPpQqRrSsTtUuVvWwXxYyZz 0123456789'
                          '; echo HIHIHIHIHIHIHIHIHIHIHIHIHIHIHIHI')
         args = ['target/release/wosnext', '--factory', '--load-profile', '--exec', settings]
-        if '1' in map(os.environ.get, ('WOS_SAVES_CHECK', 'WOS_BOARD_CHECK', 'WOS_CRASH_CHECK')):
+        kept = ('WOS_SAVES_CHECK', 'WOS_BOARD_CHECK', 'WOS_REWIND_CHECK', 'WOS_CRASH_CHECK')
+        if '1' in map(os.environ.get, kept):
             # Saves reach the disk only without --factory: never the real ones.
             if any(Path(x).exists() for x in ('saves', 'runs', 'cfg/config.cfg')):
                 raise SystemExit('this check needs a disposable tree')

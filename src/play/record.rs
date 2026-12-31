@@ -25,8 +25,10 @@ use crate::{
     console::Console,
     course::{Attempt, Kind},
     pack::*,
+    telemetry::STEP,
     video::Event,
 };
+use check::Replay;
 use file::{Item, Pace, Run, Split, Time, Trace, rules};
 use snap::Snap;
 use std::{
@@ -65,6 +67,8 @@ pub struct Recorder {
     // Ended within the last ten seconds, and the tick of that: a rewind may
     // lead back into one of them.
     old: Vec<(u64, Tape)>,
+    /// The try before this one, however long ago: to look back at after a fail.
+    last: Option<Tape>,
     made: u64,
     player: String,
     before: Attempt,
@@ -93,6 +97,8 @@ struct State {
     pace: Pace,
     /// Bytes up to the end of the last stage.
     split: usize,
+    /// The timer when its clock last ran, and after how many ticks that was.
+    timed: Option<(u32, Attempt)>,
     /// A finished run is in it. The next one gets its own.
     done: bool,
 }
@@ -106,8 +112,27 @@ pub struct Tape {
     last: u64,
     // Keeps count but no input: recording is off, or could not begin.
     mute: bool,
+    // After noclip or setpos: only to go back in. Never a time, never a file
+    // of its own.
+    practice: bool,
     // Stage times that are in a file by now, or that another tape looks after.
     kept: usize,
+}
+
+/// Of a run that is worth no time.
+fn practice(a: &Attempt) -> bool {
+    a.kinds()[usize::from(a.handed_over())] == Kind::Practice
+}
+
+/// A try of the player's own, to go back in.
+#[derive(Clone)]
+pub struct Own {
+    pub run: Arc<Run>,
+    pub time: Time,
+    /// Its clock began after this tick. In practice all of it is shown.
+    pub from: u32,
+    /// The one under way.
+    pub now: bool,
 }
 
 /// A moment on a tape, for the rewind.
@@ -156,9 +181,60 @@ impl Tape {
             state: State::default(),
             last: 0,
             mute: run.data.len() == 0,
+            practice: run.start.attempt.is_some_and(|a| practice(&a)),
             kept: run.splits.len(),
             run,
         }
+    }
+    /// All of a recording up to the moment `r` has played it to, to go on from
+    /// there. `clean`: the last tick on which the stage was. None: the course
+    /// is over there, and nothing goes on.
+    pub fn until(r: &Replay, g: &Game, clean: u32) -> Option<Self> {
+        let a = g.course.as_ref()?.attempt();
+        if a.over() {
+            return None;
+        }
+        let mut run = Run::clone(&r.run);
+        run.truncate(r.pos());
+        run.ticks = r.ticks;
+        run.splits.retain(|s| s.tick <= r.ticks);
+        // One at this very tick comes after this moment.
+        run.cuts.retain(|&c| c < r.ticks);
+        run.clean = clean;
+        (run.time, run.end) = (None, None);
+        let (look, trace, pace) = r.knows();
+        let mut out = Self {
+            state: State {
+                view: g.player,
+                look,
+                trace,
+                pace,
+                split: run.data.len(),
+                timed: a.clock().map(|_| (r.ticks, a)),
+                done: a.handed_over(),
+                ..State::default()
+            },
+            last: g.record.now,
+            ..Self::of(run)
+        };
+        out.practice = practice(&a);
+        // As a save has it: where it is, for whoever checks the run.
+        if !r.marked {
+            out.mark(g.record.now, &g.player);
+        }
+        out.run.data.seal();
+        Some(out)
+    }
+    /// A save made in practice goes on in practice, whatever its recording was.
+    pub fn in_practice(mut self, a: Option<Attempt>) -> Self {
+        self.practice |= a.is_some_and(|a| practice(&a));
+        self
+    }
+    /// Something to go back in: half a second on the clock, or a second of
+    /// practice.
+    fn worth(&self) -> bool {
+        let clock = |(_, a): (u32, Attempt)| a.clock().unwrap_or(0.) >= 0.5;
+        !self.mute && (self.state.timed.is_some_and(clock) || self.practice && self.run.ticks > 66)
     }
     fn put(&mut self, item: Item) {
         if self.mute {
@@ -219,6 +295,7 @@ impl Recorder {
     pub fn open(&mut self, map: &str, disk: bool) {
         self.stop(0);
         self.old.clear();
+        self.last = None;
         self.known.clear();
         self.map = map.to_owned();
         self.map_bytes = crate::maps::find(map)
@@ -251,6 +328,7 @@ impl Recorder {
             },
             last: self.now,
             mute,
+            practice: start.attempt.is_some_and(|a| practice(&a)),
             kept: 0,
         }
     }
@@ -284,9 +362,61 @@ impl Recorder {
         self.leave();
         self.settled();
         self.finished = false;
+        self.shelve();
         if let Some(t) = self.tape.take() {
             self.old.push((tick, t));
         }
+    }
+
+    /// The try that ends here stays, to look back at.
+    fn shelve(&mut self) {
+        if let Some(t) = self.tape.as_ref().filter(|t| t.worth()) {
+            self.last = Some(t.clone());
+        }
+    }
+
+    /// The try under way up to here, or the one before it: which of the two the
+    /// player means, or with `other` the other one.
+    pub fn own(&self, p: &Player, other: bool) -> Option<Own> {
+        // Just begun again, or waiting for a start: it is about the last try.
+        const NEW: f64 = 5.;
+        let going = self.tape.as_ref().filter(|t| !t.mute && t.run.ticks > 0);
+        let new = going.filter(|t| t.worth()).is_none_or(|t| {
+            let clock = t.state.timed.and_then(|(_, a)| a.clock());
+            !t.practice && clock.unwrap_or(0.) < NEW
+        });
+        let last = (new && self.last.is_some()) != other;
+        let tape = if last {
+            self.last.clone()?
+        } else {
+            going?;
+            self.copied(p)?
+        };
+        let (ran, a) = tape.state.timed.unwrap_or_default();
+        let ticks = (a.clock().unwrap_or(0.) / STEP.as_secs_f64()).round() as u32;
+        let from = ran.saturating_sub(ticks);
+        let (kind, from, ticks) = match tape.practice {
+            true => (Kind::Practice, 0, tape.run.ticks),
+            // Its clock has not run yet.
+            false if ticks == 0 => return None,
+            false => (a.kinds()[0], from, ticks),
+        };
+        Some(Own {
+            time: Time {
+                leg: file::leg(&a),
+                kind,
+                segments: tape.parts(kind, false),
+                seconds: f64::from(ticks) * STEP.as_secs_f64(),
+                at: now(),
+            },
+            run: Arc::new(tape.run),
+            from,
+            now: !last,
+        })
+    }
+    /// The name in the runs made now.
+    pub fn player(&self) -> &str {
+        &self.player
     }
 
     /// No crash can take anything from here on: the run is over or given up.
@@ -355,6 +485,7 @@ impl Recorder {
     /// Go on from a save's copy. `place`: how to get there from its end.
     pub fn resume(&mut self, tape: Option<Tape>, place: Item, p: &Player) {
         self.leave();
+        self.shelve();
         self.old.clear();
         self.made += 1;
         self.tape = tape.map(|t| Tape { id: self.made, ..t });
@@ -522,9 +653,9 @@ impl Game {
         let [kind, stage] = a.kinds();
         let next = a.handed_over();
         let kind = if next { stage } else { kind };
-        if kind == Kind::Practice {
+        let practice = kind == Kind::Practice;
+        if r.tape.as_ref().is_some_and(|t| t.practice != practice) {
             r.stop(tick);
-            return;
         }
         let wanted = c.on("run_record");
         let parts = r.tape.as_ref().map_or(1, |t| t.parts(kind, next));
@@ -533,7 +664,13 @@ impl Game {
             let clean = kind == Kind::Clean && !(t.run.cuts.is_empty() && t.run.earlier == 0);
             again || clean || self.warped && course.armed()
         });
-        if (course.armed() || next) && stale {
+        // Practice begins anywhere and goes on through everything.
+        let begin = if practice {
+            r.tape.as_ref().is_none_or(|t| t.mute && wanted)
+        } else {
+            (course.armed() || next) && stale
+        };
+        if begin {
             let (carried, whole) = carried();
             let start = Head {
                 player: self.player,
@@ -611,8 +748,12 @@ impl Game {
         let at = now();
         if let Some(t) = &mut r.tape {
             let [_, kind] = r.before.kinds();
+            if a.running() || r.before.running() && a.clock().is_some() {
+                t.state.timed = Some((t.run.ticks, a));
+            }
             if let Some((stage, seconds)) = a.stage_done(&r.before)
                 && kind != Kind::Practice
+                && !t.practice
             {
                 let time = Time {
                     leg: (0, stage),
@@ -705,7 +846,8 @@ impl Game {
     pub(super) fn record_keep(&mut self) -> Result<String> {
         let r = &mut self.record;
         check(r.dir.is_some(), "recordings are off in this session")?;
-        let run = r.so_far(&self.player);
+        let practice = r.tape.as_ref().is_some_and(|t| t.practice);
+        let run = r.so_far(&self.player).filter(|_| !practice);
         let run = run.filter(|r| r.data.len() > 0);
         let run = run.ok_or("no recorded try yet")?;
         r.keep(run);
@@ -718,6 +860,9 @@ impl Game {
         self.record.finished = course.finished();
         let a = course.attempt();
         let going = a.running() && a.kinds()[0] != Kind::Practice;
+        if let Some(t) = &mut self.record.tape {
+            t.state.timed = a.clock().map(|_| (t.run.ticks, a));
+        }
         if going && self.record.tape.is_none() {
             // Nothing to watch later, but the time still counts.
             let start = Head {

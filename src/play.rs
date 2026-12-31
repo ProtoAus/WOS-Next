@@ -4,6 +4,7 @@ use std::{ffi::c_void, ptr::NonNull};
 #[cfg(test)]
 mod backend_tests;
 pub mod board;
+pub mod demoline;
 mod history;
 #[cfg(test)]
 mod history_tests;
@@ -116,6 +117,10 @@ pub struct Game {
     pub record: record::Recorder,
     pub times: board::Times,
     pub watch: Option<Box<watch::Watch>>,
+    /// Lines of runs to fly along.
+    pub demolines: demoline::Demolines,
+    /// The rewind key was pressed in a clean run: once more, and it is no longer.
+    asked: Option<std::time::Instant>,
     /// The way of the last watched run, and its number.
     pub run_line: Option<(u64, Vec<saves::Line>)>,
     // The last tick ended in a map teleport.
@@ -240,7 +245,9 @@ impl Game {
             record: Default::default(),
             times: Default::default(),
             watch: None,
+            demolines: Default::default(),
             run_line: None,
+            asked: None,
             warped: false,
             gamepad: Default::default(),
             player: p,
@@ -414,6 +421,10 @@ impl Game {
             self.anchor.floor.or(self.jump_z)
         }
     }
+    /// The height from which the speedometer counts.
+    pub fn energy_zero(&self, c: &Console) -> Option<f32> {
+        self.energy_ref(c.on("hud_energy_ref"))
+    }
     pub fn relative_energy(&self, gravity: f32) -> Option<f32> {
         Some(self.player.mechanical_energy(gravity) - self.energy_ref(false)?)
     }
@@ -452,8 +463,9 @@ impl Game {
             let a = xyz.as_deref().unwrap_or_default();
             let good = a.iter().all(|x| x.abs() < 1e6);
             // What moves the player belongs to the game, not to a replay.
-            const STAYS: [&str; 10] = [
+            const STAYS: [&str; 11] = [
                 "watch",
+                "demoline",
                 "viewer",
                 "map",
                 "quit",
@@ -464,7 +476,9 @@ impl Game {
                 "screenshot",
                 "spots",
             ];
-            if self.watching() && !STAYS.contains(&cmd) {
+            // Without a number it is a view of its own, see watch/again.rs.
+            let back = cmd == "rewind" && args.is_empty();
+            if self.watching() && !STAYS.contains(&cmd) && !back {
                 self.close_watch();
                 c.watch.show(false);
                 p = self.player;
@@ -489,11 +503,51 @@ impl Game {
                         }
                     }
                 }
+                "demoline" if args == "clear" => {
+                    self.demolines.clear();
+                }
+                "demoline" => {
+                    let n = args.split(' ').flat_map(str::parse::<usize>);
+                    let done = match n.collect::<Vec<_>>()[..] {
+                        [file, tick, track, stage, place] => {
+                            self.demoline(file, tick as u32, (track, stage), place)
+                        }
+                        _ => Err("no such run".into()),
+                    };
+                    if let Err(e) = done {
+                        c.log(&format!("error: {e}"));
+                        c.board_failed(&e.to_string());
+                    }
+                }
                 "viewer" if args == "close" => {
                     self.close_watch();
                     c.watch.show(false);
                 }
+                "viewer" if matches!(args, "go" | "save") => {
+                    let result = if args == "go" {
+                        self.play_from_here()
+                    } else {
+                        self.save_here()
+                    };
+                    if !self.watching() {
+                        c.watch.show(false);
+                        (c.dx, c.dy, c.wheel) = (0., 0., false);
+                    }
+                    self.answer(c, result);
+                }
                 "viewer" => self.watch_command(args),
+                "rewind" if back => {
+                    let was = self.watching();
+                    let result = self.rewind_key(c);
+                    if self.watching() {
+                        c.open_viewer();
+                    } else if was {
+                        c.watch.show(false);
+                    }
+                    if let Some(result) = result.transpose() {
+                        self.answer(c, result);
+                    }
+                }
                 "savepos" | "loadpos" | "rewind" | "sl_save" | "sl_load" | "sl_goto"
                 | "sl_next" | "sl_prev" | "sl_first" | "sl_last" | "sl_del" | "sl_delall" => {
                     let epoch = self.hud_revision;
@@ -509,17 +563,7 @@ impl Game {
                         c.dy = 0.;
                         c.wheel = false;
                     }
-                    match result {
-                        Ok(msg) => {
-                            self.saves.say(&msg, false);
-                            c.log(&msg);
-                        }
-                        Err(e) => {
-                            let e = e.to_string();
-                            self.saves.say(&e, true);
-                            c.log(&format!("error: {e}"));
-                        }
-                    }
+                    self.answer(c, result);
                 }
                 "course" if self.course.is_some() => c.log(&self.course_label),
                 "course" => c.log("No practice course on this map."),
@@ -674,6 +718,20 @@ impl Game {
                     }
                 }
                 _ => c.log("Expected finite coordinates: setpos x y z / setang pitch yaw"),
+            }
+        }
+    }
+    /// On the screen for a moment, and in the console.
+    fn answer(&mut self, c: &mut Console, result: Result<String>) {
+        match result {
+            Ok(msg) => {
+                self.saves.say(&msg, false);
+                c.log(&msg);
+            }
+            Err(e) => {
+                let e = e.to_string();
+                self.saves.say(&e, true);
+                c.log(&format!("error: {e}"));
             }
         }
     }

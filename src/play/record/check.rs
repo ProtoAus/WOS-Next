@@ -23,6 +23,8 @@ pub struct Replay {
     pub exact: bool,
     pub jump_ref: bool,
     pub pace: Pace,
+    /// Nothing happened since a mark was read.
+    pub marked: bool,
     spot: Spot,
     look: [f32; 3],
     from: Option<u8>,
@@ -74,6 +76,7 @@ impl Replay {
             exact: true,
             jump_ref: false,
             pace: Pace::default(),
+            marked: false,
             spot: Spot::default(),
             look: [0.; 3],
             from: None,
@@ -96,6 +99,43 @@ impl Replay {
     pub fn pos(&self) -> usize {
         self.spot.pos()
     }
+    /// What a recorder has to know to go on from here, without a word more in
+    /// the recording than there would have been.
+    pub(super) fn knows(&self) -> (Option<[f32; 3]>, Trace, Pace) {
+        let look = Some(self.look).filter(|l| *l != [0.; 3]);
+        (look, self.trace, self.pace)
+    }
+
+    /// Play on to where the picture is at `at`, in ticks: after the tick it leads
+    /// to, with what the hand did until then.
+    pub fn reach(&mut self, at: f64, g: &mut Game) -> Result<()> {
+        let last = (at.ceil() - 1.).clamp(0., self.run.ticks.into()) as u32;
+        loop {
+            if self.ticks == last {
+                let mut spot = self.spot.clone();
+                let Some(item) = self.run.next(&mut spot)? else {
+                    return Ok(());
+                };
+                let still = match item {
+                    Item::Path(_) | Item::Look(_) | Item::From(_) => true,
+                    item => item.us().is_some_and(|us| {
+                        let mut pace = self.pace;
+                        pace.time(self.ticks, us) <= at
+                    }),
+                };
+                if !still {
+                    return Ok(());
+                }
+            }
+            let same = match self.next(g)? {
+                Seen::End => return Err("this recording ends too early".into()),
+                Seen::Path(pos) | Seen::Mark(pos, _) => file::same(pos, g.player.pos),
+                _ => true,
+            };
+            check(same, "this run does not fly as it did when it was recorded")?;
+        }
+    }
+
     /// The snapshot the recorder would have made here.
     pub(super) fn snap(&self, g: &Game) -> Snap {
         Snap {
@@ -120,6 +160,7 @@ impl Replay {
             )?;
             return Ok(Seen::End);
         };
+        self.marked = matches!(item, Item::Mark(_, _, Some(_)));
         let at = item.us().map(|us| self.pace.time(self.ticks, us));
         let at = at.unwrap_or(self.ticks.into());
         let cmd = &mut self.cmd;

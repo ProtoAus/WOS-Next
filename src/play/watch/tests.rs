@@ -450,7 +450,12 @@ fn practice_a_long_run_plays_at_once_and_is_all_there() {
         // Also where one stretch ends and the next begins.
         let w = g.watch.as_ref().unwrap();
         let seams = w.parts.iter().skip(1).map(|p| p.first).collect::<Vec<_>>();
-        assert_eq!(seams.len(), if old { 0 } else { 2 });
+        // At least one for the end and one for the middle.
+        assert!(if old {
+            seams.is_empty()
+        } else {
+            seams.len() >= 2
+        });
         let seams = seams.iter().flat_map(|&s| [s - 1, s, s + 1, s + 2]);
         let plain = [ticks, 300, ticks / 2, ticks / 2 + 1, ticks - 1, 511, 513];
         for tick in plain.into_iter().chain(seams) {
@@ -462,7 +467,8 @@ fn practice_a_long_run_plays_at_once_and_is_all_there() {
         assert!(done.array_windows::<2>().all(|[a, b]| a[1] == b[0]));
         let size = |p: &super::Part| p.samples.size() + p.looks.0.size();
         let size = w.parts.iter().map(size).sum::<usize>();
-        assert!(size < MINUTES as usize * 1_100_000, "{size} bytes");
+        // The end of each stretch is not packed.
+        assert!(size < MINUTES as usize * 1_250_000, "{size} bytes");
         flown_through.push(all(w));
         // The line leads from the first moment to the last, without a gap.
         let mut line = g.run_line.as_ref().unwrap().1.iter().collect::<Vec<_>>();
@@ -482,7 +488,10 @@ fn practice_a_long_run_plays_at_once_and_is_all_there() {
         panic!()
     };
     for (i, (a, b)) in old.iter().zip(new).enumerate() {
-        assert_eq!(a, b, "moment {i} of {}", old.len());
+        assert_eq!(a.0, b.0, "moment {i} of {}", old.len());
+        // Of 8000 looks a second each stretch keeps its own thousand.
+        let near = a.1.iter().zip(b.1).all(|(a, b)| (a - b).abs() < 0.1);
+        assert!(near, "moment {i}: {:?} {:?}", a.1, b.1);
     }
     // A stage near the end: at once from a snapshot, else flown to first, and
     // not to the end of the run.

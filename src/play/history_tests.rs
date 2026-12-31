@@ -120,7 +120,7 @@ fn practice_rewind() {
     }
     assert_ne!(frames[700].3, frames[899].3);
     let before_rewind = game.hud_revision;
-    run(&mut game, &mut console, "savepos;rewind");
+    run(&mut game, &mut console, "savepos;rewind 3");
     assert_ne!(game.hud_revision, before_rewind);
     assert_eq!(sample(&game), frames[700]);
     assert_eq!(game.prev.pos, game.player.pos);
@@ -141,9 +141,9 @@ fn practice_rewind() {
     assert_eq!(sample(&game), branch);
     run(&mut game, &mut console, "rewind 10");
     assert_eq!(sample(&game), frames[900 - 667]);
-    run(&mut game, &mut console, "rewind");
+    run(&mut game, &mut console, "rewind 3");
     assert_eq!(sample(&game), frames[900 - 667]);
-    run(&mut game, &mut console, "loadpos 1;rewind");
+    run(&mut game, &mut console, "loadpos 1;rewind 3");
     assert_eq!(game.ticks, 900);
     let before_restore = game.hud_revision;
     run(&mut game, &mut console, "loadpos");

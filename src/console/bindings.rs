@@ -21,6 +21,7 @@ pub const ROWS: &[(&str, &str)] = &[
     ("PRACTICE", ""),
     ("Toggle noclip", "noclip"),
     ("Restart", "restart"),
+    ("Rewind", "rewind"),
     ("Return to main course", "main"),
     ("SAVES", ""),
     ("Save", "sl_save"),

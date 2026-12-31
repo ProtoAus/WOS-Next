@@ -2,6 +2,7 @@
 //! The viewer's bar: what is shown, the buttons and the timeline.
 use super::{
     CARD, DIM, GOLD, ICE, INK, Ui, WELL, alpha,
+    bindings::legend,
     window::{HOVER, SMALL},
 };
 use crate::{
@@ -27,24 +28,38 @@ impl Ui {
         let Some(w) = &g.watch else { return };
         let l = c.watch_layout();
         let [x, y, width, h] = l.panel;
+        // What was saved, or why not.
+        if let Some((text, bad)) = g.saves.note() {
+            let w = self.width(SMALL, text) + 28.;
+            let left = (x + (width - w) * 0.5).round();
+            self.rect(left, y - 40., w, 30., CARD, alpha(WELL, 0.94));
+            let colour = if bad { super::panels::RED } else { INK };
+            self.label(left + 14., y - 20., SMALL, colour, text);
+        }
         self.rect(x, y, width, h, CARD, alpha(WELL, 0.94));
         let base = l.close[1] + 20.;
         let mut left = x + 14.;
         let room = l.slower[0] - 12. - left;
-        let [on, _] = date(w.time.at);
         let kind = match w.time.kind {
             Kind::Clean => String::new(),
+            Kind::Practice => "   practice".into(),
             _ => format!("   {} parts", w.time.segments),
         };
+        let on = match &w.tries[..] {
+            [] => date(w.time.at)[0].clone(),
+            [t, ..] if t.now => "this try".into(),
+            _ => "the try before".into(),
+        };
         let rest = format!("{}{kind}   {on}", leg_name(w.time.leg));
+        let player = if w.own() { "Rewind" } else { &w.player };
         let time = clock(w.time.seconds);
         // The time and the stage always show; a long name makes room, then the
         // date.
         let must = self.width(TEXT, &time) + 14.;
         let all = must + self.width(SMALL, &rest) + 14.;
-        let name = self.width(TEXT, &w.player);
+        let name = self.width(TEXT, player);
         let name = name.min((room - all).max((room - must) * 0.45));
-        self.clipped([left, base], TEXT, INK, &w.player, name + 0.5);
+        self.clipped([left, base], TEXT, INK, player, name + 0.5);
         left += name + 14.;
         self.label(left, base, TEXT, GREEN, &time);
         left += must;
@@ -128,7 +143,13 @@ impl Ui {
         let [time, all] = w.clock();
         let text = format!("{} / {}", clock(time), clock(all));
         self.align_right(x + width - 14., mid + 5., SMALL, INK, &text);
-        let hint = y + h - 11.;
+        for (r, hit, text) in [
+            (l.go, Hit::Go, "Play from here"),
+            (l.save, Hit::Save, "Save here"),
+        ] {
+            self.button(r, text, bg(hit), fg(hit));
+        }
+        let hint = y + h - 13.;
         if let Some(p) = c.watch.pointed {
             let t = w.begin + (w.end - w.begin) * f64::from(p);
             let seconds = (t - w.from) * crate::telemetry::STEP.as_secs_f64();
@@ -141,23 +162,43 @@ impl Ui {
         } else {
             const DRAWN: [&str; 1] =
                 ["Drawn from its path: the movement has changed since this run"];
-            const KEYS: [&str; 6] = [
-                "Space play/pause",
-                "Esc close",
-                "Left/Right 5 s",
-                "Up/Down speed",
-                "Right mouse look around",
-                "< > one tick",
-            ];
-            let (parts, colour) = if w.drawn {
-                (&DRAWN[..], GOLD)
+            let key = |command: &str| {
+                let bound = c.binds.iter().find(|(_, does)| *does == command);
+                bound.map_or("?".into(), |(key, _)| legend(key))
+            };
+            let strafe = format!("{}/{}", key("+moveleft"), key("+moveright"));
+            let keys = if w.own() {
+                let other = match w.tries.len() {
+                    1 => String::new(),
+                    _ => format!("{} other try", key("rewind")),
+                };
+                [
+                    format!("{strafe} back/forth"),
+                    "Enter play from here".into(),
+                    "Esc back".into(),
+                    other,
+                    "Space play".into(),
+                    "Wheel fine".into(),
+                ]
             } else {
-                (&KEYS[..], DIM)
+                [
+                    "Space play/pause".into(),
+                    format!("{strafe} back/forth"),
+                    "Enter play from here".into(),
+                    "Up/Down speed".into(),
+                    "Right mouse look around".into(),
+                    "< > one tick".into(),
+                ]
+            };
+            let (parts, colour) = if w.drawn {
+                (&DRAWN.map(String::from)[..], GOLD)
+            } else {
+                (&keys[..], DIM)
             };
             let mut left = lx;
-            for part in parts {
+            for part in parts.iter().filter(|p| !p.is_empty()) {
                 let end = left + self.width(13., part);
-                if end > x + width - 14. {
+                if end > l.save[0] - 12. {
                     break;
                 }
                 self.label(left, hint, 13., colour, part);

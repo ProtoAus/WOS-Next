@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::{Hit, date};
+use super::{Hit, Offer, date};
 use crate::{
     console::Console,
     course::{Kind, display_tests::fixture},
@@ -157,4 +157,45 @@ fn hours_fit_where_seconds_do() {
     assert_eq!(texts, ["0:52.110", "1:00:00.000", "2:43:04.000"]);
     let texts = [0., 4.25, 64.25, 3600., 38_137.98].map(super::behind);
     assert_eq!(texts, ["", "+4.250", "+1:04.250", "+1:00:00", "+10:35:37"]);
+}
+
+#[test]
+fn a_right_click_on_a_row_offers_its_demoline() {
+    let (mut c, g) = game(5);
+    c.run("+showscores");
+    c.board.sync(&g);
+    let row = |c: &Console, i| middle(c.board.list.slot(i));
+    let entry = |c: &Console, i| middle(c.board.menu.as_ref().unwrap().slot(i));
+    let offers = |c: &Console| c.board.menu.as_ref().map(|m| m.offers.clone());
+    let at = row(&c, 3);
+    button(&mut c, 6, 3, at);
+    assert_eq!(offers(&c), Some(vec![Offer::Watch, Offer::Show]));
+    assert!(c.actions.is_empty() && c.board.selected == 3);
+    let show = entry(&c, 1);
+    button(&mut c, 5, 0, show);
+    assert_eq!(c.board.hover, Hit::Menu(1));
+    button(&mut c, 6, 1, show);
+    let done = c.actions.pop_front();
+    assert_eq!(done.as_deref(), Some("demoline 3 100 0 0 4"));
+    assert!(c.board.open && c.board.menu.is_none());
+    button(&mut c, 6, 3, at);
+    let watch = entry(&c, 0);
+    button(&mut c, 6, 1, watch);
+    let done = c.actions.pop_front();
+    assert_eq!(done.as_deref(), Some("watch 3 100 0 0"));
+    // A click beside it only ends it, and so does Esc.
+    button(&mut c, 6, 3, at);
+    let other = row(&c, 0);
+    button(&mut c, 6, 1, other);
+    assert!(c.board.menu.is_none() && c.actions.is_empty());
+    button(&mut c, 6, 3, at);
+    press(&mut c, 2, "Escape");
+    assert!(c.board.menu.is_none() && c.board.open);
+    // A right click on another row moves it there, inside the window.
+    button(&mut c, 6, 3, at);
+    let [x, y, w, h] = c.board.list.rect;
+    let last = [x + w - 1., row(&c, 4)[1]];
+    button(&mut c, 6, 3, last);
+    let m = c.board.menu.as_ref().unwrap();
+    assert!(m.line == 4 && m.rect[0] + m.rect[2] < x + w + 20. && m.rect[1] < y + h);
 }
