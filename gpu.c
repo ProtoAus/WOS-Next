@@ -114,6 +114,11 @@ typedef struct {
   const void *lamps, *places, *moved;
   Uint32 herd_count, picks_size, lamps_at, lamps_size, places_at, places_size,
       moved_at, moved_size;
+  // scene::mirror::Behind: what this view's water, glass and glows need.
+  struct {
+    float part[4];
+    int picture, glow;
+  } behind;
 } Frame;
 typedef struct {
   SDL_GPUBuffer *buf;
@@ -123,7 +128,7 @@ typedef struct {
 static SDL_Window *win;
 static SDL_GPUDevice *dev;
 static SDL_GPUTexture *ms, *depth, *opaque, *resolved, *images[8192];
-static SDL_GPUTexture *range_ms, *range_map;
+static SDL_GPUTexture *range_ms, *range_map, *range_depth;
 // Half-size picture of the mirrored view and its depth. Made on first use.
 static struct {
   SDL_GPUTexture *colour, *range, *depth, *ms, *range_ms;
@@ -136,6 +141,9 @@ static SDL_GPUSampler *samplers[4];
 enum { CAPTURE = 1, LIT = 2, CROWD = 4, SETS = CROWD + LIT + CAPTURE + 1 };
 static SDL_GPUGraphicsPipeline *sets[SETS][PIPELINES];
 static SDL_GPUGraphicsPipeline **const pipelines = sets[0];
+// For draw_range. Those for one-sided faces follow each of the last two.
+enum { FAR_SKY, FAR_SOLID, FAR_HOLES = FAR_SOLID + 2, FARS = FAR_HOLES + 2 };
+static SDL_GPUGraphicsPipeline *fars[FARS];
 static SDL_GPUCommandBuffer *loading;
 static SDL_GPUCopyPass *copies;
 static Stream streams[BUFFERS];
@@ -155,7 +163,7 @@ typedef struct {
   Stream picks;
 } Live;
 static Live live, live_staged;
-static Shader shaders[18];
+static Shader shaders[21];
 static SDL_GPUSampleCount samples;
 static SDL_GPUTextureFormat colour_format, swap_format;
 static int current_vsync = -1;
@@ -431,6 +439,61 @@ static SDL_GPUShader *shader(int i, bool vertex, int samplers, int uniforms,
                                  .num_uniform_buffers = uniforms,
                                  .num_storage_buffers = buffers});
 }
+static int far_pipelines(SDL_GPUShader *world) {
+  static const Uint32 at[] = {0, 12, 20, 28, 40};
+  SDL_GPUVertexAttribute attributes[COUNT(at)];
+  for (Uint32 i = 0; i < COUNT(at); i++)
+    attributes[i] = (SDL_GPUVertexAttribute){
+        .location = i,
+        .format = i == 4   ? SDL_GPU_VERTEXELEMENTFORMAT_BYTE4_NORM
+                  : i % 3 ? SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2
+                           : SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
+        .offset = at[i]};
+  SDL_GPUShader *bare = shader(18, true, 0, 1, 0),
+                *range = shader(19, false, 0, 0, 0),
+                *holes = shader(20, false, WORLD_SAMPLERS, 1, 0);
+  bool ok = bare && range && holes;
+  for (int i = 0; ok && i < FARS; i++) {
+    const bool cut = i >= FAR_HOLES;
+    fars[i] = SDL_CreateGPUGraphicsPipeline(
+        dev,
+        &(SDL_GPUGraphicsPipelineCreateInfo){
+            .vertex_shader = cut ? world : bare,
+            .fragment_shader = cut ? holes : range,
+            .vertex_input_state = {.vertex_buffer_descriptions =
+                                       &(SDL_GPUVertexBufferDescription){
+                                           .pitch = SCENE_STRIDE},
+                                   .num_vertex_buffers = 1,
+                                   .vertex_attributes = attributes,
+                                   .num_vertex_attributes =
+                                       cut ? COUNT(attributes) : 1},
+            .rasterizer_state = {.cull_mode =
+                                     i == FAR_SOLID + 1 || i == FAR_HOLES + 1
+                                         ? SDL_GPU_CULLMODE_BACK
+                                         : SDL_GPU_CULLMODE_NONE,
+                                 .front_face = SDL_GPU_FRONTFACE_CLOCKWISE,
+                                 .enable_depth_clip = true},
+            .depth_stencil_state = {.compare_op =
+                                        SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
+                                    .enable_depth_test = true,
+                                    .enable_depth_write = true},
+            // The sky hides what is behind it and stays infinitely far.
+            .target_info = {.color_target_descriptions =
+                                &(SDL_GPUColorTargetDescription){
+                                    .format = RANGE,
+                                    .blend_state.enable_color_write_mask =
+                                        i == FAR_SKY},
+                            .num_color_targets = 1,
+                            .depth_stencil_format = DEPTH,
+                            .has_depth_stencil_target = true}});
+    ok = fars[i] != NULL;
+  }
+  SDL_GPUShader *all[] = {bare, range, holes};
+  for (size_t i = 0; i < COUNT(all); i++)
+    if (all[i])
+      SDL_ReleaseGPUShader(dev, all[i]);
+  return ok;
+}
 // Few maps have real-time lamps. Make their pipelines with the first of them.
 static int lit_pipelines(void) {
   if (sets[LIT][OPAQUE])
@@ -473,6 +536,10 @@ static void release_pipelines(void) {
           (!(s & LIT) || s & CROWD || sets[s][i] != sets[s - LIT][i]))
         SDL_ReleaseGPUGraphicsPipeline(dev, sets[s][i]);
   memset(sets, 0, sizeof(sets));
+  for (int i = 0; i < FARS; i++)
+    if (fars[i])
+      SDL_ReleaseGPUGraphicsPipeline(dev, fars[i]);
+  memset(fars, 0, sizeof(fars));
 }
 static int present_mode(int vsync) {
   if (current_vsync == vsync)
@@ -497,8 +564,8 @@ static bool targets(Uint32 w, Uint32 h, bool ranges) {
   const bool wants_range =
       ranges && SDL_GPUTextureSupportsSampleCount(dev, RANGE, samples) &&
       SDL_GPUTextureSupportsFormat(dev, RANGE, SDL_GPU_TEXTURETYPE_2D, usage);
-  SDL_GPUTexture **slots[] = {&depth, &opaque,    &resolved,
-                              &ms,    &range_map, &range_ms};
+  SDL_GPUTexture **slots[] = {&depth,     &opaque,   &resolved,   &ms,
+                              &range_map, &range_ms, &range_depth};
   SDL_GPUTexture *next[] = {
       texture(DEPTH, w, h, 1, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
               samples),
@@ -508,9 +575,13 @@ static bool targets(Uint32 w, Uint32 h, bool ranges) {
       wants_range ? texture(RANGE, w, h, 1, usage, SDL_GPU_SAMPLECOUNT_1)
                   : NULL,
       wants_range && multi ? texture(RANGE, w, h, 1, color, samples) : NULL,
+      wants_range && multi
+          ? texture(DEPTH, w, h, 1, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
+                    SDL_GPU_SAMPLECOUNT_1)
+          : NULL,
   };
   bool ok = next[0] && next[1] && next[2] && (!multi || next[3]) &&
-            (!wants_range || (next[4] && (!multi || next[5])));
+            (!wants_range || (next[4] && (!multi || (next[5] && next[6]))));
   for (size_t i = 0; i < COUNT(slots); ++i) {
     SDL_GPUTexture *release = ok ? *slots[i] : next[i];
     if (release)
@@ -638,6 +709,10 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw) {
       REQUIRE(pipeline(i, sh[0], sh[frag == 4 ? 8 : 7], CAPTURE));
       pipeline_count++;
     }
+  }
+  if (range_depth) {
+    REQUIRE(far_pipelines(sh[0]));
+    pipeline_count += FARS;
   }
   for (size_t i = 0; i < COUNT(sh); i++)
     SDL_ReleaseGPUShader(dev, sh[i]);
@@ -976,6 +1051,94 @@ static void draw_list(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
                                  d->first - (solid ? 0 : l->solid), 0, 0);
   }
 }
+static bool is_solid(const Draw *d) { return !d->sky_layer && !d->alpha; }
+static bool is_sky(const Draw *d) { return d->mode == 6 || d->mode == 8; }
+// Whether drawing the solid scene once more is quicker than a second target
+// for all samples of the picture. That is so up to one triangle for about
+// eight pixels, measured on ten maps.
+static bool range_apart(const Frame *f) {
+  if (!range_depth || f->wire || live.fixed[LAMPS])
+    return false;
+  Uint32 corners = 0;
+  for (Uint32 i = 0; i < f->count; i++)
+    corners += is_solid(f->draw + i) ? f->draw[i].count : 0;
+  return corners / 3 < W * H / 8;
+}
+// How far away the solid scene is, one value a pixel, and only in the part of
+// the screen that asks for it.
+static int draw_range(SDL_GPUCommandBuffer *cmd, const Frame *f,
+                      const float *part) {
+  bool any = false;
+  for (Uint32 i = 0; i < f->count && !any; i++)
+    any = is_solid(f->draw + i);
+  SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(
+      cmd,
+      &(SDL_GPUColorTargetInfo){.texture = range_map,
+                                .load_op = SDL_GPU_LOADOP_CLEAR,
+                                .store_op = SDL_GPU_STOREOP_STORE,
+                                .clear_color = {65504.f, 0, 0, 0}},
+      1,
+      // Clearing a depth buffer without drawing anything costs us the device
+      // with NVIDIA's driver 620.85.
+      any ? &(SDL_GPUDepthStencilTargetInfo){
+                .texture = range_depth,
+                .clear_depth = 1,
+                .load_op = SDL_GPU_LOADOP_CLEAR,
+                .store_op = SDL_GPU_STOREOP_DONT_CARE,
+                .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
+                .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE}
+          : NULL);
+  REQUIRE(pass);
+  if (any) {
+    SDL_Rect r = {(int)(part[0] * W), (int)(part[1] * H), 0, 0};
+    r.w = SDL_min((int)SDL_ceilf(part[2] * W), (int)W) - r.x;
+    r.h = SDL_min((int)SDL_ceilf(part[3] * H), (int)H) - r.y;
+    SDL_SetGPUScissor(pass, &r);
+    SDL_BindGPUVertexBuffers(
+        pass, 0, &(SDL_GPUBufferBinding){streams[STATIC].buf, 0}, 1);
+  }
+  int current = -1, bound = -1;
+  for (int step = FAR_SKY; any && step < FARS; step += step ? 2 : 1) {
+    // Neighbours in the list that need nothing of their own go in one draw.
+    Uint32 first = 0, count = 0;
+    for (Uint32 i = 0; i <= f->count; i++) {
+      const Draw *d = f->draw + i;
+      const bool more = i < f->count;
+      if (more && (!is_solid(d) || step != (is_sky(d)       ? FAR_SKY
+                                            : d->cutoff > 0 ? FAR_HOLES
+                                                            : FAR_SOLID)))
+        continue;
+      const int id =
+          !more ? -1 : step + (step && (Uint32)d->surface[0] & (1u << 23));
+      const int second = more && d->first >= f->opaque_count;
+      if (count && (id != current || second != bound || step == FAR_HOLES ||
+                    d->first != first + count)) {
+        SDL_DrawGPUIndexedPrimitives(
+            pass, count, 1, first - (bound ? f->opaque_count : 0), 0, 0);
+        count = 0;
+      }
+      if (!more)
+        break;
+      if (id != current)
+        SDL_BindGPUGraphicsPipeline(pass, fars[current = id]);
+      if (second != bound) {
+        bound = second;
+        SDL_BindGPUIndexBuffer(
+            pass,
+            &(SDL_GPUBufferBinding){streams[second ? BLENDED : INDICES].buf, 0},
+            SDL_GPU_INDEXELEMENTSIZE_32BIT);
+      }
+      if (step == FAR_HOLES)
+        bind_world(cmd, pass, f, d);
+      if (!count)
+        first = d->first;
+      count += d->count;
+    }
+    current = -1;
+  }
+  SDL_EndGPURenderPass(pass);
+  return 1;
+}
 static void bind_lamps(SDL_GPURenderPass *pass) {
   SDL_BindGPUFragmentStorageBuffers(pass, 0, live.fixed + GRID, 3);
 }
@@ -1240,16 +1403,14 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
   const bool sky = f->count && f->draw[0].sky_layer;
   // Don't store/reload depth and resolve colour twice unless a visible
   // refractive material or UI blur actually samples the opaque scene.
-  bool need_opaque = false, water = false, lamps = false;
-  for (Uint32 j = 0; j < f->count; ++j) {
-    const Draw *d = f->draw + j;
-    lamps |= range_map && is_lamp(d);
-    if (!d->sky_layer && d->alpha && (d->mode == 3 || d->mode == 4)) {
-      need_opaque = true;
-      water |= d->mode == 3;
-    }
-  }
-  need_opaque |= f->blur != 0;
+  const bool need_opaque = f->behind.picture || f->blur;
+  const bool lamps = range_map && f->behind.glow;
+  static const float everywhere[] = {0, 0, 1, 1};
+  const float *part = lamps ? everywhere : f->behind.part;
+  const bool ranges = range_map && part[0] < part[2] && part[1] < part[3];
+  const bool apart = ranges && range_apart(f);
+  if (apart)
+    REQUIRE(draw_range(cmd, f, part));
   // Lamps read the depth of the finished opaque scene, but not its colour.
   const bool split = need_opaque || lamps;
   // Swapchain images are write-only. Resolve the last pass straight to
@@ -1259,7 +1420,7 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
                 (ms || (!sky && !split));
   SDL_GPUTexture *target = direct ? swap : resolved;
   if (out) {
-    out->passes = 1 + sky + split + mirror_passes;
+    out->passes = 1 + sky + split + apart + mirror_passes;
     out->direct = direct;
     // Record the selected mode, including the fallback, not just mat_vsync.
     out->present_mode = current_mode == SDL_GPU_PRESENTMODE_IMMEDIATE ? 0
@@ -1292,7 +1453,7 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
                                         : SDL_GPU_STOREOP_DONT_CARE,
         .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
         .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE};
-    const bool measure = layer == 0 && (water || lamps) && range_map;
+    const bool measure = layer == 0 && ranges && !apart;
     SDL_GPUColorTargetInfo targets[] = {
         col,
         {.texture = ms ? range_ms : range_map,
@@ -1459,8 +1620,8 @@ void gpu_close(void) {
       SDL_ReleaseGPUTransferBuffer(dev, courier);
     courier = NULL;
     // images[] contains borrowed references, owned and released by Video.
-    SDL_GPUTexture *targets[] = {ms,       depth,    opaque,
-                                 resolved, range_ms, range_map};
+    SDL_GPUTexture *targets[] = {ms,       depth,     opaque,     resolved,
+                                 range_ms, range_map, range_depth};
     for (unsigned i = 0; i < COUNT(targets); i++)
       if (targets[i])
         SDL_ReleaseGPUTexture(dev, targets[i]);
@@ -1476,7 +1637,7 @@ void gpu_close(void) {
   SDL_Quit();
   dev = NULL;
   win = NULL;
-  ms = depth = opaque = resolved = range_ms = range_map = NULL;
+  ms = depth = opaque = resolved = range_ms = range_map = range_depth = NULL;
   copies = NULL;
   loading = NULL;
   memset(images, 0, sizeof(images));

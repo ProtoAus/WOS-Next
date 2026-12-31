@@ -2,7 +2,7 @@
 //! CPU only: the mirrored camera, which water it serves, and when it redraws.
 use super::*;
 
-const SIZE: [u32; 2] = [1600, 1000];
+pub(super) const SIZE: [u32; 2] = [1600, 1000];
 
 fn quad(s: &mut Scene, material: usize, [x, y]: [f32; 2], half: f32, z: f32) {
     let first = s.vertices.len() as u32;
@@ -26,7 +26,7 @@ fn quad(s: &mut Scene, material: usize, [x, y]: [f32; 2], half: f32, z: f32) {
     });
 }
 /// A small high pool, a large low one, and a roof over both.
-fn level() -> Scene {
+pub(super) fn level() -> Scene {
     let mut s = Scene::empty(Library::new(), 0, Pvs::default(), Atmosphere::default());
     let base = s.lib.materials.len();
     for mode in [0, 3] {
@@ -46,7 +46,7 @@ fn level() -> Scene {
     s.transparent = vec![(1, 0.), (2, 0.)];
     s
 }
-fn eye(at: V) -> Frustum {
+pub(super) fn eye(at: V) -> Frustum {
     let c = std::f32::consts::FRAC_1_SQRT_2;
     let (forward, up) = ([c, 0., -c], [c, 0., c]);
     Frustum::new(at, forward, [0., -1., 0.], up, 1., 1.6, SIZE[0] as f32)

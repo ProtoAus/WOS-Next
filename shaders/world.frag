@@ -32,9 +32,14 @@ layout(location=3) in vec3 ray;
 layout(location=4) in vec3 geometryNormal;
 layout(location=5) in vec3 worldPos;
 layout(location=6) flat in float directional;
+#ifdef HOLES
+vec4 outColour;
+layout(location=0) out float opaqueRange;
+#else
 layout(location=0) out vec4 outColour;
 #ifdef WATER_DEPTH
 layout(location=1) out float opaqueRange;
+#endif
 #endif
 #ifdef LAMPS
 #include "lights.glsl"
@@ -284,6 +289,9 @@ void main(){
  }
 #ifndef SOLID
  if(base.a<flags.z)discard;
+#endif
+#ifdef HOLES
+ return;
 #endif
  if(has(256)){
    base.rgb=surf_detail(base.rgb,texture(detail,st*detailParams.x),detailParams.y,int(detailParams.z));

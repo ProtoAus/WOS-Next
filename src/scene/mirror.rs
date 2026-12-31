@@ -5,6 +5,8 @@
 //! its own depth, so it stays in place while the player moves.
 use super::*;
 use frustum::Bound;
+mod behind;
+pub use behind::Behind;
 #[cfg(test)]
 mod tests;
 
@@ -40,9 +42,18 @@ struct Pool {
     // When it was last in plain view, not behind a wall.
     shown: Option<Instant>,
 }
+impl Pool {
+    fn in_sight(&self) -> bool {
+        self.shown
+            .is_some_and(|t| t.elapsed().as_secs_f32() < LINGER)
+    }
+}
 // The level's own vertices are gone once the GPU has them.
 struct Face {
-    pool: usize,
+    // None if it reflects nothing: water seen from below.
+    pool: Option<usize>,
+    // None if it is not flat.
+    plane: Option<(V, f32)>,
     real: bool,
     corners: Vec<V>,
 }
@@ -79,6 +90,14 @@ struct Look {
     up: [f32; 4],
     plane: [f32; 4], // w: how far other water may be from it
     rect: [f32; 4],  // the drawn part, least and greatest corner
+}
+impl Look {
+    /// Water of the scene on this plane shows the picture: hasMirror in
+    /// world.frag.
+    fn serves(&self, n: V, dist: f32) -> bool {
+        let [x, y, z, reach] = self.plane;
+        self.eye[3] > 0. && dot(n, [x, y, z]).abs() > 0.99 && (dist - self.forward[3]).abs() < reach
+    }
 }
 /// One frame's request to gpu.c.
 #[repr(C)]
@@ -150,8 +169,7 @@ impl Scene {
         let mut planes = BTreeMap::new();
         for (id, g) in self.groups.iter().enumerate() {
             let mat = &self.lib.materials[g.material];
-            // phase.w: water seen from below reflects nothing here.
-            if g.start == g.end || g.prop || mat.mode != 3 || mat.surface.phase[3] > 0. {
+            if g.start == g.end || g.prop || mat.mode != 3 {
                 continue;
             }
             let mut n = [0.; 3];
@@ -165,6 +183,26 @@ impl Scene {
             }
             let n = scale(n, 1. / len);
             let d = dot(n, self.vertices[self.indices[g.start] as usize].pos);
+            let mut corners = self.indices[g.start..g.end].to_vec();
+            corners.sort_unstable();
+            corners.dedup();
+            let corners: Vec<V> = corners
+                .iter()
+                .map(|&i| self.vertices[i as usize].pos)
+                .collect();
+            let flat = corners.iter().all(|&c| (dot(n, c) - d).abs() < 0.5);
+            let mut face = Face {
+                pool: None,
+                plane: flat.then_some((n, d)),
+                real: false,
+                corners,
+            };
+            m.owner[id] = m.faces.len() as u32;
+            // phase.w: water seen from below reflects nothing here.
+            if mat.surface.phase[3] > 0. {
+                m.faces.push(face);
+                continue;
+            }
             let key = (
                 n.map(|x| (x * 512.).round() as i32),
                 (d * 2.).round() as i32,
@@ -182,18 +220,8 @@ impl Scene {
             // Bit 18: the material asks for a reflection of the scene.
             let real = mat.surface.params[0] as u32 & (1 << 18) != 0;
             m.pools[pool].real |= real;
-            m.owner[id] = m.faces.len() as u32;
-            let mut corners = self.indices[g.start..g.end].to_vec();
-            corners.sort_unstable();
-            corners.dedup();
-            m.faces.push(Face {
-                pool,
-                real,
-                corners: corners
-                    .iter()
-                    .map(|&i| self.vertices[i as usize].pos)
-                    .collect(),
-            });
+            (face.pool, face.real) = (Some(pool), real);
+            m.faces.push(face);
             let seen = &mut m.pools[pool].seen;
             for &c in &g.clusters {
                 let stride = seen.len();
@@ -254,24 +282,20 @@ impl Scene {
             if m.owner[id] == NONE {
                 continue;
             }
-            let Face {
-                pool,
-                real,
-                corners,
-            } = &m.faces[m.owner[id] as usize];
-            if !real && !all {
+            let face = &m.faces[m.owner[id] as usize];
+            let Some(pool) = face.pool.filter(|_| face.real || all) else {
                 continue;
-            }
-            let p = &m.pools[*pool];
+            };
+            let p = &m.pools[pool];
             let height = dot(p.normal, eye) - p.dist;
             if height <= SINK {
                 continue;
             }
-            let Some(r) = on_screen(corners, view) else {
+            let Some(r) = on_screen(&face.corners, view) else {
                 continue;
             };
             let area = (r[2] - r[0]) * (r[3] - r[1]);
-            if let Some(f) = found.iter_mut().find(|f| f.0 == *pool) {
+            if let Some(f) = found.iter_mut().find(|f| f.0 == pool) {
                 f.1 += area;
                 f.2 = [
                     f.2[0].min(r[0]),
@@ -280,7 +304,7 @@ impl Scene {
                     f.2[3].max(r[3]),
                 ];
             } else {
-                found.push((*pool, area, r));
+                found.push((pool, area, r));
             }
         }
         // Two pools of about the same size must not take turns.
@@ -298,7 +322,7 @@ impl Scene {
             if open {
                 p.shown = Some(Instant::now());
             }
-            p.shown.is_some_and(|t| t.elapsed().as_secs_f32() < LINGER)
+            p.in_sight()
         });
         let kept = found.first()?;
         let m = &self.mirrors;

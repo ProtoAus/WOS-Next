@@ -120,6 +120,12 @@ impl Frustum {
     pub(super) fn grain(&self) -> f32 {
         2. * self.tangent / self.width
     }
+    /// In this very view, without the slack of the list.
+    pub(super) fn shows(&self, b: &Bound) -> bool {
+        let p = add(b.centre, scale(self.eye, -1.));
+        let reach = -b.radius - 1.;
+        dot(self.forward, p) >= reach && self.planes.iter().all(|&axis| dot(axis, p) >= reach)
+    }
     pub(super) fn visible(&self, b: &Bound, max_dist: f32) -> bool {
         let p = add(b.centre, scale(self.eye, -1.));
         if max_dist > 0. && dot(p, p) > (b.radius + CELL + max_dist).powi(2) {

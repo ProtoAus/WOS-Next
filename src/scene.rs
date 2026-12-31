@@ -94,7 +94,7 @@ mod weather;
 mod zones;
 pub(crate) use atmosphere::Atmosphere;
 pub use frustum::Frustum;
-pub use mirror::Mirror;
+pub use mirror::{Behind, Mirror};
 pub(crate) use rooms::Room;
 pub(crate) use weather::{particle_materials, prepare_particles};
 struct Group {

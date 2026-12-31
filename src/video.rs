@@ -48,6 +48,7 @@ struct Frame {
     places_size: u32,
     moved_at: u32,
     moved_size: u32,
+    behind: Behind,
 }
 /// The changed part of a list, and where it starts and how long it is, in bytes.
 fn part<T>(list: &[T], range: &std::ops::Range<usize>) -> (*const T, u32, u32) {
@@ -285,6 +286,9 @@ impl Video {
             spv!("lit_capture.frag"),
             spv!("lit_capture_solid.frag"),
             spv!("depth.frag"),
+            spv!("range.vert"),
+            spv!("range.frag"),
+            spv!("holes.frag"),
         ];
         let mut gpu = Self {
             glyphs: vec![Glyph::default(); GLYPHS],
@@ -430,6 +434,7 @@ impl Video {
             };
             s.mirror(&camera, self.size, every, v.all_water)
         };
+        let behind = s.behind(&camera, &mirror, v.flat_water);
         s.effects.clear();
         s.draw_zones(camera);
         s.draw_trails(camera);
@@ -487,6 +492,7 @@ impl Video {
             moved,
             moved_at: moved_at + (s.glows.first * size_of::<Vertex>()) as u32,
             moved_size,
+            behind,
         };
         let shot = shot.map(CString::new).transpose()?;
         self.index_bytes = if self.dirty {

@@ -78,6 +78,8 @@ fn main() {
         "particles.frag",
         "line.vert",
         "line.frag",
+        "range.vert",
+        "range.frag",
     ] {
         run(Command::new("glslc").args([
             "-O",
@@ -130,8 +132,18 @@ fn main() {
             .args(["shaders/world.frag", "-o"])
             .arg(format!("{out}/{name}.frag.spv")));
     }
-    // A second colour target carries linear eye depth only in frames with
-    // visible water or lamps. Keep the ordinary shaders free of unused MRT outputs.
+    // The distance of fences and leaves: with the holes of the real thing.
+    run(Command::new("glslc").args([
+        "-O",
+        "-DWATER_DEPTH",
+        "-DHOLES",
+        "shaders/world.frag",
+        "-o",
+        &format!("{out}/holes.frag.spv"),
+    ]));
+    // A second colour target carries linear eye depth where that is quicker than
+    // drawing the scene again for it. Keep the ordinary shaders free of unused MRT
+    // outputs.
     for (name, variant) in [("capture", "-DCAPTURE"), ("capture_solid", "-DSOLID")] {
         run(Command::new("glslc").args([
             "-O",
