@@ -164,3 +164,16 @@ fn waking_up_is_never_early_and_learns() {
     }
     assert!(sleeper.late < Duration::from_micros(10));
 }
+
+#[test]
+fn one_late_wake_up_does_not_keep_it_awake() {
+    // Longer than the whole wait, as after a hiccup of the system.
+    let mut sleeper = Sleeper {
+        late: Duration::from_millis(1),
+    };
+    let sleeps_again = (0..500).any(|_| {
+        sleeper.until(Instant::now() + Duration::from_micros(300));
+        sleeper.late < Duration::from_micros(250)
+    });
+    assert!(sleeps_again, "still {:?}", sleeper.late);
+}

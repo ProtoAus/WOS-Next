@@ -40,14 +40,19 @@ impl Default for Sleeper {
 impl Sleeper {
     const LEAST: Duration = Duration::from_micros(20);
     const MOST: Duration = Duration::from_micros(1500);
+    /// Not worth a sleep.
+    const SHORT: Duration = Duration::from_micros(100);
     fn until(&mut self, due: Instant) {
         let start = Instant::now();
         let left = due.saturating_duration_since(start);
-        if let Some(nap) = left.checked_sub(self.late + Self::LEAST)
-            && !nap.is_zero()
-        {
+        let nap = left.saturating_sub(self.late + Self::LEAST);
+        if !nap.is_zero() {
             std::thread::sleep(nap);
             self.learn(start.elapsed().saturating_sub(nap));
+        } else if left > Self::SHORT {
+            // Awake for all of it. If that is only because of one late sleep,
+            // the next waits have to try again.
+            self.learn(Duration::ZERO);
         }
         while Instant::now() < due {
             std::hint::spin_loop();
