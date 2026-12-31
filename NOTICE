@@ -25,6 +25,14 @@ and its HL2 plugin, from ProtoAus/ftequakers at
 of each kept function is unchanged. This is not a clean-room rewrite, except
 box_sweep.h.
 
+Commit numbers and tags in this file and in the source headers: ProtoAus/ftequakers
+and ProtoAus/WorldofSurf started their public history anew on 2026-12-31. The
+ones named here are from before that day and are no longer on GitHub. Look the
+same files up at ftequakers patch-3059 and WorldofSurf v0.2.24: motion/mover/,
+box_sweep.h, vbsp_model_lamps.h, model_lamps.h, source_baked_light.h,
+source_ldrlight.h and source_linearblend.h are unchanged there; the others have
+changed since.
+
 Light and sampling: these parts are adapted from ProtoAus/ftequakers. See them
 at patch-3040 (6530f74b67fe5587725ff1106e9e60bc7ae30f37):
   shaders/world.frag: lightmap filter, light of maps without HDR light, glass
