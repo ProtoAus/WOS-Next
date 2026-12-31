@@ -14,7 +14,7 @@ use crate::{
     play::{Cmd, Game, Player},
 };
 use std::{fs, io::Write, path::Path, sync::Arc};
-use wosnext::commands::{Input, LONGEST_TICKS, MAP, Route, Tape};
+use wosnext::commands::{Input, LONGEST_TICKS, Map, Route, Tape};
 
 /// More of a wait than this, about ten minutes, is not kept.
 const LONGEST: usize = 1 << 19;
@@ -187,6 +187,16 @@ fn state(p: &Player) -> [u32; 10] {
     [x, y, z, u, v, w, p.pitch, p.yaw, p.eye, flags].map(f32::to_bits)
 }
 
+/// The same between two ticks. Every tick brings its own view, and the mouse may
+/// have moved since the one before, or since the restart.
+fn between(p: &Player) -> [u32; 10] {
+    state(&Player {
+        pitch: 0.,
+        yaw: 0.,
+        ..*p
+    })
+}
+
 pub struct Export {
     pub tape: Tape,
     /// Parts it was flown in, as the leaderboard counts them.
@@ -197,7 +207,7 @@ impl Game {
     /// Fly a finished run as it was recorded, and then its line of input alone
     /// from the restart. Every tick has to be the same one.
     pub(in crate::play) fn export(&mut self, run: Run) -> Result<Export> {
-        check(run.map == MAP, "only runs on surf_anubis can be checked")?;
+        let map = Map::named(&run.map).ok_or("runs on this map cannot be checked")?;
         let (time, lead) = (run.time, run.lead.clone());
         let time = time
             .filter(|_| run.end.is_some())
@@ -220,7 +230,7 @@ impl Game {
         )?;
         let run = Arc::new(run);
         let mut r = Replay::begin(run.clone(), None, self)?;
-        let start = (state(&self.player), self.attempt_text());
+        let start = (between(&self.player), self.attempt_text());
         let mut seen = Vec::with_capacity(run.ticks as usize);
         loop {
             let view = [self.player.pitch, self.player.yaw];
@@ -257,7 +267,7 @@ impl Game {
         let mut finished = false;
         for (i, input) in inputs.iter().enumerate() {
             if i == before {
-                let now = (state(&self.player), self.attempt_text());
+                let now = (between(&self.player), self.attempt_text());
                 check(now == start, "the wait before this run leads elsewhere")?;
             }
             check(!finished, "this run goes on after its finish")?;
@@ -283,6 +293,7 @@ impl Game {
         )?;
         Ok(Export {
             tape: Tape {
+                map,
                 route,
                 inputs,
                 elapsed_ticks,

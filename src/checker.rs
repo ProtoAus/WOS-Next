@@ -3,7 +3,7 @@
 //! not from the previous player, a client-supplied snapshot or a camera path.
 use crate::{
     Result, bounded, check,
-    commands::{BSP_HASH, Header, Input, MAP, MAX_TICKS, Recording, Route, Tape},
+    commands::{Header, Input, MAX_TICKS, Map, Recording, Route, Tape},
     course::Course,
     simulation::{self, Cmd, Player},
 };
@@ -42,8 +42,9 @@ struct Start {
 
 pub struct Checker {
     _world: World,
+    map: &'static Map,
     course: Course,
-    starts: [Start; 3],
+    starts: Vec<Start>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -55,13 +56,13 @@ pub struct Finish {
 
 impl Checker {
     /// `maps` is an operator-selected directory, never a path from the tape.
-    pub fn open(maps: &Path) -> Result<Self> {
+    pub fn open(maps: &Path, map: &'static Map) -> Result<Self> {
         let guard = WORLD.try_lock().map_err(|_| "native world is in use")?;
-        let course = Course::load(maps, MAP)?;
-        let mut bsp = bounded(maps.join(format!("{MAP}.bsp")), 24_477_993)?;
+        let course = Course::load(maps, map.name)?;
+        let mut bsp = bounded(maps.join(format!("{}.bsp", map.name)), 128 << 20)?;
         // Select exactly one existing pin and hash the map once, inside
         // native preparation, before any of its bytes reach the loader.
-        let pin = CString::new(BSP_HASH)?;
+        let pin = CString::new(map.hash)?;
         let candidate = unsafe { motion_prepare_pinned(bsp.as_mut_ptr(), bsp.len(), pin.as_ptr()) };
         check(
             !candidate.is_null(),
@@ -69,7 +70,7 @@ impl Checker {
         )?;
         unsafe { motion_activate(candidate) };
         let world = World { _guard: guard };
-        let mut starts = [Start::default(); 3];
+        let mut starts = vec![Start::default(); map.stages as usize];
         for (i, start) in starts.iter_mut().enumerate() {
             let name = course.restart_target(0, i + 1).ok_or("missing stage")?;
             let name = CString::new(name)?;
@@ -86,6 +87,7 @@ impl Checker {
         }
         Ok(Self {
             _world: world,
+            map,
             course,
             starts,
         })
@@ -151,6 +153,7 @@ impl Checker {
         inputs: impl Iterator<Item = Result<Input>>,
         mut observe: impl FnMut(usize, &Player, &Player, &Course) -> Result<()>,
     ) -> Result<Finish> {
+        check(tape.map == self.map, "recording of another map")?;
         let n = tape.count;
         let (mut player, mut cmd) = self.reset(tape.route)?;
         let mut elapsed = 0;
@@ -219,18 +222,20 @@ impl Checker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::MAPS;
     use crate::course::display_tests::walk;
 
     #[test]
     #[ignore = "requires local pinned Anubis BSP and zones"]
     fn native_reset_and_synthetic_finish() -> Result<()> {
         let maps = Path::new("../WOS-Client/ftesurf/maps");
-        let mut checker = Checker::open(maps)?;
-        assert!(Checker::open(maps).is_err());
+        let mut checker = Checker::open(maps, &MAPS[0])?;
+        assert!(Checker::open(maps, &MAPS[0]).is_err());
         let mut cmd = Cmd::native_defaults();
         cmd.forward = 450.;
         let input = Input::capture([0.; 2], &cmd)?;
         let mut tape = Tape {
+            map: &MAPS[0],
             route: Route::MAIN,
             inputs: vec![input; 200],
             elapsed_ticks: 1,
@@ -295,6 +300,7 @@ mod tests {
         for n in [2, 1, 2] {
             let route = Route::stage(n)?;
             let mut stage = Tape {
+                map: &MAPS[0],
                 route,
                 inputs: vec![input; 200],
                 elapsed_ticks: 1,
@@ -330,7 +336,7 @@ mod tests {
         }
         assert_eq!(checker.verify(&Tape::decode(&bytes)?)?, finish);
         drop(checker);
-        assert_eq!(Checker::open(maps)?.probe(&[])?, start);
+        assert_eq!(Checker::open(maps, &MAPS[0])?.probe(&[])?, start);
         Ok(())
     }
 }

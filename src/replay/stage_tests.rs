@@ -19,7 +19,7 @@ use std::{
 use wosnext::{
     Result,
     checker::Checker,
-    commands::{MAP, Route, Tape},
+    commands::{MAP, MAPS, Route, Tape},
 };
 
 fn check_flight(
@@ -75,7 +75,7 @@ fn check_flight(
     let mut tape = Tape::decode(&fs::read(path)?)?;
     assert_eq!((tape.route, tape.elapsed_ticks), (route, elapsed));
     assert_eq!(tape.inputs.len(), states.len());
-    let mut checker = Checker::open(&paths::maps())?;
+    let mut checker = Checker::open(&paths::maps(), &MAPS[0])?;
     assert_eq!(checker.start_pose(route)?, initial);
     let result = checker.verify_observed(&tape, |tick, _, player, course| {
         assert_eq!(player, &states[tick].0, "{route} tick {tick}");

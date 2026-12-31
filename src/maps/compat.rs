@@ -2,21 +2,14 @@
 //! Read-only admission report. A renderer success is not a movement test.
 //! No map script, external path, or unreviewed BSP is passed to native code.
 use super::catalog;
-use crate::pack::{BSP_HASH, Bytes, Files, Result, bounded, check, entities, field, hash, lump};
+use crate::pack::{Bytes, Files, Result, bounded, check, entities, field, hash, lump};
 use std::{fs, path::Path};
+use wosnext::commands::Map;
 
 // Bind each course to the correct bytes even if two trusted BSPs are
 // renamed. The mover still verifies its own pins before parsing collision.
 fn pin(id: &str) -> Option<&'static str> {
-    Some(match id.to_ascii_lowercase().as_str() {
-        "surf_anubis" => BSP_HASH,
-        "surf_boreas" => "497fca04cab95e076b1c46f30d044d96e76026027062f16005a23ad0804378a0",
-        "surf_demise" => "0c84a649c1afabb720dda6eac123fe9a20795207b01594246187e33a9ed1f883",
-        "surf_tensor2" => "18ec6f115ad3a9844984e7bafef7c9dfe3d365b55e1aafdd4f9ba8451dd17a5e",
-        "surf_null" => "495cfa063488f1584affba8f052f1891f932667aabb0336080478239bf04e567",
-        "surf_garden" => "fcde9ad2404cc42bbf6263cd42074f1fc6e11c06bb32000b305a416ce9c6cc9c",
-        _ => return None,
-    })
+    Map::named(id).map(|m| m.hash)
 }
 pub fn course(id: &str) -> bool {
     pin(id).is_some()

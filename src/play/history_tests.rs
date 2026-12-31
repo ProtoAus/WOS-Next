@@ -4,24 +4,35 @@ use super::{Console, Game, Kind, MAP, MOVER};
 
 #[cfg(feature = "checker")]
 #[test]
-#[ignore = "requires local pinned Anubis BSP and zones, exclusive mover access"]
+#[ignore = "requires the local pinned BSPs and zones, exclusive mover access"]
 fn desktop_and_checker_agree_from_main_and_stage_resets() -> crate::Result<()> {
+    let _guard = MOVER.lock().unwrap();
+    wosnext::commands::MAPS.iter().try_for_each(agree)
+}
+
+#[cfg(feature = "checker")]
+fn agree(map: &'static wosnext::commands::Map) -> crate::Result<()> {
     use crate::{course::Course, maps, paths};
     use wosnext::{
         checker::Checker,
         commands::{Input, Route, Tape},
     };
-    let _guard = MOVER.lock().unwrap();
-    let level = "surf_anubis";
+    let level = map.name;
+    let bsp = paths::maps().join(format!("{level}.bsp"));
     let points = maps::viewpoints(&maps::open(level)?)?;
+    let course = Course::load(&paths::maps(), level)?;
+    let stages = map.stages as usize;
+    assert!(course.restart_target(0, stages).is_some());
+    assert!(course.restart_target(0, stages + 1).is_none());
+    let mut routes = vec![Route::MAIN];
+    if map.stages > 1 {
+        for n in 1..=map.stages {
+            routes.push(Route::stage(n)?);
+        }
+    }
     let mut cases = vec![];
-    for route in [
-        Route::MAIN,
-        Route::stage(1)?,
-        Route::stage(2)?,
-        Route::stage(3)?,
-    ] {
-        let mut g = Game::new(MAP, None)?;
+    for route in routes {
+        let mut g = Game::new(bsp.to_str().unwrap(), None)?;
         g.points = points.clone();
         g.course = Some(Course::load(&paths::maps(), level)?);
         g.place(0, route.start(), route != Route::MAIN)?;
@@ -52,18 +63,19 @@ fn desktop_and_checker_agree_from_main_and_stage_resets() -> crate::Result<()> {
         assert_ne!(expected.last().unwrap().0.pos, initial.pos);
         drop(g);
         let tape = Tape {
+            map,
             route,
             inputs,
             elapsed_ticks: 1,
         };
         cases.push((initial, expected, Tape::decode(&tape.encode()?)?));
     }
-    let mut checker = Checker::open(&paths::maps())?;
+    let mut checker = Checker::open(&paths::maps(), map)?;
     for (initial, expected, tape) in cases {
         assert_eq!(
             checker.start_pose(tape.route)?,
             initial,
-            "{} target and feet offset",
+            "{level} {} target and feet offset",
             tape.route
         );
         let mut count = 0;

@@ -10,7 +10,46 @@ use crate::{
 
 pub const MAP: &str = "surf_anubis";
 pub const BSP_HASH: &str = "421fe7f8c75dd7038b692aae5d3d5c51416bef626b88bb0f30d7329326d0a5fd";
-// One map, four independently selectable routes. V1 did not name a route.
+
+/// A map whose runs can be checked: its exact file and the stages of its main
+/// route. A map in one piece has one, and no stage to be flown by itself.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Map {
+    pub name: &'static str,
+    pub hash: &'static str,
+    pub stages: u32,
+}
+
+const fn map(name: &'static str, stages: u32, hash: &'static str) -> Map {
+    Map { name, hash, stages }
+}
+
+/// The place in this list is written in every recording: only add at the end.
+#[rustfmt::skip]
+pub static MAPS: [Map; 6] = [
+    map(MAP, 3, BSP_HASH),
+    map("surf_boreas", 1, "497fca04cab95e076b1c46f30d044d96e76026027062f16005a23ad0804378a0"),
+    map("surf_demise", 1, "0c84a649c1afabb720dda6eac123fe9a20795207b01594246187e33a9ed1f883"),
+    map("surf_tensor2", 8, "18ec6f115ad3a9844984e7bafef7c9dfe3d365b55e1aafdd4f9ba8451dd17a5e"),
+    map("surf_null", 1, "495cfa063488f1584affba8f052f1891f932667aabb0336080478239bf04e567"),
+    map("surf_garden", 10, "fcde9ad2404cc42bbf6263cd42074f1fc6e11c06bb32000b305a416ce9c6cc9c"),
+];
+
+impl Map {
+    pub fn named(name: &str) -> Option<&'static Self> {
+        MAPS.iter().find(|m| m.name.eq_ignore_ascii_case(name))
+    }
+
+    pub fn has(&self, route: Route) -> Result<()> {
+        check(
+            route == Route::MAIN || (self.stages > 1 && route.0 <= self.stages),
+            "this map has no such stage",
+        )
+    }
+}
+
+// One route of one map. V1 did not name a route, and the first V2 recordings
+// only knew the first map: its number is zero, so they still say the same.
 const MAGIC: &[u8; 8] = b"WOSCMD02";
 const CONTRACT: &str = env!("COURSE_ID");
 const HEADER: usize = 36;
@@ -31,6 +70,7 @@ pub fn byte_limit(max_ticks: usize) -> Result<usize> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Header {
+    pub map: &'static Map,
     pub route: Route,
     pub count: usize,
     pub elapsed_ticks: u32,
@@ -39,6 +79,7 @@ pub(crate) struct Header {
 impl Header {
     pub fn validate(self, max_ticks: usize) -> Result<()> {
         byte_limit(max_ticks)?;
+        self.map.has(self.route)?;
         check(
             (2..=max_ticks).contains(&self.count),
             "invalid command count",
@@ -55,13 +96,12 @@ impl Header {
             &bytes[8..24] == CONTRACT.as_bytes(),
             "wrong simulation revision",
         )?;
+        let leg = u32::from_le_bytes(bytes[32..36].try_into()?);
         let parsed = Self {
+            map: MAPS.get(leg as usize >> 16).ok_or("unknown map")?,
             count: u32::from_le_bytes(bytes[24..28].try_into()?) as usize,
             elapsed_ticks: u32::from_le_bytes(bytes[28..32].try_into()?),
-            route: match u32::from_le_bytes(bytes[32..36].try_into()?) {
-                0 => Route::MAIN,
-                n => Route::stage(n)?,
-            },
+            route: Route(leg & 0xffff),
         };
         parsed.validate(max_ticks)?;
         Ok(parsed)
@@ -138,7 +178,7 @@ impl Route {
     pub const MAIN: Self = Self(0);
 
     pub fn stage(n: u32) -> Result<Self> {
-        check((1..=3).contains(&n), "expected Anubis stage 1, 2 or 3")?;
+        check((1..=0xffff).contains(&n), "invalid stage")?;
         Ok(Self(n))
     }
 
@@ -195,6 +235,7 @@ impl std::fmt::Display for Route {
 
 /// The elapsed claim is only a cross-check. It never drives the course clock.
 pub struct Tape {
+    pub map: &'static Map,
     pub route: Route,
     pub inputs: Vec<Input>,
     pub elapsed_ticks: u32,
@@ -203,6 +244,7 @@ pub struct Tape {
 impl Tape {
     pub(crate) fn header(&self) -> Header {
         Header {
+            map: self.map,
             route: self.route,
             count: self.inputs.len(),
             elapsed_ticks: self.elapsed_ticks,
@@ -221,7 +263,9 @@ impl Tape {
         bytes.extend_from_slice(CONTRACT.as_bytes());
         bytes.extend_from_slice(&(n as u32).to_le_bytes());
         bytes.extend_from_slice(&self.elapsed_ticks.to_le_bytes());
-        bytes.extend_from_slice(&self.route.0.to_le_bytes());
+        let map = MAPS.iter().position(|m| m == self.map);
+        let map = map.ok_or("unknown map")? as u32;
+        bytes.extend_from_slice(&(map << 16 | self.route.0).to_le_bytes());
         for input in &self.inputs {
             for value in input.axes.into_iter().chain([input.pitch, input.yaw]) {
                 bytes.extend_from_slice(&value.to_le_bytes());
@@ -238,6 +282,7 @@ impl Tape {
             "invalid recording length",
         )?;
         let Header {
+            map,
             count,
             elapsed_ticks,
             route,
@@ -252,6 +297,7 @@ impl Tape {
             inputs.push(Input::decode(frame).map_err(|e| format!("tick {tick}: {e}"))?);
         }
         Ok(Self {
+            map,
             route,
             inputs,
             elapsed_ticks,
@@ -298,6 +344,10 @@ impl<R: std::io::Read + std::io::Seek> Recording<R> {
         Ok(tape)
     }
 
+    pub fn map(&self) -> &'static Map {
+        self.header.map
+    }
+
     pub(crate) fn commands(&mut self) -> impl Iterator<Item = Result<Input>> + '_ {
         use std::io::Read;
         (0..self.header.count).map(|_| {
@@ -321,6 +371,7 @@ mod tests {
             ..Default::default()
         };
         Tape {
+            map: &MAPS[0],
             route: Route::MAIN,
             inputs: vec![Input::capture([-89., -0.], &c).unwrap(); 3],
             elapsed_ticks: 1,
@@ -379,6 +430,7 @@ mod tests {
         cmd.up = 0.25;
         assert!(Input::capture([0.; 2], &cmd).is_err());
         let tape = Tape {
+            map: &MAPS[0],
             route: Route::MAIN,
             inputs: vec![input; 4],
             elapsed_ticks: 0,
@@ -452,6 +504,51 @@ mod tests {
         bytes[HEADER] ^= 1;
         bytes.push(0);
         assert!(Tape::decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn the_map_stands_beside_the_route_and_old_recordings_stay_as_they_are() {
+        let sealed = |leg: u32| {
+            let mut bytes = sample();
+            let body = bytes.len() - CHECKSUM;
+            bytes[32..HEADER].copy_from_slice(&leg.to_le_bytes());
+            let sum = digest(&bytes[..body]);
+            bytes[body..].copy_from_slice(&sum);
+            bytes
+        };
+        // Before there were other maps, the word was the route alone.
+        for leg in 0..=3 {
+            let tape = Tape::decode(&sealed(leg)).unwrap();
+            assert_eq!((tape.map.name, tape.route.0), (MAP, leg));
+            assert_eq!(tape.encode().unwrap(), sealed(leg));
+        }
+        for (i, map) in MAPS.iter().enumerate() {
+            assert_eq!(Map::named(map.name), Some(map));
+            let last = if map.stages > 1 { map.stages } else { 0 };
+            for route in 0..=20 {
+                let bytes = sealed((i as u32) << 16 | route);
+                let Ok(tape) = Tape::decode(&bytes) else {
+                    assert!(route > last, "{} {route}", map.name);
+                    let stream = Recording::open(std::io::Cursor::new(&bytes), MAX_TICKS);
+                    assert!(stream.is_err());
+                    continue;
+                };
+                assert!(route <= last, "{} {route}", map.name);
+                assert_eq!((tape.map, tape.route.0), (map, route));
+                assert_eq!(tape.encode().unwrap(), bytes);
+            }
+        }
+        assert!(Tape::decode(&sealed((MAPS.len() as u32) << 16)).is_err());
+        assert!(Tape::decode(&sealed(u32::MAX)).is_err());
+    }
+
+    #[test]
+    fn the_movement_knows_every_map_of_the_list() {
+        let pins = include_str!("../motion/adapter.c");
+        let pins = pins.split("} pins[] = {").nth(1).unwrap();
+        let pins = pins.split("};").next().unwrap();
+        assert_eq!(pins.matches(", \"").count(), MAPS.len());
+        assert!(MAPS.iter().all(|m| pins.contains(m.hash)));
     }
 
     #[test]

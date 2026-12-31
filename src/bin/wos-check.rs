@@ -9,7 +9,7 @@ use std::{
 use wosnext::{
     Result, bounded, check,
     checker::Checker,
-    commands::{Input, MAP, MAX_BYTES, MAX_TICKS, Recording, Tape, byte_limit},
+    commands::{Input, MAPS, MAX_BYTES, MAX_TICKS, Map, Recording, Tape, byte_limit},
     course::Course,
     simulation::{Cmd, Player},
 };
@@ -26,7 +26,7 @@ fn benchmark(maps: &Path, dump: bool) -> Result<()> {
         inputs.push(Input::capture([0., yaw], &cmd)?);
     }
     let start = Instant::now();
-    let mut checker = Checker::open(maps)?;
+    let mut checker = Checker::open(maps, &MAPS[0])?;
     let cold = start.elapsed();
     if dump {
         let mut out = io::BufWriter::new(io::stdout().lock());
@@ -36,12 +36,17 @@ fn benchmark(maps: &Path, dump: bool) -> Result<()> {
         out.flush()?;
         return Ok(());
     }
-    measure(cold, "probe only, no verdict", inputs.len(), || {
-        checker.probe(&inputs)
-    })
+    measure(
+        &MAPS[0],
+        cold,
+        "probe only, no verdict",
+        inputs.len(),
+        || checker.probe(&inputs),
+    )
 }
 
 fn measure<T: PartialEq>(
+    map: &Map,
     cold: std::time::Duration,
     label: &str,
     count: usize,
@@ -57,7 +62,8 @@ fn measure<T: PartialEq>(
     }
     samples.sort_by(f64::total_cmp);
     println!(
-        "{label}: {MAP} {} | load {:.1} ms | {count} ticks median {:.2} ms, worst {:.2} ms | {:.2} us/tick | {:.1}x realtime",
+        "{label}: {} {} | load {:.1} ms | {count} ticks median {:.2} ms, worst {:.2} ms | {:.2} us/tick | {:.1}x realtime",
+        map.name,
         env!("COURSE_ID"),
         cold.as_secs_f64() * 1e3,
         samples[4] * 1e3,
@@ -132,14 +138,15 @@ fn job(maps: &Path, path: &Path, max_ticks: usize) -> Result<()> {
     };
     let tape = Recording::open(std::fs::File::open(path)?, max_ticks)
         .unwrap_or_else(|e| reject(e, "format"));
-    let mut checker = Checker::open(maps)?;
+    let map = tape.map();
+    let mut checker = Checker::open(maps, map)?;
     let finish = checker
         .verify_recording(tape)
         .unwrap_or_else(|e| reject(e, "replay"));
     println!(
         "WOS1 checked {} {} {} {} {}",
         env!("COURSE_ID"),
-        MAP,
+        map.name,
         finish.route,
         finish.elapsed_ticks,
         finish.teleports
@@ -156,7 +163,8 @@ fn run() -> Result<()> {
     }
     let (maps, file, mode) = match args.as_slice() {
         [flag] if flag == "--job-info" => {
-            println!("WOS1 {} {MAP} {MAX_BYTES}", env!("COURSE_ID"));
+            let maps = MAPS.each_ref().map(|m| m.name).join(",");
+            println!("WOS1 {} {maps} {MAX_BYTES}", env!("COURSE_ID"));
             return Ok(());
         }
         [flag, maps, file] if flag == "--job" => {
@@ -184,9 +192,10 @@ fn run() -> Result<()> {
     // Refuse malformed requests before loading the map or invoking native code.
     let tape = Tape::decode(&bounded(file, MAX_BYTES)?)?;
     let start = Instant::now();
-    let mut checker = Checker::open(Path::new(maps))?;
+    let mut checker = Checker::open(Path::new(maps), tape.map)?;
     if matches!(mode, Mode::Benchmark) {
         return measure(
+            tape.map,
             start.elapsed(),
             &format!("local replay only, {}", tape.route),
             tape.inputs.len(),
@@ -204,7 +213,8 @@ fn run() -> Result<()> {
         checker.verify(&tape)?
     };
     println!(
-        "local replay only: {MAP} {}: {} ticks ({} ms), {} teleports",
+        "local replay only: {} {}: {} ticks ({} ms), {} teleports",
+        tape.map.name,
         finish.route,
         finish.elapsed_ticks,
         finish.elapsed_ticks * 15,

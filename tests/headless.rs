@@ -3,7 +3,7 @@
 #![cfg(feature = "checker")]
 use std::{fs, process::Command};
 use wosnext::{
-    commands::{Input, MAX_BYTES, Route, Tape},
+    commands::{Input, MAPS, MAX_BYTES, Route, Tape},
     simulation::Cmd,
 };
 
@@ -46,7 +46,10 @@ fn job_protocol_distinguishes_rejections_from_missing_maps() {
     assert!(info.status.success());
     assert_eq!(
         String::from_utf8(info.stdout).unwrap(),
-        format!("WOS1 {} surf_anubis {MAX_BYTES}\n", env!("COURSE_ID"))
+        format!(
+            "WOS1 {} surf_anubis,surf_boreas,surf_demise,surf_tensor2,surf_null,surf_garden {MAX_BYTES}\n",
+            env!("COURSE_ID")
+        )
     );
     let dir = std::env::temp_dir().join(format!("wos-job-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
@@ -64,6 +67,7 @@ fn job_protocol_distinguishes_rejections_from_missing_maps() {
     assert_eq!(bad.status.code(), Some(2));
     assert_eq!(bad.stdout, b"WOS1 rejected format length\n");
     let bytes = Tape {
+        map: &MAPS[0],
         route: Route::MAIN,
         inputs: vec![Input::capture([0.; 2], &Cmd::default()).unwrap(); 3],
         elapsed_ticks: 1,
@@ -102,6 +106,7 @@ fn rejects_bad_input_before_map_access() {
         }
     };
     let mut bytes = Tape {
+        map: &MAPS[0],
         route: Route::stage(2).unwrap(),
         inputs: vec![Input::capture([0.; 2], &Cmd::default()).unwrap(); 3],
         elapsed_ticks: 1,

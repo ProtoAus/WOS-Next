@@ -4,7 +4,7 @@
 use crate::{console::Console, pack::*, play::Game};
 use std::{fs::File, io::Write, path::PathBuf, thread::JoinHandle};
 use wosnext::{
-    commands::{Input, MAX_TICKS, Route, Tape},
+    commands::{Input, MAPS, MAX_TICKS, Route, Tape},
     simulation::Cmd,
 };
 
@@ -25,6 +25,7 @@ impl Request {
                 }
                 _ => continue,
             };
+            MAPS[0].has(route)?;
             check(found.is_none(), "choose only one capture route")?;
             let path = args
                 .get(file)
@@ -225,6 +226,7 @@ impl Recorder {
             .name("route-capture".into())
             .spawn(move || {
                 let bytes = (Tape {
+                    map: &MAPS[0],
                     route,
                     inputs,
                     elapsed_ticks,

@@ -956,6 +956,110 @@ fn practice_a_finished_stage_is_kept_once() {
     }
 }
 
+/// The mouse never rests: not between the restart and the first tick, and not
+/// where a long wait is cut off.
+#[test]
+#[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
+fn practice_a_moving_mouse_at_the_start_changes_nothing() {
+    let _guard = MOVER.lock().unwrap_or_else(|e| e.into_inner());
+    for wait in [0, 1, 40, 700, 1500] {
+        let dir = Folder::new("mouse");
+        let mut g = game();
+        let mut c = Console::new("surf_anubis", false);
+        g.record.map = "surf_anubis".into();
+        g.record.dir = Some(dir.0.clone());
+        g.restart();
+        for i in 0..wait {
+            g.player.yaw = (i * 37 % 50) as f32 - 25.;
+            g.player.pitch = (i * 7 % 20) as f32;
+            g.tick(&mut c);
+        }
+        c.run("+forward");
+        g.player.yaw = 3.;
+        for _ in 0..300 {
+            g.tick(&mut c);
+            g.player.yaw = 0.;
+        }
+        assert!(g.course_label.contains("finished"), "{}", g.course_label);
+        drop(g);
+        let found = files(&dir.0);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let made = game().export(Run::read(&found[0]).unwrap());
+        let made = made.unwrap_or_else(|e| panic!("after {wait}: {e}"));
+        assert!(made.tape.inputs.len() > wait, "after {wait}");
+    }
+}
+
+/// Flown by a search program, from a stand to the portal: ticks, forward, side,
+/// jump and turn in degrees a tick. Nobody's recording.
+const GARDEN: &str = include_str!("garden.txt");
+
+#[test]
+#[ignore = "requires the local pinned surf_garden and exclusive mover access"]
+fn practice_a_stage_of_another_map_can_be_checked() {
+    use crate::{maps, paths};
+    use wosnext::commands::{Route, Tape};
+    let _guard = MOVER.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("garden");
+    let level = "surf_garden";
+    let begin = || {
+        let bsp = paths::maps().join(format!("{level}.bsp"));
+        let mut g = Game::new(bsp.to_str().unwrap(), None).unwrap();
+        g.points = maps::viewpoints(&maps::open(level).unwrap()).unwrap();
+        g.course = Some(Course::load(&paths::maps(), level).unwrap());
+        g
+    };
+    let mut g = begin();
+    g.record.map = level.into();
+    g.record.dir = Some(dir.0.join("runs"));
+    let mut c = Console::new(level, true);
+    // The line has its keys as they are, none let go at the jump.
+    c.run("run_prestrafe 0; stage 1");
+    g.actions(&mut c);
+    assert_eq!(g.player.yaw, 0.);
+    for line in GARDEN.lines() {
+        let n = line.split(' ').map(|n| n.parse::<f32>().unwrap());
+        let [ticks, forward, side, jump, turn] = n.collect::<Vec<_>>()[..] else {
+            panic!("{line}");
+        };
+        let mut hold = |key: &str, down| c.run(&format!("{}{key}", if down { '+' } else { '-' }));
+        hold("forward", forward > 0.);
+        hold("moveright", side > 0.);
+        hold("moveleft", side < 0.);
+        hold("jump", jump > 0.);
+        for _ in 0..ticks as usize {
+            let yaw = g.player.yaw + turn;
+            g.player.yaw = yaw - (yaw / 360.).round() * 360.;
+            g.tick(&mut c);
+        }
+    }
+    let now = g.course.as_ref().unwrap().attempt();
+    assert!(now.handed_over(), "{} at {:?}", now.text(), g.player.pos);
+    let shown = now.clock().unwrap();
+    drop(g); // waits for the file
+    let found = files(&dir.0.join("runs"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    let to = dir.0.join("garden.wosc");
+    let said = begin().export_run(&found[0], &to).unwrap();
+    let tape = Tape::decode(&fs::read(&to).unwrap()).unwrap();
+    assert_eq!(
+        (tape.map.name, tape.route),
+        (level, Route::stage(1).unwrap())
+    );
+    assert_eq!(shown, f64::from(tape.elapsed_ticks) * f64::from(0.015f32));
+    assert!(said.starts_with("exported route=stage1 "), "{said}");
+    #[cfg(feature = "checker")]
+    {
+        let mut checker = wosnext::checker::Checker::open(&paths::maps(), tape.map).unwrap();
+        let done = checker.verify(&tape).unwrap();
+        assert_eq!(
+            (done.elapsed_ticks, done.teleports),
+            (tape.elapsed_ticks, 1)
+        );
+        assert!(!wosnext::commands::MAPS[..5].contains(tape.map));
+    }
+}
+
 /// A run of a minute; then the game is gone from one moment to the next.
 #[test]
 #[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]

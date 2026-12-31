@@ -32,7 +32,9 @@ cargo build --release --locked --no-default-features --features checker
 ```
 
 Supply your own matching `surf_anubis.bsp` and `zones/local/surf_anubis.json`
-under that maps directory. `--bench` measures map load and a repeatable 8,000-tick
+under that maps directory, and the same two files for each other map you want
+to check: `surf_boreas`, `surf_demise`, `surf_tensor2`, `surf_null` and
+`surf_garden`. `--bench` measures map load and a repeatable 8,000-tick
 movement workload, **not** a completed route or server capacity. To compare two
 builds, run `--probe-trace /path/to/maps` on each and compare their stdout. Each
 line is a tick, pre/post map-event player fields (float bits in hex), then timer
@@ -58,11 +60,12 @@ A finished run from the regular recorder can be checked as well, also one with
 saves and rewinds in it, flown over several days:
 
 ```sh
-./target/release/wosnext --export-run runs/surf_anubis/NAME.run run.wosc
+./target/release/wosnext --export-run runs/surf_garden/NAME.run run.wosc
 ./target/release/wos-check maps run.wosc
 ```
 
-The new file holds only the commands that led to the finish, from the last
+That works for main and stage runs on all six maps, not for bonuses. The file
+says which map it is for. The new file holds only the commands that led to the finish, from the last
 restart on, in one unbroken line. It is written only if that line, flown in one
 go, gives the recorded run tick for tick. The command prints the route, the
 ticks and the number of parts the run was flown in. That number is a label, the
@@ -84,7 +87,7 @@ start-box run-up. Load time is reported separately; file I/O and decoding are
 not part of the replay measurement.
 
 For local batch processing, `wos-check --job-info` prints the protocol,
-revision, map and default byte limit. `wos-check --job MAPS FILE [MAX_TICKS]`
+revision, maps and default byte limit. `wos-check --job MAPS FILE [MAX_TICKS]`
 reads a private, immutable, seekable `.wosc` in chunks. The default is 60,000
 commands. An operator can opt into a limit of up to 960,000 commands (four
 hours including the start-box wait). This does not change the desktop capture

@@ -501,8 +501,8 @@ fn evenings(
     #[cfg(feature = "checker")]
     if name == "evenings" {
         use wosnext::{checker::Checker, commands::Tape};
-        let mut checker = Checker::open(&crate::paths::maps()).unwrap();
         let tape = Tape::decode(&bytes).unwrap();
+        let mut checker = Checker::open(&crate::paths::maps(), tape.map).unwrap();
         let done = checker.verify_observed(&tape, |i, _, p, course| {
             let now = (state(p), course.attempt().text());
             assert_eq!(now, one[i], "checked tick {i}");
