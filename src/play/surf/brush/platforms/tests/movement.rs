@@ -2,14 +2,12 @@
 //! Exercise the real player step with synthetic geometry and no native map.
 use super::{BoxSpec, Tri, world};
 use crate::play::{
-    Cmd, Player, motion_defaults,
+    Cmd, Player,
     surf::{Body, Event, Surf, ZERO},
 };
 
 fn command() -> Cmd {
-    let mut c = Cmd::default();
-    unsafe { motion_defaults(&mut c) };
-    c
+    Cmd::native_defaults()
 }
 
 fn course(tris: &[Tri], extra: &[BoxSpec]) -> Surf {

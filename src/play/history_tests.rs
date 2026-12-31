@@ -2,6 +2,84 @@
 // cargo test --offline --locked -j1 -- --ignored --test-threads=1 practice_
 use super::{Console, Game, Kind, MAP, MOVER};
 
+#[cfg(feature = "checker")]
+#[test]
+#[ignore = "requires local pinned Anubis BSP and zones, exclusive mover access"]
+fn desktop_and_checker_agree_from_main_and_stage_resets() -> crate::Result<()> {
+    use crate::{course::Course, maps, paths};
+    use wosnext::{
+        checker::Checker,
+        commands::{Input, Route, Tape},
+    };
+    let _guard = MOVER.lock().unwrap();
+    let level = "surf_anubis";
+    let points = maps::viewpoints(&maps::open(level)?)?;
+    let mut cases = vec![];
+    for route in [
+        Route::MAIN,
+        Route::stage(1)?,
+        Route::stage(2)?,
+        Route::stage(3)?,
+    ] {
+        let mut g = Game::new(MAP, None)?;
+        g.points = points.clone();
+        g.course = Some(Course::load(&paths::maps(), level)?);
+        g.place(0, route.start(), route != Route::MAIN)?;
+        assert!(route.at_start(g.course.as_ref().unwrap()));
+        let initial = g.player;
+        let mut console = Console::new(level, true);
+        let mut expected = vec![];
+        let mut inputs = vec![];
+        for i in 0..160 {
+            match i {
+                1 => console.run("+forward"),
+                24 => console.run("+jump;+moveright"),
+                35 => console.run("-jump;+duck;-moveright"),
+                52 => console.run("-duck;+left"),
+                70 => console.run("-left"),
+                _ => (),
+            }
+            let running = g.course.as_ref().unwrap().attempt().running();
+            let view = g.tick_with_view(&mut console).unwrap();
+            let now = g.course.as_ref().unwrap().attempt();
+            if running && !now.running() {
+                break;
+            }
+            inputs.push(Input::capture(view, &g.cmd)?);
+            expected.push((g.player, now.text(), now.kinds()));
+        }
+        assert!(expected.len() >= 50);
+        assert_ne!(expected.last().unwrap().0.pos, initial.pos);
+        drop(g);
+        let tape = Tape {
+            route,
+            inputs,
+            elapsed_ticks: 1,
+        };
+        cases.push((initial, expected, Tape::decode(&tape.encode()?)?));
+    }
+    let mut checker = Checker::open(&paths::maps())?;
+    for (initial, expected, tape) in cases {
+        assert_eq!(
+            checker.start_pose(tape.route)?,
+            initial,
+            "{} target and feet offset",
+            tape.route
+        );
+        let mut count = 0;
+        let result = checker.verify_observed(&tape, |i, _, player, course| {
+            assert_eq!(player, &expected[i].0, "player tick {i}");
+            assert_eq!(course.attempt().text(), expected[i].1, "timer tick {i}");
+            assert!(course.attempt().kinds() == expected[i].2);
+            count += 1;
+            Ok(())
+        });
+        assert_eq!(count, expected.len());
+        assert_eq!(result.unwrap_err().to_string(), "unfinished route");
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
 fn prestrafe_waits_for_real_takeoff_and_keeps_the_launch_command() {
@@ -176,7 +254,10 @@ fn held_turn_does_not_slide_a_teleport_destination() {
     // Only the following tick may interpolate the still-held key again.
     for (ms, yaw, shown) in [(20, 0., 0.), (35, 3., 1.)] {
         q.frame(ms * 1_000_000, &mut c, &mut g, false, |g, c| {
-            g.tick(c);
+            let view = g.tick_with_view(c).unwrap();
+            // Input to the teleport tick is the turned 15-degree view, not
+            // the landing pose copied into g.prev for rendering.
+            assert!((view[1] - if ms == 20 { 15. } else { 3. }).abs() < 0.0001);
             true
         });
         assert_eq!(g.player.teleports, 1);
@@ -194,7 +275,7 @@ fn practice_timer_restores_route_and_attempt() {
         let files = maps::open(level)?;
         let mut g = Game::new("../WOS-Client/ftesurf/maps/surf_garden.bsp", None)?;
         g.points = maps::viewpoints(&files)?;
-        g.course = Some(Course::load(level)?);
+        g.course = Some(Course::load(&crate::paths::maps(), level)?);
         g.enable_history()?;
         g.saves.live();
         let mut c = Console::new(level, true);

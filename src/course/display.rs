@@ -3,7 +3,7 @@
 use super::{Course, Kind, Phase};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Display {
+pub struct Display {
     pub elapsed_ms: u64,
     pub stage_ms: Option<u64>,
     pub stage: usize,
@@ -18,7 +18,7 @@ pub(crate) struct Display {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Zone {
+pub enum Zone {
     Start,
     Stage,
     Checkpoint,
@@ -30,7 +30,7 @@ fn ms(s: f64) -> u64 {
 }
 
 impl Course {
-    pub(crate) fn display(&self, split_seconds: f32) -> Display {
+    pub fn display(&self, split_seconds: f32) -> Display {
         let r = &self.run;
         let route = &self.tracks[r.track];
         let split = r
@@ -69,7 +69,7 @@ impl Course {
 
     // Visit the actual collision rings. Alternate checkpoint polygons are
     // distinct volumes of the same gate; neither convexify nor join them.
-    pub(crate) fn outlines(&self, mut emit: impl FnMut(Zone, bool, &[[f32; 2]], [f32; 2])) {
+    pub fn outlines(&self, mut emit: impl FnMut(Zone, bool, &[[f32; 2]], [f32; 2])) {
         for (index, track) in self.tracks.iter().enumerate() {
             let mut push = |kind, region: &super::region::Region| {
                 let (points, z) = region.outline();

@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Decoder for pinned local v1 documents, not a general JSON reader.
 use super::region::Region;
-use crate::{
-    pack::{Result, bounded, check, hash},
-    scene::V,
-};
+use crate::{Result, V, bounded, check, hash};
+use std::path::Path;
 
 pub(super) struct Start {
     pub region: Region,
@@ -34,7 +32,7 @@ pub(super) struct Track {
     pub ends: Vec<Region>,
 }
 
-pub(super) fn load(name: &str) -> Result<(f32, Vec<Track>)> {
+pub(super) fn load(maps: &Path, name: &str) -> Result<(f32, Vec<Track>)> {
     // Null and Garden omit maxVelocity. Pin the former's map_surf_null.cfg
     // override and the latter's default surf cap; never execute map configs.
     let (digest, cap, stages, gates, bonus_gates): (_, _, _, _, &[usize]) = match name {
@@ -82,7 +80,7 @@ pub(super) fn load(name: &str) -> Result<(f32, Vec<Track>)> {
         ),
         _ => return Err("no pinned practice course for this map".into()),
     };
-    let path = crate::paths::maps().join(format!("zones/local/{name}.json"));
+    let path = maps.join(format!("zones/local/{name}.json"));
     let mut bytes = bounded(&path, 16 * 1024).map_err(|e| format!("{}: {e}", path.display()))?;
     check(
         hash(&bytes) == digest,

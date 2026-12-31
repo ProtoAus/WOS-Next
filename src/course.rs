@@ -2,14 +2,16 @@
 //! Offline practice subset of WOS 67031a31 sv_timer.qc. One sample per local
 //! movement step, not a server clock, ranked run, evidence or PB submission.
 mod display;
-#[cfg(test)]
-pub(crate) mod display_tests;
+// The desktop's tests also build synthetic courses from these fixtures.
+#[cfg(any(test, feature = "desktop"))]
+#[doc(hidden)]
+pub mod display_tests;
 mod region;
 mod saved;
 mod zones;
-pub(crate) use display::{Display, Zone};
+pub use display::{Display, Zone};
 
-use crate::{pack::Result, play::Player, scene::V};
+use crate::{Result, V, simulation::Player};
 use std::fmt::Write;
 use zones::Track;
 
@@ -55,7 +57,7 @@ impl StageClock {
 
 /// What a time is worth. Worse kinds come later.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Kind {
+pub enum Kind {
     #[default]
     Clean,
     /// Flown on from a save or a rewind: a time of its own kind.
@@ -65,7 +67,7 @@ pub(crate) enum Kind {
 }
 
 #[derive(Default, Clone, Copy)]
-pub(crate) struct Attempt {
+pub struct Attempt {
     phase: Phase,
     track: usize,
     segment: usize,
@@ -93,9 +95,9 @@ pub struct Course {
 }
 
 impl Course {
-    /// Resolve only reviewed local files, relative to the WOS-Next root.
-    pub fn load(name: &str) -> Result<Self> {
-        let (cap, tracks) = zones::load(name)?;
+    /// Resolve only reviewed local files, relative to the maps directory.
+    pub fn load(maps: &std::path::Path, name: &str) -> Result<Self> {
+        let (cap, tracks) = zones::load(maps, name)?;
         Ok(Self {
             tracks,
             cap,
@@ -123,19 +125,24 @@ impl Course {
 
     // Only per-run progress is mutable. Geometry and track indices stay with
     // this loaded course; practice snapshots cannot outlive their game.
-    pub(crate) fn progress(&self) -> (usize, bool) {
+    pub fn progress(&self) -> (usize, bool) {
         (
             self.run.segment,
             matches!(self.run.phase, Phase::Handover | Phase::Finished),
         )
     }
 
-    pub(crate) fn attempt(&self) -> Attempt {
+    pub fn attempt(&self) -> Attempt {
         self.run
     }
 
-    pub(crate) fn restore(&mut self, attempt: Attempt) {
+    /// Reject a snapshot from a different layout before any indexing.
+    pub fn restore(&mut self, attempt: Attempt) -> bool {
+        if !self.fits(&attempt) {
+            return false;
+        }
         self.run = attempt;
+        true
     }
 
     /// Use in the mover command, not as a second post-move velocity clamp.
@@ -200,14 +207,14 @@ impl Course {
         }
     }
 
-    pub(crate) fn energy_floor(&self, track: usize, segment: usize) -> Option<f32> {
+    pub fn energy_floor(&self, track: usize, segment: usize) -> Option<f32> {
         let region = &self.tracks.get(track)?.starts.get(segment)?.region;
         Some(region.outline().1[0])
     }
 
     // HUD_UpdateAnchor samples the feet, not a swept timer contact. Only
     // an idle START (not a STAGE) also rebases the grounded jump reference.
-    pub(crate) fn energy_zone(&self, feet: V) -> Option<(f32, bool)> {
+    pub fn energy_zone(&self, feet: V) -> Option<(f32, bool)> {
         let (track, segment) = self.occupied(feet)?;
         Some((
             self.energy_floor(track, segment)?,

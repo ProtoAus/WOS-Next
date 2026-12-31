@@ -8,17 +8,15 @@ pub use embedded::{fetch_embedded, index_zip, unpack as read_embedded};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{CStr, c_char},
-    fs::{self, File},
-    io::Read,
+    fs,
     path::Path,
 };
 #[cfg(test)]
 pub const MAP: &str = "../WOS-Client/ftesurf/maps/surf_anubis.bsp";
-pub(crate) const BSP_HASH: &str =
-    "421fe7f8c75dd7038b692aae5d3d5c51416bef626b88bb0f30d7329326d0a5fd";
+pub(crate) use wosnext::commands::BSP_HASH;
 const CACHE: &str = "cache/surf_anubis.wos";
 const PACK_HASH: &str = "bc89e6baad190d5700a4d4481ab6194afe800cd309699067f9de29126e1bed73";
-pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub use wosnext::{Result, bounded, check, digest, hash};
 pub type Files = BTreeMap<String, Vec<u8>>;
 unsafe extern "C" {
     fn expand_lump(bytes: *const u8, size: usize, out: *mut u8, wanted: usize) -> i32;
@@ -28,17 +26,6 @@ unsafe extern "C" {
         out: *mut std::ffi::c_void,
         push: unsafe extern "C" fn(*mut std::ffi::c_void, *const c_char, *const u8, usize),
     ) -> i32;
-}
-pub(crate) use crate::sha256::sha256 as digest;
-pub(crate) fn hash(bytes: &[u8]) -> String {
-    digest(bytes).iter().map(|x| format!("{x:02x}")).collect()
-}
-pub fn check(b: bool, why: &str) -> Result<()> {
-    if b {
-        Ok(())
-    } else {
-        Err(why.to_owned().into())
-    }
 }
 pub trait Bytes {
     fn span(&self, off: usize, n: usize) -> Result<&[u8]>;
@@ -82,14 +69,6 @@ pub fn key(s: &str) -> String {
         .replace("//", "/")
         .replace('\u{fffd}', "_")
         .to_ascii_lowercase()
-}
-pub(crate) fn bounded(path: impl AsRef<Path>, limit: usize) -> Result<Vec<u8>> {
-    let mut v = vec![];
-    File::open(path)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut v)?;
-    check(v.len() <= limit, "oversize file")?;
-    Ok(v)
 }
 unsafe extern "C" fn collect(
     files: *mut std::ffi::c_void,

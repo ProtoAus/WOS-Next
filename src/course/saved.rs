@@ -7,7 +7,7 @@ use std::fmt::Write;
 const LONGEST: f64 = 1e7;
 
 impl Kind {
-    pub(crate) fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         match text {
             "0" => Some(Self::Clean),
             "1" => Some(Self::Segmented),
@@ -18,7 +18,7 @@ impl Kind {
 }
 
 impl Attempt {
-    pub(crate) fn text(&self) -> String {
+    pub fn text(&self) -> String {
         let phase = match self.phase {
             Phase::Idle => "idle",
             Phase::Armed => "armed",
@@ -49,7 +49,7 @@ impl Attempt {
         out
     }
 
-    pub(crate) fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         let f = text.split(' ').collect::<Vec<_>>();
         let [
             phase,
@@ -91,7 +91,8 @@ impl Attempt {
                 _ => return None,
             },
             track: track.parse().ok()?,
-            segment: segment.parse().ok()?,
+            // The public leg number and a handover both add one.
+            segment: segment.parse().ok().filter(|&s| s < usize::MAX)?,
             stage_only: flag(stage_only)?,
             jumped: flag(jumped)?,
             elapsed: time(elapsed)?,
@@ -110,17 +111,17 @@ impl Attempt {
     }
 
     /// Of the run, and of the stage it is on.
-    pub(crate) fn kinds(&self) -> [Kind; 2] {
+    pub fn kinds(&self) -> [Kind; 2] {
         [self.kind, self.stage_kind]
     }
 
-    pub(crate) fn of(mut self, kinds: [Kind; 2]) -> Self {
+    pub fn of(mut self, kinds: [Kind; 2]) -> Self {
         [self.kind, self.stage_kind] = kinds;
         self
     }
 
     /// The stage of a full run that this tick completed: its number and time.
-    pub(crate) fn stage_done(&self, before: &Self) -> Option<(usize, f64)> {
+    pub fn stage_done(&self, before: &Self) -> Option<(usize, f64)> {
         let full = !self.stage_only && self.track == 0 && before.phase == Phase::Running;
         let on = full && !before.stage_only && self.segment == before.segment + 1;
         let end = full && self.over() && self.segment > 0;
@@ -135,7 +136,7 @@ impl Attempt {
     }
 
     /// In a stage's start, before its own clock runs.
-    pub(crate) fn stage_waits(&self) -> bool {
+    pub fn stage_waits(&self) -> bool {
         self.segment > 0
             && !self.stage_only
             && self.phase == Phase::Running
@@ -143,72 +144,72 @@ impl Attempt {
     }
 
     /// A stage flown on its own is done, the next one waits.
-    pub(crate) fn handed_over(&self) -> bool {
+    pub fn handed_over(&self) -> bool {
         self.phase == Phase::Handover
     }
 
-    pub(crate) fn running(&self) -> bool {
+    pub fn running(&self) -> bool {
         self.phase == Phase::Running
     }
 
     /// The run clock, once a run has started.
-    pub(crate) fn clock(&self) -> Option<f64> {
+    pub fn clock(&self) -> Option<f64> {
         (!matches!(self.phase, Phase::Idle | Phase::Armed)).then_some(self.elapsed)
     }
 
-    pub(crate) fn over(&self) -> bool {
+    pub fn over(&self) -> bool {
         self.phase == Phase::Finished
     }
 
     /// One stage or bonus on its own, not the whole course.
-    pub(crate) fn single(&self) -> bool {
+    pub fn single(&self) -> bool {
         self.stage_only
     }
 
     /// Bonus number (0 = main) and stage, both as players count them.
-    pub(crate) fn leg(&self) -> (usize, usize) {
+    pub fn leg(&self) -> (usize, usize) {
         (self.track, self.segment + 1)
     }
 }
 
 impl Course {
     /// Indices from a file must name parts of this course.
-    pub(crate) fn fits(&self, a: &Attempt) -> bool {
+    pub fn fits(&self, a: &Attempt) -> bool {
         self.tracks.get(a.track).is_some_and(|t| {
             let next = a.segment + usize::from(a.phase == Phase::Handover);
             next < t.starts.len() && a.gates <= t.checkpoints.len()
         })
     }
 
-    pub(crate) fn staged(&self) -> bool {
+    pub fn staged(&self) -> bool {
         self.tracks[0].starts.len() > 1
     }
 
     /// From here on this run is worth no more than that.
-    pub(crate) fn at_best(&mut self, kind: Kind) {
+    pub fn at_best(&mut self, kind: Kind) {
         let r = &mut self.run;
         r.kind = r.kind.max(kind);
         r.stage_kind = r.stage_kind.max(kind);
     }
 
     /// Over the line of a stage, a bonus or the course, and it has a time.
-    pub(crate) fn finished(&self) -> bool {
+    pub fn finished(&self) -> bool {
         matches!(self.run.phase, Phase::Handover | Phase::Finished)
             && self.run.kind != Kind::Practice
     }
 
     /// In a start zone, before its clock runs.
-    pub(crate) fn armed(&self) -> bool {
+    pub fn armed(&self) -> bool {
         self.run.phase == Phase::Armed
     }
 
     /// Waiting for a start that would count: nothing of a run has happened yet.
-    pub(crate) fn waiting(&self) -> bool {
+    pub fn waiting(&self) -> bool {
         self.armed() && self.run.kind == Kind::Clean
     }
 
     /// Main, stages and bonuses as (track, stage), stage 0 for a whole track.
-    pub(crate) fn legs(&self) -> Vec<(usize, usize)> {
+    pub fn legs(&self) -> Vec<(usize, usize)> {
         let stages = self.tracks[0].starts.len();
         let stages = if stages > 1 { stages } else { 0 };
         [(0, 0)]

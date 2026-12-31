@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 mod audio;
+mod capture;
 mod console;
-mod course;
 #[cfg(feature = "goose")]
 mod goose;
 mod input;
@@ -15,7 +15,6 @@ mod paths;
 mod play;
 mod replay;
 mod scene;
-mod sha256;
 mod telemetry;
 mod transition;
 mod ui;
@@ -26,6 +25,7 @@ use std::{
     fs,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use wosnext::course;
 fn opt<'a>(args: &'a [String], k: &str) -> Option<&'a str> {
     args.iter()
         .position(|x| x == k)
@@ -56,6 +56,7 @@ fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     paths::init(&mut args)?;
     let has = |k: &str| args.iter().any(|a| a == k);
+    let capture = capture::Request::parse(&args)?;
     paths::prepare()?;
     let profile_load = has("--load-profile");
     let threads = if has("--load-threads") {
@@ -205,6 +206,12 @@ fn run() -> Result<()> {
     let mode = transition::Mode::select(&level, has("--preview"), has("--practice"))?;
     let practice = mode == transition::Mode::Practice;
     let playable = mode != transition::Mode::Preview;
+    if capture.is_some() {
+        check(
+            anubis && practice,
+            "capture requires surf_anubis --practice",
+        )?;
+    }
     let diagnostics = [
         "--commands",
         "--help",
@@ -242,7 +249,7 @@ fn run() -> Result<()> {
     }
     if has("--help") {
         println!(
-            "Run without a map to open the picker. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
+            "Run without a map to open the picker. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
         );
         return Ok(());
     }
@@ -321,6 +328,10 @@ fn run() -> Result<()> {
     let motion_start = Instant::now();
     let spawn = setup.stage(bsp)?;
     let mut g = setup.spawn(spawn, &mut c);
+    let mut recording = capture
+        .map(|request| capture::Recorder::start(request, &mut g, &mut c))
+        .transpose()?
+        .unwrap_or_default();
     if profile_load {
         eprintln!(
             "load_motion_ms {:.3}",
@@ -581,13 +592,14 @@ fn run() -> Result<()> {
                 r.apply(ri, g);
                 ri += 1;
             } else {
-                g.tick(c);
+                recording.tick(g, c);
             }
             if let Some(audio) = &mut sound {
                 audio.tick(g, progress);
             }
             true
         });
+        recording.poll(&mut c);
         g.new_times(&mut c);
         // The hand on the mouse, in degrees: the player's, or in a replay the
         // recorded one.
@@ -637,6 +649,7 @@ fn run() -> Result<()> {
                     // All fallible stages succeeded. Retire the old mover
                     // before activating the new one, keeping device state.
                     let gamepad = std::mem::take(&mut g.gamepad);
+                    recording.finish(&mut c);
                     g.leave_map();
                     drop(g);
                     display_start = switching;
@@ -891,6 +904,7 @@ fn run() -> Result<()> {
             (first - start).as_secs_f64() * 1000.
         );
     }
+    recording.finish(&mut c);
     g.leave_map();
     c.finish_history();
     if c.dirty && !has("--factory") {

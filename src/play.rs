@@ -15,30 +15,8 @@ pub mod saves;
 pub(crate) static MOVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(crate) mod surf;
 pub mod watch;
-#[repr(C)]
-#[derive(Default, Copy, Clone, Debug)]
-pub struct Player {
-    pub pos: V,
-    pub vel: V,
-    pub pitch: f32,
-    pub yaw: f32,
-    pub grounded: i32,
-    pub ducked: i32,
-    pub eye: f32,
-    pub normal: V,
-    pub incoming: V,
-    pub boarding: i32,
-    pub teleports: i32,
-}
-impl Player {
-    fn mechanical_energy(&self, gravity: f32) -> f32 {
-        self.pos[2] + dot(self.vel, self.vel) / (2. * gravity.max(1.))
-    }
-    pub fn speed(&self) -> f32 {
-        let [x, y, _] = self.vel;
-        (x * x + y * y).sqrt()
-    }
-}
+pub use wosnext::simulation::{Cmd, Player};
+
 /// What must stand at its default for a time to count.
 const RULES: [&str; 7] = [
     "host_timescale",
@@ -59,27 +37,6 @@ pub fn turn(p: &mut Player, [dx, dy]: [f32; 2], [sensitivity, yaw, pitch]: [f32;
     p.pitch = (p.pitch + dy * sensitivity * pitch).clamp(-89., 89.);
 }
 
-#[repr(C)]
-#[derive(Default, Copy, Clone)]
-pub struct Cmd {
-    pub dt: f32,
-    pub forward: f32,
-    pub side: f32,
-    pub up: f32,
-    pub jump: i32,
-    pub duck: i32,
-    pub walk: i32,
-    pub noclip: i32,
-    pub version: i32,
-    pub gravity: f32,
-    pub airaccelerate: f32,
-    pub accelerate: f32,
-    pub friction: f32,
-    pub stopspeed: f32,
-    pub maxspeed: f32,
-    pub maxvelocity: f32,
-    pub noclipspeed: f32,
-}
 unsafe extern "C" {
     fn motion_prepare(bytes: *mut u8, size: usize) -> *mut c_void;
     fn motion_discard(candidate: *mut c_void);
@@ -87,9 +44,7 @@ unsafe extern "C" {
     fn motion_shutdown();
     fn motion_ramp_normal(normal: *mut f32);
     fn motion_contacts(out: *mut i32, capacity: i32) -> i32;
-    fn motion_defaults(c: *mut Cmd);
     fn motion_restart(p: *mut Player);
-    fn motion_step_observed(p: *mut Player, c: *const Cmd, before: *mut Player) -> i32;
 }
 #[derive(Default, Clone, Copy)]
 pub struct Board {
@@ -139,6 +94,9 @@ pub struct Game {
     // Presentation-only, never restored from a practice slot. A new state
     // can have the same simulation tick number as the one it replaced.
     pub hud_revision: u64,
+    /// Only a real course restart, never a practice save or rewind, can
+    /// re-arm an interrupted input capture. Record its exact boundary.
+    pub(crate) course_reset: Option<u64>,
     pub(crate) strafe_epoch: u64,
     pub(crate) render_alpha: f32,
     // Only a live input tick has a key-turn increment. Replays supply absolute angles.
@@ -224,8 +182,7 @@ impl Game {
     }
     pub fn spawn(mut spawn: Spawn) -> Self {
         let viewer = spawn.viewer;
-        let mut c = Cmd::default();
-        unsafe { motion_defaults(&mut c) };
+        let c = Cmd::native_defaults();
         let mut p = Player::default();
         if let Some((pos, angles)) = viewer {
             p.pos = pos;
@@ -260,6 +217,7 @@ impl Game {
             valid_ride: false,
             ticks: 0,
             hud_revision: 0,
+            course_reset: None,
             strafe_epoch: 0,
             render_alpha: 0.,
             live_turn: Some(0.),
@@ -329,15 +287,14 @@ impl Game {
         } else {
             unsafe { motion_restart(&mut self.player) }
             if let Some(course) = self.course.as_mut() {
+                self.course_reset = None;
                 if let Some((_, pos, angles)) = self
                     .points
                     .iter()
                     .find(|(n, ..)| n.eq_ignore_ascii_case(course.current_target()))
                 {
-                    self.player.pos = *pos;
-                    self.player.pos[2] += 1.;
-                    self.player.yaw = angles[1];
-                    self.player.pitch = angles[0];
+                    self.player.at_destination(*pos, angles[0], angles[1]);
+                    self.course_reset = Some(self.hud_revision);
                 }
                 course.restart();
                 course.write_label(&mut self.course_label);
@@ -761,9 +718,15 @@ impl Game {
         c.dx = 0.;
         c.dy = 0.;
     }
+    #[cfg(test)]
     pub fn tick(&mut self, c: &mut Console) {
+        self.tick_with_view(c);
+    }
+    /// Sample the actual movement view. `prev` is render history and may
+    /// already have been replaced by the landing pose on a teleport tick.
+    pub fn tick_with_view(&mut self, c: &mut Console) -> Option<[f32; 2]> {
         if self.watching() || self.parked(c) {
-            return;
+            return None;
         }
         self.record_boundary();
         let held = |k: &str| c.down(k) as i32;
@@ -812,6 +775,7 @@ impl Game {
             course.at_best(Kind::Practice);
         }
         self.record_tick(&cmd, c);
+        let view = [self.player.pitch, self.player.yaw];
         let teleports = self.player.teleports;
         // Keep the launch command intact. Only the live digital input for
         // subsequent ticks changes; stick axes and replay commands do not.
@@ -825,6 +789,7 @@ impl Game {
         } else {
             0.
         });
+        Some(view)
     }
     pub fn step(&mut self, cmd: Cmd) {
         self.step_observed(cmd, None, false);
@@ -860,23 +825,21 @@ impl Game {
             return false;
         }
         let jumped = if let Some(world) = &mut self.surf {
-            world.step(&mut self.player, cmd, before)
+            debug_assert!(self.course.is_none());
+            world.step(&mut self.player, cmd, before) && cmd.noclip == 0
         } else {
-            let out = before.map_or(std::ptr::null_mut(), std::ptr::from_mut);
-            unsafe { motion_step_observed(&mut self.player, &self.cmd, out) != 0 }
+            // Game owns the active native map until a switch or drop.
+            unsafe {
+                wosnext::simulation::step(&mut self.player, &cmd, self.course.as_mut(), before)
+            }
         };
-        let first_jump = jumped
-            && cmd.noclip == 0
-            && match &mut self.course {
-                Some(course) => course.first_jump(self.prev.pos),
-                None => !std::mem::replace(&mut self.free_jumped, true),
-            };
+        let first_jump =
+            jumped && (self.course.is_some() || !std::mem::replace(&mut self.free_jumped, true));
         let p = self.player;
         let dt = self.cmd.dt;
-        if self.cmd.noclip == 0
-            && let Some(course) = self.course.as_mut()
+        if cmd.noclip == 0
+            && let Some(course) = &self.course
         {
-            course.tick(&self.prev, &p, dt);
             course.write_label(&mut self.course_label);
         }
         // HUD_EnergyRef: a large discontinuity starts a new local zero;

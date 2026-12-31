@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! WOS sh_zones.qc: a filled ring extruded vertically. Some ends are concave.
-use crate::{
-    pack::{Result, check},
-    scene::V,
-};
+use crate::{Result, V, check};
 
 type Point = [f32; 2];
 

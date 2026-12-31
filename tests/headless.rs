@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Exercise the real command-line boundary. No map, rendering or user data.
+#![cfg(feature = "checker")]
+use std::{fs, process::Command};
+use wosnext::{
+    commands::{Input, MAX_BYTES, Route, Tape},
+    simulation::Cmd,
+};
+
+#[cfg(feature = "desktop")]
+#[test]
+fn desktop_does_not_skip_capture_validation_in_diagnostic_modes() {
+    let root = std::env::temp_dir().join(format!("wos-capture-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for (args, reason) in [
+        ("--maps --capture-stage 4 out.wosc", "expected Anubis stage"),
+        (
+            "--capture-stage 2 out.wosc --capture-main x.wosc",
+            "only one capture route",
+        ),
+        (
+            "--capture-stage 2 out.wosc --materials",
+            "cannot combine capture",
+        ),
+        (
+            "--frames 2 --capture-main logs/frame-ms.txt",
+            "must end in .wosc",
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_wosnext"))
+            .current_dir(&root)
+            .args(args.split_whitespace())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args}");
+        let message = String::from_utf8(out.stderr).unwrap();
+        assert!(message.contains(reason), "{args}: {message}");
+    }
+    fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn rejects_bad_input_before_map_access() {
+    let root = std::env::temp_dir().join(format!("wos-check-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("test.wosc");
+    let run = |reason: &str| {
+        for mode in [None, Some("--bench"), Some("--trace")] {
+            let out = Command::new(env!("CARGO_BIN_EXE_wos-check"))
+                .current_dir(&root)
+                .args(mode)
+                .arg("no-maps")
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1));
+            assert!(out.stdout.is_empty());
+            let msg = String::from_utf8(out.stderr).unwrap();
+            assert!(msg.contains(reason), "{mode:?}: {msg}");
+        }
+    };
+    let mut bytes = Tape {
+        route: Route::stage(2).unwrap(),
+        inputs: vec![Input::capture([0.; 2], &Cmd::default()).unwrap(); 3],
+        elapsed_ticks: 1,
+    }
+    .encode()
+    .unwrap();
+    fs::write(&path, &bytes).unwrap();
+    run("surf_anubis.json"); // Structurally valid: tries the pinned course.
+    bytes[36] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    run("damaged recording");
+    fs::write(&path, b"not a run").unwrap();
+    run("invalid recording length");
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(MAX_BYTES as u64 + 1)
+        .unwrap();
+    run("oversize file");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(root).unwrap();
+}

@@ -478,6 +478,121 @@ impl Drop for Folder {
 
 #[test]
 #[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
+fn main_capture_saves_once_without_overwriting_or_splicing() {
+    use crate::capture::{Recorder, Request};
+    use wosnext::commands::{Route, Tape};
+    let _guard = MOVER.lock().unwrap();
+    let dir = Folder::new("capture");
+    let path = dir.0.join("hall.wosc");
+    let mut g = game();
+    let mut c = Console::new("surf_anubis", false);
+    c.run("+forward");
+    let request = || Request {
+        path: path.clone(),
+        route: Route::MAIN,
+    };
+    g.ticks = 0;
+    let mut recording = Recorder::start(request(), &mut g, &mut c).unwrap();
+    // A disallowed time scale before departure cannot become a clean input
+    // prefix when the course re-arms. No saving until a canonical restart.
+    c.run("host_timescale 0.5");
+    recording.tick(&mut g, &mut c);
+    c.run("host_timescale 1");
+    for _ in 0..200 {
+        recording.tick(&mut g, &mut c);
+    }
+    assert!(!path.exists());
+    g.place(0, 1, false).unwrap();
+    for _ in 0..35 {
+        recording.tick(&mut g, &mut c);
+    }
+    g.restart();
+    let mut finish = None;
+    for tick in 1..=200 {
+        recording.tick(&mut g, &mut c);
+        if g.course.as_ref().unwrap().finished() {
+            finish.get_or_insert(tick);
+        }
+    }
+    // Simulate an error return before normal shutdown gets to finish().
+    drop(recording);
+    let bytes = fs::read(&path).unwrap();
+    let tape = Tape::decode(&bytes).unwrap();
+    assert_eq!(tape.inputs.len(), finish.unwrap());
+    assert!(tape.elapsed_ticks > 0);
+    assert_eq!(tape.route, Route::MAIN);
+    assert!(Recorder::start(request(), &mut g, &mut c).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    // A stage recorder stops on the handover even if the next stage is
+    // already flying by the time the background write completes.
+    let out = dir.0.join("stage.wosc");
+    let route = Route::stage(1).unwrap();
+    g.ticks = 0;
+    let mut stage = Recorder::start(
+        Request {
+            path: out.clone(),
+            route,
+        },
+        &mut g,
+        &mut c,
+    )
+    .unwrap();
+    let mut handover = None;
+    for tick in 1..=200 {
+        stage.tick(&mut g, &mut c);
+        if g.course.as_ref().unwrap().attempt().handed_over() {
+            handover.get_or_insert(tick);
+        }
+    }
+    stage.finish(&mut c);
+    let stage = Tape::decode(&fs::read(out).unwrap()).unwrap();
+    assert_eq!(stage.route, route);
+    assert_eq!(stage.inputs.len(), handover.unwrap());
+
+    // An active main in stage 2 keeps its main clock on an ordinary stage 2
+    // retry. The recovery command must still give a fresh standalone stage.
+    let out = dir.0.join("last.wosc");
+    let route = Route::stage(2).unwrap();
+    g.ticks = 0;
+    let mut last = Recorder::start(
+        Request {
+            path: out.clone(),
+            route,
+        },
+        &mut g,
+        &mut c,
+    )
+    .unwrap();
+    g.place(0, 1, false).unwrap();
+    for _ in 0..200 {
+        last.tick(&mut g, &mut c);
+        if g.course.as_ref().unwrap().attempt().leg() == (0, 2) {
+            break;
+        }
+    }
+    let a = g.course.as_ref().unwrap().attempt();
+    assert!(a.running() && !a.single() && a.leg() == (0, 2));
+    c.run("stage 2");
+    g.actions(&mut c);
+    assert!(!g.course.as_ref().unwrap().attempt().single());
+    c.run("main; stage 2");
+    g.actions(&mut c);
+    assert!(route.at_start(g.course.as_ref().unwrap()));
+    let mut done = None;
+    for tick in 1..=200 {
+        last.tick(&mut g, &mut c);
+        if g.course.as_ref().unwrap().finished() {
+            done.get_or_insert(tick);
+        }
+    }
+    last.finish(&mut c);
+    let stage = Tape::decode(&fs::read(out).unwrap()).unwrap();
+    assert_eq!(stage.route, route);
+    assert_eq!(stage.inputs.len(), done.unwrap());
+}
+
+#[test]
+#[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
 fn practice_recorded_runs_play_again_exactly() {
     let _guard = MOVER.lock().unwrap();
     let dir = Folder::new("runs");
@@ -895,7 +1010,7 @@ fn practice_recorded_tries_match_on_every_course() {
         let path = maps::find(level).unwrap().1;
         let mut g = Game::new(path.to_str().unwrap(), None).unwrap();
         g.points = maps::viewpoints(&files).unwrap();
-        g.course = Some(Course::load(level).unwrap());
+        g.course = Some(Course::load(&crate::paths::maps(), level).unwrap());
         g.saves.open_in(level, &dir.0);
         g.enable_history().unwrap();
         g.record.snap_every = Some(8);

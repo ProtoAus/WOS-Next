@@ -1116,29 +1116,7 @@ static void BIH_TestBoxInPatch (struct bihtrace_s *fte_restrict tr, q2cbrush_t *
 	tr->trace.contents = brush->contents;
 }
 
-#include <emmintrin.h>
-#define BIH_SIMD_CLIP
-static inline __m128 BIH_WalkLoad3(const vec3_t v)
-{
-	return _mm_setr_ps(v[0], v[1], v[2], v[0]);
-}
-static inline void BIH_WalkClip3(const struct bihtrace_s *tr, const struct bihbox_s *move, float nearfrac, float farfrac, struct bihbox_s *out)
-{
-	const __m128 start = BIH_WalkLoad3(tr->startpos), dir = BIH_WalkLoad3(tr->totalmove);
-	const __m128 expand = BIH_WalkLoad3(tr->expand);
-	const __m128 nearpt = _mm_add_ps(start, _mm_mul_ps(_mm_set1_ps(nearfrac), dir));
-	const __m128 farpt = _mm_add_ps(start, _mm_mul_ps(_mm_set1_ps(farfrac), dir));
-	// Select the second operand on ties or unordered inputs, just like the original comparisons.
-	const __m128 lo = _mm_max_ps(BIH_WalkLoad3(move->min), _mm_sub_ps(_mm_min_ps(farpt, nearpt), expand));
-	const __m128 hi = _mm_min_ps(BIH_WalkLoad3(move->max), _mm_add_ps(_mm_max_ps(nearpt, farpt), expand));
-	memcpy(out->min, &lo, sizeof(vec3_t));
-	memcpy(out->max, &hi, sizeof(vec3_t));
-}
-
-static inline void BIH_WalkClip(const struct bihtrace_s *tr, const struct bihbox_s *move, float nearfrac, float farfrac, struct bihbox_s *out)
-{
-	BIH_WalkClip3(tr, move, nearfrac, farfrac, out);
-}
+#include "walk_clip.h"
 
 __attribute__((noinline))	//its trace_t and saved registers are not the walk's
 static void BIH_TraceModel (struct bihtrace_s *fte_restrict tr, const struct bihnode_s *fte_restrict node)

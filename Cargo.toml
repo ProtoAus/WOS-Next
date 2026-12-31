@@ -4,10 +4,24 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-2.0-or-later"
 publish = false
+default-run = "wosnext"
 
 [features]
+default = ["desktop"]
+desktop = []
+checker = []
 # Ahead-of-time native loader kernels only. No compiler needed by default.
-goose = []
+goose = ["desktop"]
+
+[[bin]]
+name = "wosnext"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "wos-check"
+path = "src/bin/wos-check.rs"
+required-features = ["checker"]
 
 [profile.release]
 debug = 1

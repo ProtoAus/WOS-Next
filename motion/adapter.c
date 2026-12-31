@@ -3,6 +3,10 @@
 #include "local.h"
 #include "tick.h"
 
+// Keep the Rust/C boundary explicit on LP64 and LLP64 alike.
+_Static_assert(sizeof(Player) == 76 && offsetof(Player, teleports) == 72, "Player ABI");
+_Static_assert(sizeof(Cmd) == 68 && offsetof(Cmd, version) == 32, "Cmd ABI");
+
 static model_t *world;
 static uint64_t generation;
 
@@ -78,7 +82,7 @@ static int pinned(const qbyte *bytes, size_t n, const char *expected)
     return 1;
 }
 
-MotionMap *motion_prepare(uint8_t *bytes, size_t n)
+static MotionMap *prepare(uint8_t *bytes, size_t n, const char *required)
 {
     if (!bytes) return NULL;
     MotionMap *candidate = calloc(1, sizeof *candidate);
@@ -88,7 +92,8 @@ MotionMap *motion_prepare(uint8_t *bytes, size_t n)
     MotionMap *live = motion_context;
     motion_context = candidate;
     for (size_t i = 0; i < countof(pins); i++) {
-        if (n == pins[i].length && pinned(bytes, n, pins[i].sha256)) {
+        if (n == pins[i].length && (!required || !strcmp(required, pins[i].sha256)) &&
+            pinned(bytes, n, pins[i].sha256)) {
             candidate->world = motion_load_map(bytes, n, &pins[i].profile);
             break;
         }
@@ -99,6 +104,16 @@ MotionMap *motion_prepare(uint8_t *bytes, size_t n)
         return NULL;
     }
     return candidate;
+}
+
+MotionMap *motion_prepare(uint8_t *bytes, size_t n)
+{
+    return prepare(bytes, n, NULL);
+}
+
+MotionMap *motion_prepare_pinned(uint8_t *bytes, size_t n, const char *required)
+{
+    return required ? prepare(bytes, n, required) : NULL;
 }
 
 void motion_discard(MotionMap *candidate)

@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Shared movement and timer. No rendering, desktop paths, user settings or network.
+#[cfg(feature = "checker")]
+pub mod checker;
+pub mod commands;
+pub mod course;
+mod sha256;
+pub mod simulation;
+
+pub use sha256::sha256 as digest;
+use std::{fs::File, io::Read, path::Path};
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub type V = [f32; 3];
+
+pub fn check(b: bool, why: &str) -> Result<()> {
+    if b {
+        Ok(())
+    } else {
+        Err(why.to_owned().into())
+    }
+}
+
+pub fn hash(bytes: &[u8]) -> String {
+    digest(bytes).iter().map(|x| format!("{x:02x}")).collect()
+}
+
+pub fn bounded(path: impl AsRef<Path>, limit: usize) -> Result<Vec<u8>> {
+    let mut v = vec![];
+    File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut v)?;
+    check(v.len() <= limit, "oversize file")?;
+    Ok(v)
+}

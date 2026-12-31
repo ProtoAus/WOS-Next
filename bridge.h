@@ -22,10 +22,14 @@ typedef struct {
 // exactly once: discard keeps the live map, activate replaces it and its slots.
 typedef struct MotionMap MotionMap;
 MotionMap *motion_prepare(uint8_t *bytes, size_t n);
+// Require a particular existing map pin; never accept a new pin from input.
+MotionMap *motion_prepare_pinned(uint8_t *bytes, size_t n, const char *sha256);
 void motion_discard(MotionMap *candidate);
 void motion_activate(MotionMap *candidate);
 int motion_init(const char *file); // absolute path, for standalone checks
 void motion_restart(Player *p);    // output at spawn, reset internal map state
+// Unmodified origin and pitch/yaw of exactly one named teleport destination.
+int motion_destination(const char *name, float pos[3], float angles[2]);
 void motion_pose(const Player *p); // reset the same way, but keep p and its posture
 // For recorded runs: what the mover carries from tick to tick besides p, in the
 // order of motion_start(). 0 while a trigger still has something to pay out.

@@ -87,7 +87,7 @@ fn inspect(id: &str, path: &Path) -> Result<String> {
             ("incomplete", "unsupported-map-version")
         } else if !zones {
             ("practice", "untimed")
-        } else if crate::course::Course::load(&canonical)
+        } else if crate::course::Course::load(&crate::paths::maps(), &canonical)
             .and_then(|course| course.validate_targets(&super::viewpoints(&files)?))
             .is_err()
         {

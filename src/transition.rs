@@ -91,7 +91,7 @@ impl Start {
             .as_ref()
             .map(|_| "Free play: untimed, static collision. R returns to spawn.".to_owned());
         let course = if practice || live_anubis {
-            match Course::load(level).and_then(|course| {
+            match Course::load(&crate::paths::maps(), level).and_then(|course| {
                 course.validate_targets(&points)?;
                 check(
                     course.restart_target(0, 1).is_some(),

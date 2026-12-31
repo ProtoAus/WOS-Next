@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Stage, gate, and geometry checks using synthetic maps only. No clock,
 //! render frames, game content or native movement initialization required.
+#[cfg(test)]
+use super::display::Zone;
 use super::{
     Attempt, Course, Player,
-    display::Zone,
     region::Region,
     zones::{Checkpoint, Start, Track},
 };
@@ -27,7 +28,7 @@ fn start(x: f32) -> Start {
         target: format!("p{x}"),
     }
 }
-pub(crate) fn fixture() -> Course {
+pub fn fixture() -> Course {
     Course {
         run: Attempt::default(),
         cap: 3500.,
@@ -48,13 +49,30 @@ pub(crate) fn fixture() -> Course {
         ],
     }
 }
+#[test]
+fn incompatible_snapshots_leave_course_unchanged() {
+    let mut c = fixture();
+    let before = c.attempt().text();
+    let bad = format!("handover 0 {} 1 0 0 0 held 0 - -", usize::MAX);
+    assert!(Attempt::parse(&bad).is_none());
+    for bad in [
+        "running 9 0 0 0 0 0 held 0 - -",
+        "running 0 0 0 0 0 9 held 0 - -",
+        "handover 0 2 1 0 0 0 held 0 - -",
+    ] {
+        assert!(!c.restore(Attempt::parse(bad).unwrap()));
+        assert_eq!(c.attempt().text(), before);
+    }
+    assert_eq!(c.current_target(), "p0");
+}
+
 fn at(x: f32) -> Player {
     Player {
         pos: [x, 0., 0.],
         ..Player::default()
     }
 }
-pub(crate) fn step(c: &mut Course, a: f32, b: f32) {
+pub fn step(c: &mut Course, a: f32, b: f32) {
     c.tick(&at(a), &at(b), 0.015);
 }
 
@@ -243,7 +261,7 @@ fn teleport_skips_gates_and_alternate_volumes_count_once() {
 /// A course of one straight walk: from around one place to another, with a
 /// second stage in between. For tests that need a real finish on a real map.
 /// The stage starts at a destination with a "2" behind the name.
-pub(crate) fn walk(from: [f32; 3], to: f32, target: &str) -> Course {
+pub fn walk(from: [f32; 3], to: f32, target: &str) -> Course {
     let around = |x: f32| {
         let (y, z) = (from[1], from[2]);
         Region::new(

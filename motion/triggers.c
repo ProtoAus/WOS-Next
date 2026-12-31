@@ -8,7 +8,7 @@
 typedef struct {
     const char *name;
     vec3_t pos;
-    float yaw;
+    float pitch, yaw;
 } Destination;
 
 typedef struct {
@@ -239,6 +239,7 @@ int motion_parse_entities(char *p, model_t *models, size_t count, const MotionPr
             vec3_t angle;
             if (!vector(origin, dest->pos) || !vector(angles, angle)) return 0;
             if (dest == &map->spawn) dest->pos[2] += 1;
+            dest->pitch = angle[0];
             dest->yaw = angle[1];
         } else if (!strcmp(cls, "prop_dynamic") || !strcmp(cls, "prop_dynamic_override") ||
                    !strcmp(cls, "prop_physics")) {
@@ -323,6 +324,25 @@ int motion_parse_entities(char *p, model_t *models, size_t count, const MotionPr
     }
     return have_start && teleports == profile->teleports && map->count == profile->triggers &&
            map->num_solids == profile->solids && map->destinations == profile->exits;
+}
+
+// The checker needs the same named destinations as the desktop, not the
+// map's hallway spawn. Use only the already validated map, never a save pose.
+int motion_destination(const char *name, float pos[3], float angles[2])
+{
+    if (!motion_context || !name || !pos || !angles) return 0;
+    const struct TriggerMap *map = motion_context->triggers;
+    const Destination *found = NULL;
+    for (size_t i = 0; i < map->destinations; i++) {
+        if (strcasecmp(name, map->exits[i].name)) continue;
+        if (found) return 0;
+        found = &map->exits[i];
+    }
+    if (!found) return 0;
+    VectorCopy(found->pos, pos);
+    angles[0] = found->pitch;
+    angles[1] = found->yaw;
+    return 1;
 }
 
 void motion_spawn(Player *player)

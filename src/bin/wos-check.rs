@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Local physics checker. No account, network connection or ranking authority.
+use std::{
+    env,
+    io::{self, Write},
+    path::Path,
+    time::Instant,
+};
+use wosnext::{
+    Result, bounded, check,
+    checker::Checker,
+    commands::{Input, MAP, MAX_BYTES, Tape},
+    course::Course,
+    simulation::{Cmd, Player},
+};
+
+fn benchmark(maps: &Path, dump: bool) -> Result<()> {
+    let mut cmd = Cmd::native_defaults();
+    let mut inputs = Vec::with_capacity(8_000);
+    for i in 0..8_000 {
+        let yaw = ((i * 3) % 720) as f32 * 0.5;
+        cmd.forward = if i % 160 < 80 { 450. } else { -450. };
+        cmd.side = if i % 80 < 40 { 150.5 } else { -150.5 };
+        cmd.jump = i32::from(i % 40 == 0);
+        cmd.duck = i32::from(i % 97 < 6);
+        inputs.push(Input::capture([0., yaw], &cmd)?);
+    }
+    let start = Instant::now();
+    let mut checker = Checker::open(maps)?;
+    let cold = start.elapsed();
+    if dump {
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        checker.probe_observed(&inputs, |i, before, after, course| {
+            trace_tick(&mut out, i, before, after, course)
+        })?;
+        out.flush()?;
+        return Ok(());
+    }
+    measure(cold, "probe only, no verdict", inputs.len(), || {
+        checker.probe(&inputs)
+    })
+}
+
+fn measure<T: PartialEq>(
+    cold: std::time::Duration,
+    label: &str,
+    count: usize,
+    mut replay: impl FnMut() -> Result<T>,
+) -> Result<()> {
+    let first = replay()?;
+    let mut samples = [0.; 9];
+    for seconds in &mut samples {
+        let start = Instant::now();
+        let result = replay()?;
+        *seconds = start.elapsed().as_secs_f64();
+        check(first == result, "inconsistent warm reset")?;
+    }
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "{label}: {MAP} {} | load {:.1} ms | {count} ticks median {:.2} ms, worst {:.2} ms | {:.2} us/tick | {:.1}x realtime",
+        env!("COURSE_ID"),
+        cold.as_secs_f64() * 1e3,
+        samples[4] * 1e3,
+        samples[8] * 1e3,
+        samples[4] * 1e6 / count as f64,
+        count as f64 * 0.015 / samples[4]
+    );
+    Ok(())
+}
+
+fn trace(out: &mut impl Write, p: &Player) -> io::Result<()> {
+    for v in p
+        .pos
+        .into_iter()
+        .chain(p.vel)
+        .chain([p.pitch, p.yaw, p.eye])
+        .chain(p.normal)
+        .chain(p.incoming)
+    {
+        write!(out, " {:08x}", v.to_bits())?;
+    }
+    write!(
+        out,
+        " {} {} {} {}",
+        p.grounded, p.ducked, p.boarding, p.teleports
+    )
+}
+
+fn trace_tick(
+    out: &mut impl Write,
+    tick: usize,
+    before: &Player,
+    after: &Player,
+    course: &Course,
+) -> Result<()> {
+    write!(out, "{tick}")?;
+    trace(out, before)?;
+    trace(out, after)?;
+    writeln!(out, " {}", course.attempt().text())?;
+    Ok(())
+}
+
+fn run() -> Result<()> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    enum Mode {
+        Verify,
+        Trace,
+        Benchmark,
+    }
+    let (maps, file, mode) = match args.as_slice() {
+        [flag, maps] if flag == "--bench" => return benchmark(Path::new(maps), false),
+        [flag, maps] if flag == "--probe-trace" => return benchmark(Path::new(maps), true),
+        [flag, maps, file] if flag == "--trace" => (maps, file, Mode::Trace),
+        [flag, maps, file] if flag == "--bench" => (maps, file, Mode::Benchmark),
+        [maps, file] => (maps, file, Mode::Verify),
+        _ => {
+            return Err(
+                "usage: wos-check [--trace|--bench] MAPS INPUT | wos-check --bench|--probe-trace MAPS"
+                    .into(),
+            );
+        }
+    };
+    // Refuse malformed requests before loading the map or invoking native code.
+    let tape = Tape::decode(&bounded(file, MAX_BYTES)?)?;
+    let start = Instant::now();
+    let mut checker = Checker::open(Path::new(maps))?;
+    if matches!(mode, Mode::Benchmark) {
+        return measure(
+            start.elapsed(),
+            &format!("local replay only, {}", tape.route),
+            tape.inputs.len(),
+            || checker.verify(&tape),
+        );
+    }
+    let finish = if matches!(mode, Mode::Trace) {
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        let result = checker.verify_observed(&tape, |tick, before, after, course| {
+            trace_tick(&mut out, tick, before, after, course)
+        });
+        out.flush()?;
+        result?
+    } else {
+        checker.verify(&tape)?
+    };
+    println!(
+        "local replay only: {MAP} {}: {} ticks ({} ms), {} teleports",
+        finish.route,
+        finish.elapsed_ticks,
+        finish.elapsed_ticks * 15,
+        finish.teleports
+    );
+    Ok(())
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("wos-check: {e}");
+        std::process::exit(1);
+    }
+}

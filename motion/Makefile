@@ -16,8 +16,8 @@ space := $(empty) $(empty)
 OBJDIR := $(subst $(space),\$(space),$(OUT))
 UNITS := adapter sha256 tick triggers vbsp props mod_phy runtime $(SOLVER) $(COMMON)
 OBJECTS := $(addprefix $(OBJDIR)/,$(addsuffix .o,$(UNITS)))
-EXPORTS := motion_prepare motion_activate motion_discard \
-           motion_init motion_restart motion_step motion_step_observed motion_defaults motion_shutdown motion_contacts \
+EXPORTS := motion_prepare motion_prepare_pinned motion_activate motion_discard \
+           motion_init motion_restart motion_destination motion_step motion_step_observed motion_defaults motion_shutdown motion_contacts \
            motion_ramp_normal motion_pose motion_carried motion_start motion_save motion_capture motion_load motion_forget \
            motion_local_create motion_local_reset motion_local_destroy motion_local_step motion_local_copy motion_local_pose
 OBJCOPY ?= objcopy
@@ -34,12 +34,19 @@ verify:
 $(OBJDIR):
 	@mkdir -p "$@"
 
+ifeq ($(WOS_OBJECT_FORMAT),coff)
+# MinGW partial linking with --gc-sections can leave .pdata unwind records
+# referring to discarded functions. Let the final PE linker collect sections.
+$(OBJDIR)/libmotion.a: $(OBJECTS) Makefile
+	$(AR) rcs "$@.$$$$" $(foreach unit,$(UNITS),"$(OUT)/$(unit).o") && mv "$@.$$$$" "$@"
+else
 $(OBJDIR)/libmotion.a: $(OBJDIR)/motion.o
 	$(AR) rcs "$@.$$$$" "$<" && mv "$@.$$$$" "$@"
 
 $(OBJDIR)/motion.o: $(OBJECTS) Makefile
 	$(LD) -r --gc-sections $(addprefix -u ,$(EXPORTS)) -o "$@" $(foreach unit,$(UNITS),"$(OUT)/$(unit).o")
 	$(OBJCOPY) --strip-unneeded $(addprefix --keep-global-symbol=,$(EXPORTS)) "$@"
+endif
 
 # Static pattern rules split multiword targets when deriving the stem.
 # Bind pinned units to exact source paths before adding common prerequisites.
@@ -59,5 +66,8 @@ $(OBJDIR)/vbsp.o $(OBJDIR)/props.o: MODE := -DFTEPLUGIN
 $(OBJDIR)/%.o: %.c
 	$(CC) $(CPPFLAGS) $(INCLUDE) $(FLAGS) $(or $(MODE),-DSERVERONLY) -c -o "$@" "$<"
 
+ifdef WOS_TOOLCHAIN_STAMP
+$(OBJECTS): $(OBJDIR)/toolchain
+endif
 $(OBJECTS): Makefile mover.sha256 | verify $(OBJDIR)
 -include $(addprefix $(OBJDIR)/,$(addsuffix .d,$(UNITS)))

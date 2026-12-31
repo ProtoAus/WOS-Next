@@ -26,6 +26,7 @@
 /fonts/
 /logs/
 *.wos
+*.wosc
 
 # Local game content, Steam metadata and recordings
 *.acf

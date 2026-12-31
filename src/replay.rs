@@ -346,3 +346,91 @@ impl Replay {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "checker"))]
+mod stage_tests;
+
+/// Diagnostic only. The QA flights begin in motion, not at a legal reset.
+/// Their seeds must never reach wos-check or produce an accepted tape.
+#[test]
+#[ignore = "requires local Anubis fixtures, zones and the private movement QA pack"]
+fn seeded_main_and_stage_flights_cross_the_course_in_order() -> Result<()> {
+    use crate::{course::Course, maps, paths};
+    use wosnext::commands::Route;
+    let _guard = MOVER.lock().unwrap();
+    let level = "surf_anubis";
+    let mut g = Game::new(MAP, None)?;
+    g.points = maps::viewpoints(&maps::open(level)?)?;
+    let course = Course::load(&paths::maps(), level)?;
+    g.cmd.maxvelocity = course.max_velocity();
+    g.course = Some(course);
+    // Zero-based boundary ticks measured on this fixed replay pack. Also
+    // catch early END or a missing handover even if the final pose agrees.
+    for (id, expected) in [
+        ("r03", [849, 1910, 3761]),
+        ("r08", [843, 1925, 2936]),
+        ("r10", [853, 1945, 2966]),
+    ] {
+        let replay = Replay::read(&format!(".local/qa/pack-0.2.22/{id}.rec"), level)?;
+        assert_eq!((replay.track, replay.leg, replay.version), (0, 0, SURF));
+        replay.prepare(&mut g)?;
+        let mut boundaries = vec![];
+        let mut departure = None;
+        for i in 0..replay.inputs.len() {
+            let prev = g.course.as_ref().unwrap().attempt();
+            replay.apply(i, &mut g);
+            let course = g.course.as_ref().unwrap();
+            let now = course.attempt();
+            if !prev.running() && now.running() {
+                departure = Some(i);
+            }
+            if let Some((stage, _)) = now.stage_done(&prev) {
+                boundaries.push((stage, i));
+            }
+            if Route::MAIN.finished(prev.running(), course)? {
+                let ticks = i - departure.unwrap();
+                assert_eq!(now.clock().unwrap(), ticks as f64 * f64::from(g.cmd.dt));
+                assert_eq!(departure, Some(0));
+                assert_eq!(replay.inputs.len(), i + 1);
+                break;
+            }
+        }
+        assert!(
+            g.course.as_ref().unwrap().finished(),
+            "{id}: {boundaries:?}"
+        );
+        assert_eq!(
+            boundaries,
+            [(1, expected[0]), (2, expected[1]), (3, expected[2])],
+            "{id}"
+        );
+    }
+    // These two stage flights are also seeded. They exercise the real map's
+    // Handover boundary but cannot substitute for an independent reset.
+    let route = Route::stage(2)?;
+    for (id, expected) in [("r01", 967), ("r02", 979)] {
+        let replay = Replay::read(&format!(".local/qa/pack-0.2.22/{id}.rec"), level)?;
+        // The legacy format uses a zero-based HUD segment and one-based leg.
+        assert_eq!((replay.track, replay.start_segment, replay.leg), (0, 1, 2));
+        g.course.as_mut().unwrap().reset();
+        replay.prepare(&mut g)?;
+        let mut ticks = 0;
+        for i in 0..replay.inputs.len() {
+            let running = g.course.as_ref().unwrap().attempt().running();
+            replay.apply(i, &mut g);
+            let c = g.course.as_ref().unwrap();
+            ticks += u32::from(running);
+            if route.finished(running, c)? {
+                assert!(c.attempt().handed_over());
+                assert_eq!(
+                    c.attempt().clock(),
+                    Some(f64::from(ticks) * f64::from(g.cmd.dt))
+                );
+                assert_eq!((i, ticks), (expected, expected as u32), "{id}");
+                break;
+            }
+        }
+        assert!(g.course.as_ref().unwrap().finished(), "{id}");
+    }
+    Ok(())
+}

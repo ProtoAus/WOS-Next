@@ -21,9 +21,12 @@ Collision of the six timed maps: motion/collision/ holds parts of the FTE engine
 and its HL2 plugin, from ProtoAus/ftequakers at
 361f1464be679122dddd5ffdeff649aef36852cb (GPL-2.0-or-later; Copyright (C)
 1996-1997 Id Software, Inc. and the FTE contributors). It was cut down on
-2026-12-30 to the functions, types and comments the collision needs. The rest
-of each kept function is unchanged. This is not a clean-room rewrite, except
-box_sweep.h.
+2026-12-30 to the functions, types and comments the collision needs. On
+2026-12-31 the BIH walk clipping code was extracted from WOS-Next aba1268,
+motion/collision/com_bih.c, into motion/collision/walk_clip.h and adapted for
+scalar and AArch64 NEON as well as SSE2. For the upstream file in the new
+public history see ProtoAus/ftequakers patch-3059, engine/common/com_bih.c.
+This collision code is not a clean-room rewrite, except box_sweep.h.
 
 Commit numbers and tags in this file and in the source headers: ProtoAus/ftequakers
 and ProtoAus/WorldofSurf started their public history anew on 2026-12-31. The

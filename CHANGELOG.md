@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Local replay checks for surf_anubis**: `--capture-main` and `--capture-stage` record your controls from the start of a run or stage. The optional `wos-check` tool plays them back without opening a window and checks the finish time. This is separate from practice saves and the leaderboard. Nothing is uploaded.
+
 - **Rewind goes through the whole run** (`rewind`, key T unless you use it for something else). The game waits, a green line shows where you flew, and your strafe keys go back and forth in time: slowly at first, faster the longer you hold them, also across loads and earlier stages. **Enter** lets you play on from the moment on screen at once, with the keys you are holding. It also makes a save there, so your load key brings you back to it. The save key makes a save and stays in the rewind. Esc, or the rewind key again, goes back to where you were.
 - Just failed or restarted? The rewind key shows the try before the new one; press it again for the other. In a clean run it asks once, because rewinding makes the run segmented.
 - **Save or play on in any replay**: Enter plays on from the moment on screen, the save key keeps it as a save. From your own runs you go on with a segmented run; from someone else's, or one recorded with an older movement, it is practice and gives no time.
