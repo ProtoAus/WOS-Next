@@ -69,6 +69,7 @@ fn job_protocol_distinguishes_rejections_from_missing_maps() {
     let bytes = Tape {
         map: &MAPS[0],
         route: Route::MAIN,
+        from: None,
         inputs: vec![Input::capture([0.; 2], &Cmd::default()).unwrap(); 3],
         elapsed_ticks: 1,
     }
@@ -108,6 +109,7 @@ fn rejects_bad_input_before_map_access() {
     let mut bytes = Tape {
         map: &MAPS[0],
         route: Route::stage(2).unwrap(),
+        from: None,
         inputs: vec![Input::capture([0.; 2], &Cmd::default()).unwrap(); 3],
         elapsed_ticks: 1,
     }

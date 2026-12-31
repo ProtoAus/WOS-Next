@@ -65,13 +65,24 @@ saves and rewinds in it, flown over several days:
 ```
 
 That works for main and stage runs on all six maps, not for bonuses. The file
-says which map it is for. The new file holds only the commands that led to the finish, from the last
+says which map it is for. `--stage N` at the end of the first command takes a
+stage out of a longer run, from the last restart to where that stage was done.
+The run itself need not have a finish for that. Stages flown one after another
+without a restart have a recording each and need nothing special.
+
+The new file holds only the commands that led to the finish, from the last
 restart on, in one unbroken line. It is written only if that line, flown in one
 go, gives the recorded run tick for tick. The command prints the route, the
 ticks and the number of parts the run was flown in. That number is a label, the
 checker does not prove it. It refuses a run that does not begin at a restart
-(or more than about ten minutes after one), one where the map sent you back to
-the start since, one with a stage retry inside, and one from another movement.
+(or more than about ten minutes after one), and one from another movement.
+
+The file says whether it is one go, from the start of its route to the first
+finish, or a longer line. A longer line names the restart it begins at. It may
+pass other stages, falls and restarts, which the checker plays as the timer of
+the game does, and it has to end on the very tick that completes the route. A
+stage on the way has the time that the game showed for it, as in the
+leaderboard: it may be entered at speed.
 
 Direct capture and normal playback checks default to 60,000 commands (15
 minutes including time before departure). `--export-run` also supports longer

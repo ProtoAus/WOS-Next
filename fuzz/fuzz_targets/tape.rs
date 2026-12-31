@@ -29,16 +29,20 @@ fuzz_target!(|bytes: &[u8]| {
         stage if stage == 0 || map.stages == 1 => Route::MAIN,
         stage => Route::stage(stage).unwrap(),
     };
+    // One go, or a longer line that may hold restarts.
+    let from = [None, Some(Route::MAIN), Some(route)][commands.len() % 3];
     let neutral = Input::capture([0.; 2], &Cmd::default()).unwrap();
     let valid = Tape {
         map,
         route,
+        from,
         inputs: vec![neutral; commands.len().div_ceil(24).clamp(2, 64)],
         elapsed_ticks: 1,
     };
     let mut tape = valid.encode().unwrap();
     let decoded = decode(&tape).unwrap();
     assert_eq!((decoded.map, decoded.route), (valid.map, valid.route));
+    assert_eq!(decoded.from, valid.from);
     assert_eq!(decoded.elapsed_ticks, valid.elapsed_ticks);
     assert_eq!(decoded.inputs, valid.inputs);
     let end = tape.len() - 32;

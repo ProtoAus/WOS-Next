@@ -478,7 +478,7 @@ fn evenings(
         // As a file, like anybody else's.
         let path = dir.0.join("one.run");
         run.write(&path).unwrap();
-        g.export(Run::read(&path).unwrap()).unwrap()
+        g.export(Run::read(&path).unwrap(), None).unwrap()
     });
     // The first load is on the part that was taken back.
     assert_eq!((a.segments, b.segments), (1, 3));
@@ -491,10 +491,10 @@ fn evenings(
         // path used by the CLI, including its separate, declared part count.
         let path = dir.0.join("finished.wosc");
         let from = dir.0.join("one.run");
-        let summary = g.export_run(&from, &path).unwrap();
+        let summary = g.export_run(&from, &path, None).unwrap();
         assert_eq!(summary, "exported route=main ticks=2967 segments=3");
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert!(g.export_run(&from, &path).is_err());
+        assert!(g.export_run(&from, &path, None).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
     quit(g);
@@ -525,6 +525,207 @@ fn practice_a_run_over_three_evenings_is_the_run_in_one_go() {
     if let Some(path) = std::env::var_os("WOS_EXPORT_FIXTURE") {
         let mut file = std::fs::File::create_new(path).unwrap();
         std::io::Write::write_all(&mut file, &bytes).unwrap();
+    }
+}
+
+/// Stages as people really fly them: one after another without a restart, on the
+/// way through the main run, begun again in it, and in a run given up later.
+/// Each has the time the game showed, and nothing around it can be changed.
+#[test]
+#[ignore = "requires local Anubis fixtures, zones, approach and private movement QA pack"]
+fn practice_stages_on_the_way_and_begun_again_can_be_checked() {
+    let _guard = MOVER.lock().unwrap_or_else(|e| e.into_inner());
+    let main = flight::main().unwrap();
+    // Where stage one is done, and stages two and three from a stand.
+    let (one, rest) = main.split_at(125 + 854);
+    let two = &rest[..1946 - 854];
+    let mut three = vec![flight::IDLE];
+    three.extend_from_slice(&rest[1946 - 854..]);
+    let lost = vec![flight::IDLE.forward(); 90];
+    let given_up = [one, &lost[..]].concat();
+    // Off the edge, back in the start by the map, a rest there, and then well.
+    let mut fallen = vec![];
+    let dir = Folder::new("stages-fall");
+    let (mut g, mut c) = start_game(&dir);
+    g.place(0, 1, true).unwrap();
+    while g.player.teleports == 0 {
+        assert!(fallen.len() < 2000, "at {:?}", g.player.pos);
+        fallen.push(flight::IDLE.forward());
+        control(&mut g, &mut c, fallen[fallen.len() - 1]);
+    }
+    quit(g);
+    fallen.extend(vec![flight::IDLE; 300]);
+    fallen.extend_from_slice(one);
+    // Alone, stage two takes these keys 1006 ticks and stage three 900. In a full
+    // run a stage's clock starts as the feet leave the box, not the whole body.
+    // Main or stage one, the parts with a restart between them, and then from
+    // which of the runs which stage has how many ticks (0: only what it shows).
+    type Case<'a> = (
+        &'a str,
+        bool,
+        Vec<&'a [Move]>,
+        Vec<(usize, Option<usize>, u32)>,
+    );
+    let cases: [Case; 5] = [
+        (
+            "after another",
+            true,
+            vec![&main],
+            vec![(0, None, 854), (1, None, 0), (2, None, 0)],
+        ),
+        (
+            "on the way",
+            false,
+            vec![&main],
+            vec![
+                (0, None, 2967),
+                (0, Some(1), 854),
+                (0, Some(2), 0),
+                (0, Some(3), 0),
+            ],
+        ),
+        (
+            "begun again",
+            false,
+            vec![&given_up, two, &three],
+            vec![
+                (0, None, 0),
+                (0, Some(1), 854),
+                (0, Some(2), 1013),
+                (0, Some(3), 904),
+            ],
+        ),
+        ("given up", false, vec![&given_up], vec![(0, Some(1), 854)]),
+        ("after a fall", true, vec![&fallen], vec![(0, None, 854)]),
+    ];
+    for (name, single, parts, wanted) in cases {
+        let dir = Folder::new("stages");
+        let (mut g, mut c) = start_game(&dir);
+        g.place(0, 1, single).unwrap();
+        let mut seen = vec![];
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                g.restart();
+            }
+            for &m in *part {
+                control(&mut g, &mut c, m);
+                seen.push(moment(&g));
+            }
+        }
+        quit(g);
+        let folder = std::fs::read_dir(dir.0.join("runs")).unwrap();
+        let mut found = folder.map(|f| f.unwrap().path()).collect::<Vec<_>>();
+        found.retain(|f| f.extension().is_some_and(|e| e == "run"));
+        let mut runs = found
+            .iter()
+            .map(|f| Run::read(f).unwrap())
+            .collect::<Vec<_>>();
+        runs.sort_by_key(|r| r.time.map_or(0, |t| t.leg.1));
+        let expected = wanted.iter().map(|w| w.0).max().unwrap() + 1;
+        assert_eq!(runs.len(), expected, "{name}: {found:?}");
+        for (i, stage, ticks) in wanted {
+            let what = format!("{name}, run {i}, stage {stage:?}");
+            let run = runs[i].clone();
+            let split = run.splits.iter().find(|s| Some(s.time.leg.1) == stage);
+            let shown = split.map(|s| s.time).or(run.time).unwrap();
+            assert_eq!(shown.kind, Kind::Clean, "{what}");
+            let (mut g, _) = start_game(&dir);
+            let made = g
+                .export(run, stage)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            quit(g);
+            let tape = made.tape;
+            assert_eq!(
+                shown.seconds,
+                f64::from(tape.elapsed_ticks) * f64::from(0.015f32)
+            );
+            assert!(
+                ticks == 0 || ticks == tape.elapsed_ticks,
+                "{what}: {}",
+                tape.elapsed_ticks
+            );
+            // From the route's own start to its finish it is what it always was.
+            let in_one = name == "on the way" || name == "after another";
+            let plain = i == 0 && stage.is_none() && in_one;
+            assert_eq!(tape.from.is_none(), plain, "{what}");
+            #[cfg(feature = "checker")]
+            verify(&what, tape, &seen);
+        }
+        assert_eq!(seen.len(), parts.iter().map(|p| p.len()).sum::<usize>());
+    }
+    // A stage that was not done has no line.
+    let dir = Folder::new("stages-none");
+    let (mut g, mut c) = start_game(&dir);
+    given_up.iter().for_each(|&m| control(&mut g, &mut c, m));
+    g.restart();
+    g.place(0, 1, false).unwrap();
+    quit(g);
+    let runs = std::fs::read_dir(dir.0.join("runs")).unwrap();
+    let mut runs = runs.map(|f| f.unwrap().path());
+    let run = Run::read(&runs.next().unwrap()).unwrap();
+    let (mut g, _) = start_game(&dir);
+    for stage in [None, Some(2), Some(9)] {
+        assert!(g.export(run.clone(), stage).is_err(), "{stage:?}");
+    }
+    quit(g);
+}
+
+/// The checker sees every tick as it was, and takes nothing else for this time.
+#[cfg(feature = "checker")]
+fn verify(what: &str, tape: wosnext::commands::Tape, seen: &[([u32; 10], String)]) {
+    use wosnext::{
+        checker::Checker,
+        commands::{Route, Tape},
+    };
+    let again = |t: &Tape| Tape::decode(&t.encode().unwrap()).unwrap();
+    let mut checker = Checker::open(&crate::paths::maps(), tape.map).unwrap();
+    let mut n = 0;
+    let done = checker.verify_observed(&again(&tape), |i, _, p, course| {
+        let now = (state(p), course.attempt().text());
+        assert_eq!(now, seen[i], "{what}: checked tick {i}");
+        n += 1;
+        Ok(())
+    });
+    let done = done.unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(
+        (done.elapsed_ticks, n),
+        (tape.elapsed_ticks, tape.inputs.len())
+    );
+    let mut refused = |why: &str, change: &dyn Fn(&mut Tape)| {
+        let mut bad = again(&tape);
+        change(&mut bad);
+        // Refused as a file already, or flown and not accepted.
+        let read = bad.encode().and_then(|b| Tape::decode(&b));
+        let done = read.and_then(|t| checker.verify(&t));
+        assert!(done.is_err(), "{what}: {why}");
+    };
+    refused("a tick faster", &|t| t.elapsed_ticks -= 1);
+    refused("before its finish", &|t| _ = t.inputs.pop());
+    refused("after its finish", &|t| t.inputs.push(t.inputs[0]));
+    if tape.from.is_none() {
+        return;
+    }
+    refused("another way to begin", &|t| {
+        t.from = Some(Route::stage(2).unwrap())
+    });
+    // The main run and stage one begin at the same place.
+    if tape.route != Route::stage(1).unwrap() {
+        refused("not from its own start", &|t| t.from = None);
+    }
+    refused("begun again at the end", &|t| {
+        let last = t.inputs.last_mut().unwrap();
+        *last = last.after_restart();
+    });
+    for n in 0..=3 {
+        let other = if n == 0 {
+            Route::MAIN
+        } else {
+            Route::stage(n).unwrap()
+        };
+        // The last stage and the main run end on the same tick.
+        if other != tape.route {
+            refused("another route", &|t| t.route = other);
+        }
     }
 }
 

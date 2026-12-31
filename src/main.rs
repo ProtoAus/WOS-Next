@@ -274,7 +274,7 @@ fn run() -> Result<()> {
     }
     if has("--help") {
         println!(
-            "Run without a map to open the picker. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --export-run RUN.run NEW.wosc | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
+            "Run without a map to open the picker. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --export-run RUN.run NEW.wosc [--stage N] | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
         );
         return Ok(());
     }
@@ -374,7 +374,8 @@ fn run() -> Result<()> {
         else {
             unreachable!()
         };
-        println!("{}", g.export_run(from.as_ref(), to.as_ref())?);
+        let stage = opt(&args, "--stage").map(str::parse).transpose()?;
+        println!("{}", g.export_run(from.as_ref(), to.as_ref(), stage)?);
         return Ok(());
     }
     if let Some(path) = opt(&args, "--trace") {

@@ -228,6 +228,7 @@ impl Recorder {
                 let bytes = (Tape {
                     map: &MAPS[0],
                     route,
+                    from: None,
                     inputs,
                     elapsed_ticks,
                 })

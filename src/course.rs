@@ -158,7 +158,13 @@ impl Course {
         Some(&start.target)
     }
 
-    fn restart_leg(&self) -> (usize, usize) {
+    /// Track and number of the start that a restart leads to now.
+    pub fn restart_leg(&self) -> (usize, usize) {
+        let (track, segment) = self.due();
+        (track, segment + 1)
+    }
+
+    fn due(&self) -> (usize, usize) {
         let r = &self.run;
         match r.phase {
             Phase::Finished => (0, 0), // SV_TimerResetWord: !r after END means !m.
@@ -169,13 +175,13 @@ impl Course {
 
     /// Target name for !r. Call restart only if the placement succeeds.
     pub fn current_target(&self) -> &str {
-        let (track, segment) = self.restart_leg();
+        let (track, segment) = self.due();
         &self.tracks[track].starts[segment].target
     }
 
     /// Notify a successful !r placement. For !m call reset, then restart.
     pub fn restart(&mut self) {
-        let (track, segment) = self.restart_leg();
+        let (track, segment) = self.due();
         let stage_only = self.run.stage_only && self.run.phase != Phase::Finished;
         self.place(track, segment, stage_only);
     }

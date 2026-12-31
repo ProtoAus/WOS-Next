@@ -921,6 +921,10 @@ impl Game {
         });
         let tick = self.ticks;
         let r = &mut self.record;
+        if going {
+            let place = Item::place(&self.player, carried().0, false);
+            r.since.retry(self.hud_revision, place);
+        }
         match &mut r.tape {
             Some(t) if going => {
                 t.state.view = self.player;

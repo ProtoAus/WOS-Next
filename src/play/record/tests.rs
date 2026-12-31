@@ -984,7 +984,7 @@ fn practice_a_moving_mouse_at_the_start_changes_nothing() {
         drop(g);
         let found = files(&dir.0);
         assert_eq!(found.len(), 1, "{found:?}");
-        let made = game().export(Run::read(&found[0]).unwrap());
+        let made = game().export(Run::read(&found[0]).unwrap(), None);
         let made = made.unwrap_or_else(|e| panic!("after {wait}: {e}"));
         assert!(made.tape.inputs.len() > wait, "after {wait}");
     }
@@ -1040,7 +1040,7 @@ fn practice_a_stage_of_another_map_can_be_checked() {
     let found = files(&dir.0.join("runs"));
     assert_eq!(found.len(), 1, "{found:?}");
     let to = dir.0.join("garden.wosc");
-    let said = begin().export_run(&found[0], &to).unwrap();
+    let said = begin().export_run(&found[0], &to, None).unwrap();
     let tape = Tape::decode(&fs::read(&to).unwrap()).unwrap();
     assert_eq!(
         (tape.map.name, tape.route),

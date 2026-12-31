@@ -44,6 +44,7 @@ pub struct Checker {
     _world: World,
     map: &'static Map,
     course: Course,
+    // Of the main route's stages. The course says which one is due.
     starts: Vec<Start>,
 }
 
@@ -102,13 +103,21 @@ impl Checker {
         if route != Route::MAIN {
             check(self.course.arm(0, route.start()), "missing stage")?;
         }
-        let start = self.starts[route.start() - 1];
+        let player = self.restart()?;
+        check(route.at_start(&self.course), "invalid course reset")?;
+        Ok((player, cmd))
+    }
+
+    /// The restart key: to the start of the leg the course is on.
+    fn restart(&mut self) -> Result<Player> {
+        let (track, stage) = self.course.restart_leg();
+        check(track == 0, "restart in a bonus")?;
+        let start = self.starts.get(stage - 1).ok_or("missing stage")?;
         let mut player = Player::default();
         unsafe { motion_restart(&mut player) };
         player.at_destination(start.origin, start.angles[0], start.angles[1]);
         self.course.restart();
-        check(route.at_start(&self.course), "invalid course reset")?;
-        Ok((player, cmd))
+        Ok(player)
     }
 
     /// Returns the trusted initial pose for local differential tests.
@@ -155,12 +164,19 @@ impl Checker {
     ) -> Result<Finish> {
         check(tape.map == self.map, "recording of another map")?;
         let n = tape.count;
-        let (mut player, mut cmd) = self.reset(tape.route)?;
+        let (mut player, mut cmd) = self.reset(tape.from.unwrap_or(tape.route))?;
         let mut elapsed = 0;
         let mut before = Player::default();
         for (index, input) in inputs.enumerate() {
-            input?.apply(&mut player, &mut cmd);
-            let running = self.course.attempt().running();
+            let input = input?;
+            if input.restarts() {
+                let teleports = player.teleports;
+                player = self.restart()?;
+                player.teleports = teleports;
+            }
+            input.apply(&mut player, &mut cmd);
+            let was = self.course.attempt();
+            let running = was.running();
             // The World guard is held, rules are native and Input is bounded.
             unsafe {
                 simulation::step(&mut player, &cmd, Some(&mut self.course), Some(&mut before))
@@ -170,6 +186,23 @@ impl Checker {
                 player.pos.iter().chain(&player.vel).all(|v| v.is_finite()),
                 "invalid simulation state",
             )?;
+            if tape.from.is_some() {
+                observe(index, &before, &player, &self.course)?;
+                if index + 1 < n {
+                    continue;
+                }
+                let time = tape.route.time(&was, &self.course);
+                let time = time.ok_or("unfinished route")?;
+                check(
+                    time == f64::from(tape.elapsed_ticks) * f64::from(cmd.dt),
+                    "claimed time differs from simulation",
+                )?;
+                return Ok(Finish {
+                    route: tape.route,
+                    elapsed_ticks: tape.elapsed_ticks,
+                    teleports: player.teleports,
+                });
+            }
             let finished = tape.route.finished(running, &self.course)?;
             // Departure is zero. Count the finish tick, not pre-strafe.
             elapsed += u32::from(running);
@@ -237,6 +270,7 @@ mod tests {
         let mut tape = Tape {
             map: &MAPS[0],
             route: Route::MAIN,
+            from: None,
             inputs: vec![input; 200],
             elapsed_ticks: 1,
         };
@@ -302,6 +336,7 @@ mod tests {
             let mut stage = Tape {
                 map: &MAPS[0],
                 route,
+                from: None,
                 inputs: vec![input; 200],
                 elapsed_ticks: 1,
             };

@@ -3,7 +3,7 @@
 //! no supplied player state, timer seed, rules, file paths or placement events.
 use crate::{
     Result, check,
-    course::{Course, Kind},
+    course::{Attempt, Course, Kind},
     digest,
     simulation::{Cmd, Player},
 };
@@ -49,7 +49,9 @@ impl Map {
 }
 
 // One route of one map. V1 did not name a route, and the first V2 recordings
-// only knew the first map: its number is zero, so they still say the same.
+// only knew the first map: its number is zero, so they still say the same. The
+// byte between the two is where a longer line of input begins, zero if there is
+// nothing before the route's own start.
 const MAGIC: &[u8; 8] = b"WOSCMD02";
 const CONTRACT: &str = env!("COURSE_ID");
 const HEADER: usize = 36;
@@ -72,6 +74,7 @@ pub fn byte_limit(max_ticks: usize) -> Result<usize> {
 pub(crate) struct Header {
     pub map: &'static Map,
     pub route: Route,
+    pub from: Option<Route>,
     pub count: usize,
     pub elapsed_ticks: u32,
 }
@@ -80,6 +83,7 @@ impl Header {
     pub fn validate(self, max_ticks: usize) -> Result<()> {
         byte_limit(max_ticks)?;
         self.map.has(self.route)?;
+        self.map.has(self.from.unwrap_or(self.route))?;
         check(
             (2..=max_ticks).contains(&self.count),
             "invalid command count",
@@ -99,9 +103,14 @@ impl Header {
         let leg = u32::from_le_bytes(bytes[32..36].try_into()?);
         let parsed = Self {
             map: MAPS.get(leg as usize >> 16).ok_or("unknown map")?,
+            from: match leg >> 8 & 0xff {
+                0 => None,
+                FROM_MAIN => Some(Route::MAIN),
+                n => Some(Route(n)),
+            },
             count: u32::from_le_bytes(bytes[24..28].try_into()?) as usize,
             elapsed_ticks: u32::from_le_bytes(bytes[28..32].try_into()?),
-            route: Route(leg & 0xffff),
+            route: Route(leg & 0xff),
         };
         parsed.validate(max_ticks)?;
         Ok(parsed)
@@ -117,6 +126,11 @@ pub struct Input {
     yaw: f32,
     buttons: u8,
 }
+
+/// Not a movement key: the restart key, before this command. Where that leads
+/// is up to the course. Only in a line that is longer than its route.
+const RESTART: u8 = 8;
+const FROM_MAIN: u32 = 0xff;
 
 impl Input {
     pub fn capture([pitch, yaw]: [f32; 2], c: &Cmd) -> Result<Self> {
@@ -143,7 +157,7 @@ impl Input {
             "invalid axis",
         )?;
         check(pitch.abs() <= 89. && yaw.abs() <= 360., "invalid view")?;
-        check(buttons < 8, "unknown buttons")?;
+        check(buttons < 2 * RESTART, "unknown buttons")?;
         Ok(Self {
             axes,
             pitch,
@@ -152,20 +166,36 @@ impl Input {
         })
     }
 
+    fn within(self, header: &Header) -> Result<Self> {
+        check(header.from.is_some() || !self.restarts(), "unknown buttons")?;
+        Ok(self)
+    }
+
+    pub fn after_restart(self) -> Self {
+        Self {
+            buttons: self.buttons | RESTART,
+            ..self
+        }
+    }
+
+    pub fn restarts(self) -> bool {
+        self.buttons & RESTART != 0
+    }
+
     pub fn apply(self, p: &mut Player, c: &mut Cmd) {
         [c.forward, c.side, c.up] = self.axes;
         p.pitch = self.pitch;
         p.yaw = self.yaw;
         c.jump = i32::from(self.buttons & 1);
         c.duck = i32::from(self.buttons >> 1 & 1);
-        c.walk = i32::from(self.buttons >> 2);
+        c.walk = i32::from(self.buttons >> 2 & 1);
     }
 
-    fn decode(bytes: &[u8; FRAME]) -> Result<Self> {
+    fn decode(bytes: &[u8; FRAME], header: &Header) -> Result<Self> {
         let words = bytes.as_chunks::<4>().0;
         let [x, y, z, pitch, yaw] = std::array::from_fn(|i| f32::from_le_bytes(words[i]));
         check(bytes[21..] == [0; 3], "reserved command bits")?;
-        Self::new([x, y, z], pitch, yaw, bytes[20])
+        Self::new([x, y, z], pitch, yaw, bytes[20])?.within(header)
     }
 }
 
@@ -178,7 +208,7 @@ impl Route {
     pub const MAIN: Self = Self(0);
 
     pub fn stage(n: u32) -> Result<Self> {
-        check((1..=0xffff).contains(&n), "invalid stage")?;
+        check((1..FROM_MAIN).contains(&n), "invalid stage")?;
         Ok(Self(n))
     }
 
@@ -221,6 +251,31 @@ impl Route {
         )?;
         Ok(false)
     }
+
+    /// The clean time that this tick gave the route, by the course's own clock,
+    /// whatever came before: a stage alone, or on the way through the main run.
+    pub fn time(self, before: &Attempt, course: &Course) -> Option<f64> {
+        let now = course.attempt();
+        let (track, stage) = now.leg();
+        if track != 0 || !before.running() {
+            return None;
+        }
+        let clean = now.kinds() == [Kind::Clean; 2];
+        if self == Self::MAIN {
+            return now.clock().filter(|_| now.over() && !now.single() && clean);
+        }
+        let n = self.start();
+        // Only the last stage ends at the end of the course.
+        if now.over() != course.restart_target(0, n + 1).is_none() {
+            return None;
+        }
+        if now.single() {
+            let done = now.over() || now.handed_over();
+            return now.clock().filter(|_| done && stage == n && clean);
+        }
+        let (done, time) = now.stage_done(before)?;
+        (done == n && before.kinds()[1] == Kind::Clean).then_some(time)
+    }
 }
 
 impl std::fmt::Display for Route {
@@ -237,6 +292,10 @@ impl std::fmt::Display for Route {
 pub struct Tape {
     pub map: &'static Map,
     pub route: Route,
+    /// None: one go from the route's own start to its first finish. Else the
+    /// restart this line of input begins at. Between that and the finish may be
+    /// other stages, falls and restarts, as the course has them.
+    pub from: Option<Route>,
     pub inputs: Vec<Input>,
     pub elapsed_ticks: u32,
 }
@@ -246,6 +305,7 @@ impl Tape {
         Header {
             map: self.map,
             route: self.route,
+            from: self.from,
             count: self.inputs.len(),
             elapsed_ticks: self.elapsed_ticks,
         }
@@ -256,7 +316,8 @@ impl Tape {
     }
 
     pub fn encode_with_limit(&self, max_ticks: usize) -> Result<Vec<u8>> {
-        self.header().validate(max_ticks)?;
+        let header = self.header();
+        header.validate(max_ticks)?;
         let n = self.inputs.len();
         let mut bytes = Vec::with_capacity(HEADER + n * FRAME + CHECKSUM);
         bytes.extend_from_slice(MAGIC);
@@ -265,8 +326,15 @@ impl Tape {
         bytes.extend_from_slice(&self.elapsed_ticks.to_le_bytes());
         let map = MAPS.iter().position(|m| m == self.map);
         let map = map.ok_or("unknown map")? as u32;
-        bytes.extend_from_slice(&(map << 16 | self.route.0).to_le_bytes());
+        let from = match self.from {
+            None => 0,
+            Some(Route::MAIN) => FROM_MAIN,
+            Some(r) => r.0,
+        };
+        let leg = map << 16 | from << 8 | self.route.0;
+        bytes.extend_from_slice(&leg.to_le_bytes());
         for input in &self.inputs {
+            input.within(&header)?;
             for value in input.axes.into_iter().chain([input.pitch, input.yaw]) {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
@@ -281,12 +349,14 @@ impl Tape {
             (HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len()),
             "invalid recording length",
         )?;
+        let header = Header::parse(bytes[..HEADER].try_into()?, MAX_TICKS)?;
         let Header {
             map,
             count,
             elapsed_ticks,
             route,
-        } = Header::parse(bytes[..HEADER].try_into()?, MAX_TICKS)?;
+            from,
+        } = header;
         let (body, checksum) = bytes.split_at(bytes.len() - CHECKSUM);
         check(body.len() == HEADER + count * FRAME, "wrong command count")?;
         // Detect corruption, not authorship. Still validate every command and
@@ -294,11 +364,12 @@ impl Tape {
         check(digest(body) == checksum, "damaged recording")?;
         let mut inputs = Vec::with_capacity(count);
         for (tick, frame) in body[HEADER..].as_chunks::<FRAME>().0.iter().enumerate() {
-            inputs.push(Input::decode(frame).map_err(|e| format!("tick {tick}: {e}"))?);
+            inputs.push(Input::decode(frame, &header).map_err(|e| format!("tick {tick}: {e}"))?);
         }
         Ok(Self {
             map,
             route,
+            from,
             inputs,
             elapsed_ticks,
         })
@@ -353,7 +424,7 @@ impl<R: std::io::Read + std::io::Seek> Recording<R> {
         (0..self.header.count).map(|_| {
             let mut buf = [0; FRAME];
             self.input.read_exact(&mut buf)?;
-            Input::decode(&buf)
+            Input::decode(&buf, &self.header)
         })
     }
 }
@@ -373,6 +444,7 @@ mod tests {
         Tape {
             map: &MAPS[0],
             route: Route::MAIN,
+            from: None,
             inputs: vec![Input::capture([-89., -0.], &c).unwrap(); 3],
             elapsed_ticks: 1,
         }
@@ -432,6 +504,7 @@ mod tests {
         let tape = Tape {
             map: &MAPS[0],
             route: Route::MAIN,
+            from: None,
             inputs: vec![input; 4],
             elapsed_ticks: 0,
         };
@@ -540,6 +613,95 @@ mod tests {
         }
         assert!(Tape::decode(&sealed((MAPS.len() as u32) << 16)).is_err());
         assert!(Tape::decode(&sealed(u32::MAX)).is_err());
+    }
+
+    #[test]
+    fn a_longer_line_says_where_it_begins_and_may_restart() {
+        let stage = |n| Route::stage(n).unwrap();
+        let mut tape = Tape::decode(&sample()).unwrap();
+        for route in [Route::MAIN, stage(1), stage(3)] {
+            for (from, byte) in [(Route::MAIN, 0xff), (stage(1), 1), (stage(3), 3)] {
+                (tape.route, tape.from) = (route, Some(from));
+                let bytes = tape.encode().unwrap();
+                assert_eq!(bytes[32..36], [route.0 as u8, byte, 0, 0]);
+                let back = Tape::decode(&bytes).unwrap();
+                assert_eq!((back.route, back.from), (route, Some(from)));
+                assert_eq!(back.encode().unwrap(), bytes);
+            }
+        }
+        tape.from = Some(stage(4));
+        assert!(tape.encode().is_err(), "no such stage on this map");
+        tape.from = Some(stage(2));
+        tape.map = &MAPS[1];
+        assert!(tape.encode().is_err(), "a map in one piece");
+        tape.map = &MAPS[0];
+
+        // The restart key exists only there, in both readers.
+        tape.inputs[1] = tape.inputs[1].after_restart();
+        let mut bytes = tape.encode().unwrap();
+        let back = Tape::decode(&bytes).unwrap();
+        let keys = back.inputs.iter().map(|i| i.restarts());
+        assert!(keys.eq([false, true, false]));
+        let (mut p, mut c) = (Player::default(), Cmd::default());
+        back.inputs[1].apply(&mut p, &mut c);
+        assert_eq!((c.jump, c.duck, c.walk), (1, 0, 1));
+        tape.from = None;
+        assert!(tape.encode().is_err());
+        bytes[33] = 0;
+        let body = bytes.len() - CHECKSUM;
+        let sum = digest(&bytes[..body]);
+        bytes[body..].copy_from_slice(&sum);
+        assert!(Tape::decode(&bytes).is_err());
+        let stream = Recording::open(std::io::Cursor::new(&bytes), MAX_TICKS);
+        assert!(stream.is_err());
+    }
+
+    #[test]
+    fn a_stage_has_the_same_time_alone_after_another_and_on_the_way() {
+        use crate::course::display_tests::{fixture, step};
+        // Which route a step ended, and its time in ticks.
+        let fly = |course: &mut Course, a, b| {
+            let was = course.attempt();
+            step(course, a, b);
+            let routes = (0..=3).map(Route);
+            let done = routes.filter_map(|r| Some((r.0, r.time(&was, course)?)));
+            let ticks = |t: f64| (t / f64::from(0.015f32)).round() as u32;
+            done.map(|(r, t)| (r, ticks(t))).collect::<Vec<_>>()
+        };
+        let mut c = fixture();
+        assert!(c.arm(0, 1));
+        assert_eq!(fly(&mut c, 0., 0.), []);
+        assert_eq!(fly(&mut c, 0., 100.), []);
+        assert_eq!(fly(&mut c, 100., 200.), [(1, 1)]);
+        assert_eq!(fly(&mut c, 200., 200.), [], "waits in the next start");
+        // On to the next, back into its start, and off again.
+        assert_eq!(fly(&mut c, 200., 300.), []);
+        assert_eq!(fly(&mut c, 300., 200.), []);
+        assert_eq!(fly(&mut c, 200., 300.), []);
+        assert_eq!(fly(&mut c, 300., 350.), []);
+        assert_eq!(fly(&mut c, 350., 400.), [(2, 2)]);
+        assert_eq!(fly(&mut c, 400., 500.), []);
+        assert_eq!(fly(&mut c, 500., 600.), [(3, 1)], "the end, not of main");
+
+        c.reset();
+        assert_eq!(fly(&mut c, 0., 0.), []);
+        assert_eq!(fly(&mut c, 0., 100.), []);
+        assert_eq!(fly(&mut c, 100., 200.), [(1, 1)]);
+        assert_eq!(fly(&mut c, 200., 200.), []);
+        assert_eq!(fly(&mut c, 200., 300.), []);
+        assert_eq!(fly(&mut c, 300., 400.), [(2, 1)]);
+        assert_eq!(fly(&mut c, 400., 500.), []);
+        assert_eq!(fly(&mut c, 500., 600.), [(0, 6), (3, 1)]);
+        // Past a start into the end: that stage was not done.
+        assert!(c.arm(0, 1));
+        assert_eq!(fly(&mut c, 0., 100.), []);
+        assert_eq!(fly(&mut c, 100., 600.), []);
+        c.reset();
+        assert_eq!(fly(&mut c, 0., 0.), []);
+        assert_eq!(fly(&mut c, 0., 100.), []);
+        assert_eq!(fly(&mut c, 100., 200.), [(1, 1)]);
+        assert_eq!(fly(&mut c, 200., 300.), []);
+        assert_eq!(fly(&mut c, 300., 600.), [(0, 3)]);
     }
 
     #[test]

@@ -65,6 +65,7 @@ fn agree(map: &'static wosnext::commands::Map) -> crate::Result<()> {
         let tape = Tape {
             map,
             route,
+            from: None,
             inputs,
             elapsed_ticks: 1,
         };

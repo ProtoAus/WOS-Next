@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! One unbroken line of input out of a recording, for wos-check: from the last
-//! restart to the first finish, without what was taken back. No position, save
-//! or time of the player's is in it. A load leaves no trace: the line has to
-//! lead to the same finish in one go, or it is not written.
+//! restart to a finish, of the run or of a stage on its way, without what was
+//! taken back. No position, save or time of the player's is in it. A load leaves
+//! no trace: the line has to lead to the same finish in one go, or it is not
+//! written.
 use super::{
     check::{Replay, Seen},
     data::Piece,
@@ -55,11 +56,13 @@ impl Lead {
     }
     fn inputs(&self) -> Result<Vec<Input>> {
         let (mut view, mut cmd, mut out) = ([0.; 2], Cmd::default(), vec![]);
+        let mut again = false;
         for item in file::items(&self.data.bytes()?) {
             match item? {
                 Item::View(v) => view = v,
                 Item::Moves(axes, bits) => file::moves(&mut cmd, axes, bits),
-                Item::Tick => out.push(Input::capture(view, &cmd)?),
+                Item::Tick => out.push(input(view, &cmd, &mut again)?),
+                Item::Place { cut: false, .. } => again = true,
                 _ => return Err("damaged start of the recording".into()),
             }
         }
@@ -68,11 +71,23 @@ impl Lead {
     }
 }
 
+/// `again`: the restart key was pressed since the tick before.
+fn input(view: [f32; 2], cmd: &Cmd, again: &mut bool) -> Result<Input> {
+    let input = Input::capture(view, cmd)?;
+    Ok(if std::mem::take(again) {
+        input.after_restart()
+    } else {
+        input
+    })
+}
+
 /// The same while it is being flown.
 #[derive(Default)]
 pub struct Since {
     now: Option<Now>,
     made: u64,
+    /// The restart that only repeats a stage of a run that goes on.
+    again: Option<u64>,
 }
 struct Now {
     id: u64,
@@ -107,7 +122,7 @@ fn usual(cmd: &Cmd, course: &Course) -> bool {
 impl Since {
     /// Before a tick, with the command it is about to use.
     pub fn tick(&mut self, g: (u64, u64), reset: bool, cmd: &Cmd, course: &Course) {
-        if reset {
+        if reset && self.again != Some(g.0) {
             self.made += 1;
             let a = course.attempt();
             self.now = course.waiting().then(|| Now {
@@ -124,6 +139,14 @@ impl Since {
         let gone = |n: &Now| n.at.is_some_and(|at| at != g) || n.data.len() > LONGEST;
         if self.now.as_ref().is_some_and(gone) || !usual(cmd, course) {
             self.now = None;
+        }
+    }
+    /// A stage of a full run again from its start. The clock runs on.
+    pub fn retry(&mut self, revision: u64, place: Item) {
+        self.again = Some(revision);
+        if let Some(n) = &mut self.now {
+            place.put(&mut n.data);
+            n.at = None;
         }
     }
     /// And after everything that begins with it has begun.
@@ -204,42 +227,56 @@ pub struct Export {
 }
 
 impl Game {
-    /// Fly a finished run as it was recorded, and then its line of input alone
-    /// from the restart. Every tick has to be the same one.
-    pub(in crate::play) fn export(&mut self, run: Run) -> Result<Export> {
+    /// Fly a run as it was recorded, and then its line of input alone from the
+    /// restart. Every tick has to be the same one. `stage`: only up to where
+    /// that stage was done, on the way through a longer run.
+    pub(in crate::play) fn export(&mut self, run: Run, stage: Option<usize>) -> Result<Export> {
         let map = Map::named(&run.map).ok_or("runs on this map cannot be checked")?;
-        let (time, lead) = (run.time, run.lead.clone());
-        let time = time
-            .filter(|_| run.end.is_some())
-            .ok_or("this run has no finish")?;
+        let (time, lead) = (run.time.filter(|_| run.end.is_some()), run.lead.clone());
+        let whole = time.filter(|t| stage.is_none_or(|n| t.leg == (0, n)));
+        let split = run.splits.iter().rev();
+        let split = split
+            .map(|s| (s.time, s.tick))
+            .find(|(t, _)| whole.is_none() && stage.is_some_and(|n| t.leg == (0, n)));
+        let found = whole.map(|t| (t, run.ticks)).or(split);
+        let (time, last) = found.ok_or(match stage {
+            None => "this run has no finish",
+            Some(_) => "this stage was not done in this run",
+        })?;
         let lead = lead.ok_or(
             "this recording does not begin at a restart. Restart before a run that is to be checked",
         )?;
-        let (track, stage) = lead.leg;
-        let route = match (track, lead.single) {
-            (0, true) => Route::stage(stage.try_into()?)?,
-            (0, false) if stage == 1 => Route::MAIN,
+        let named = |(track, stage)| match (track, stage) {
+            (0, 0) => Ok(Route::MAIN),
+            (0, n) => Route::stage(n as u32),
+            _ => Err("only main and stage runs can be checked".into()),
+        };
+        let route = named(time.leg)?;
+        let from = match lead.leg {
+            (0, 1) if !lead.single => Route::MAIN,
+            leg if lead.single => named(leg)?,
             _ => return Err("only main and stage runs can be checked".into()),
         };
         let mut inputs = lead.inputs()?;
         let before = inputs.len();
         // Reject oversized lines before allocating the per-tick comparison.
         check(
-            run.ticks as usize <= LONGEST_TICKS.saturating_sub(before),
+            last as usize <= LONGEST_TICKS.saturating_sub(before),
             "the recording plus its run-up exceeds the four-hour export limit",
         )?;
         let run = Arc::new(run);
         let mut r = Replay::begin(run.clone(), None, self)?;
         let start = (between(&self.player), self.attempt_text());
-        let mut seen = Vec::with_capacity(run.ticks as usize);
-        loop {
+        let mut seen = Vec::with_capacity(last as usize);
+        let mut again = false;
+        while r.ticks < last {
             let view = [self.player.pitch, self.player.yaw];
             match r.next(self)? {
                 Seen::End => break,
                 Seen::Tick => {
                     let course = self.course.as_ref().ok_or("no course")?;
                     check(usual(&r.cmd, course), "this run has other movement rules")?;
-                    inputs.push(Input::capture(view, &r.cmd)?);
+                    inputs.push(input(view, &r.cmd, &mut again)?);
                     seen.push(state(&self.player));
                 }
                 Seen::Path(pos) | Seen::Mark(pos, _) => check(
@@ -250,7 +287,7 @@ impl Game {
                 Seen::Cut(false) => {
                     return Err("a save in this run was loaded without its recording".into());
                 }
-                Seen::Retry => return Err("a stage was begun again within this run".into()),
+                Seen::Retry => again = true,
                 Seen::Input(_) | Seen::Set => {}
             }
         }
@@ -258,36 +295,44 @@ impl Game {
 
         // One go, from the restart, without anything of the recording.
         self.course.as_mut().ok_or("no course")?.reset();
-        self.place(0, route.start(), route != Route::MAIN)?;
+        self.place(0, from.start(), from != Route::MAIN)?;
         let mut cmd = Cmd::native_defaults();
         let course = self.course.as_ref().ok_or("no course")?;
         cmd.maxvelocity = course.max_velocity();
-        check(route.at_start(course), "no such start")?;
-        let mut elapsed_ticks = 0;
+        check(from.at_start(course), "no such start")?;
+        // Straight from the route's own start to its first finish, or not.
+        let mut direct = from == route;
         let mut finished = false;
+        let mut result = None;
         for (i, input) in inputs.iter().enumerate() {
             if i == before {
                 let now = (between(&self.player), self.attempt_text());
                 check(now == start, "the wait before this run leads elsewhere")?;
             }
-            check(!finished, "this run goes on after its finish")?;
+            if input.restarts() {
+                self.restart();
+            }
+            direct &= !finished && !input.restarts();
             input.apply(&mut self.player, &mut cmd);
-            let course = |g: &Self| g.course.as_ref().map(|c| c.attempt().running());
-            let running = course(self) == Some(true);
+            let was = self.course.as_ref().ok_or("no course")?.attempt();
             self.step(cmd);
             let course = self.course.as_ref().ok_or("no course")?;
-            finished = route.finished(running, course).map_err(|e| {
-                format!("{e} at tick {i}. Restart before a run that is to be checked")
-            })?;
-            elapsed_ticks += u32::from(running);
+            if direct {
+                let now = route.finished(was.running(), course);
+                direct = now.is_ok();
+                finished = now.unwrap_or(false);
+            }
+            result = route.time(&was, course);
             if let Some(i) = i.checked_sub(before) {
                 let same = seen[i] == state(&self.player);
                 check(same, &format!("in one go, tick {} is another one", i + 1))?;
             }
         }
-        check(finished, "this run has no finish")?;
+        let result = result.ok_or("in one go, this run has no finish")?;
+        let elapsed_ticks = (result / f64::from(cmd.dt)).round() as u32;
         check(
             end == self.attempt_text()
+                && time.seconds == result
                 && time.seconds == f64::from(elapsed_ticks) * f64::from(cmd.dt),
             "in one go, the time is another one",
         )?;
@@ -295,6 +340,7 @@ impl Game {
             tape: Tape {
                 map,
                 route,
+                from: (!direct || !finished).then_some(from),
                 inputs,
                 elapsed_ticks,
             },
@@ -306,13 +352,13 @@ impl Game {
         a.map(|a| a.text()).unwrap_or_default()
     }
 
-    pub fn export_run(&mut self, from: &Path, to: &Path) -> Result<String> {
+    pub fn export_run(&mut self, from: &Path, to: &Path, stage: Option<usize>) -> Result<String> {
         check(
             to.extension().is_some_and(|e| e == "wosc"),
             "the new file must end in .wosc",
         )?;
         check(!to.try_exists()?, "that file is there already")?;
-        let Export { tape, segments } = self.export(Run::read(from)?)?;
+        let Export { tape, segments } = self.export(Run::read(from)?, stage)?;
         let bytes = tape.encode_with_limit(LONGEST_TICKS)?;
         let mut file = fs::File::create_new(to)?;
         if let Err(e) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
