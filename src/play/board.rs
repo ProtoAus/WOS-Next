@@ -263,13 +263,15 @@ impl Game {
         }
     }
 
-    /// Once a frame: what the disk threads have finished.
-    /// Before the game ends: until all is written, and what became of it.
-    pub fn last_times(&mut self, c: &mut Console) {
+    /// Before the map goes: until all is written, and what became of it.
+    pub fn last_times(&mut self, c: &mut Console) -> bool {
         self.record.writer.finish();
-        self.new_times(c);
+        self.new_times(c)
     }
-    pub fn new_times(&mut self, c: &mut Console) {
+    /// Once a frame: what the disk threads have finished. Whether a run with a
+    /// time is on the disk since the last call.
+    pub fn new_times(&mut self, c: &mut Console) -> bool {
+        let mut kept = false;
         if let Some(loading) = &self.times.loading
             && let Ok(files) = loading.try_recv()
         {
@@ -298,6 +300,7 @@ impl Game {
                 Said::Kept(file) => {
                     if let Source::Disk(path) = &file.source {
                         c.log(&format!("Input recorded: {}", path.display()));
+                        kept |= file.times().next().is_some();
                     }
                     self.times.add(*file);
                     // Not before all are known: the best may be among the rest.
@@ -309,6 +312,7 @@ impl Game {
                 }
             }
         }
+        kept
     }
 }
 

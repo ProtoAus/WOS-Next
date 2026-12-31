@@ -36,6 +36,8 @@ pub const LIMIT: usize = 200;
 const SURE: Duration = Duration::from_secs(3);
 /// What a key did stays on screen this long.
 const NOTE: Duration = Duration::from_secs(2);
+/// Something nobody pressed a key for is noticed later.
+const NEWS: Duration = Duration::from_secs(4);
 /// Shorter tries are missed starts. They do not replace the last real one.
 const TRY_TICKS: u32 = 17;
 
@@ -68,6 +70,14 @@ pub(super) struct Found {
     pub line: Line,
 }
 
+struct Note {
+    at: Instant,
+    text: String,
+    bad: bool,
+    /// Not about the saves: the open window does not show it for itself.
+    news: bool,
+}
+
 #[derive(Default)]
 pub struct Saves {
     map: String,
@@ -76,7 +86,7 @@ pub struct Saves {
     pub list: Vec<Save>,
     pub cursor: usize,
     sure: Option<Instant>,
-    note: Option<(Instant, String, bool)>,
+    note: Option<Note>,
     made: u64,
     // What to say of a save once it is on the disk.
     waits: Vec<(u64, String)>,
@@ -135,13 +145,27 @@ impl Saves {
     }
     /// The last answer and whether it was a refusal.
     pub fn note(&self) -> Option<(&str, bool)> {
-        self.note
-            .as_ref()
-            .filter(|(at, ..)| at.elapsed() < NOTE)
-            .map(|(_, text, bad)| (text.as_str(), *bad))
+        let n = self.note.as_ref()?;
+        (n.at.elapsed() < if n.news { NEWS } else { NOTE }).then_some((&n.text, n.bad))
+    }
+    /// Whether the open save window leaves the last answer to the note.
+    pub fn apart(&self) -> bool {
+        self.note.as_ref().is_some_and(|n| n.bad || n.news)
     }
     pub(super) fn say(&mut self, text: &str, bad: bool) {
-        self.note = Some((Instant::now(), text.to_owned(), bad));
+        self.note = Some(Note {
+            at: Instant::now(),
+            text: text.to_owned(),
+            bad,
+            news: false,
+        });
+    }
+    /// Something that happened by itself.
+    pub fn news(&mut self, text: &str, bad: bool) {
+        self.say(text, bad);
+        if let Some(note) = &mut self.note {
+            note.news = true;
+        }
     }
     /// Flying on from a save, or just failed and about to try again.
     pub fn practising(&self) -> bool {
@@ -297,10 +321,10 @@ impl Saves {
             Ok(()) => {
                 self.list[i].on_disk = true;
                 // Something newer may have been said since.
-                if let Some((_, now, false)) = &mut self.note
-                    && now.strip_prefix(SAVING) == text.strip_prefix(SAVED)
+                if let Some(note) = self.note.as_mut().filter(|n| !n.bad)
+                    && note.text.strip_prefix(SAVING) == text.strip_prefix(SAVED)
                 {
-                    now.clone_from(&text);
+                    note.text.clone_from(&text);
                 }
                 Some(text)
             }

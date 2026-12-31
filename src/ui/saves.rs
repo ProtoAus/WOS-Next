@@ -74,8 +74,8 @@ impl Ui {
         };
         let top = self.next_panel_y;
         let s = &g.saves;
-        // The open window shows for itself what worked, not what was refused.
-        if let Some((text, bad)) = s.note().filter(|&(_, bad)| bad || !c.saves) {
+        // The open window shows for itself what worked with a save, nothing else.
+        if let Some((text, bad)) = s.note().filter(|_| s.apart() || !c.saves) {
             let w = self.width(SMALL, text) + 2. * HUD_PAD;
             let y = if c.saves {
                 let h = layout(s.list.len(), bottom - top).2;

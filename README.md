@@ -120,7 +120,21 @@ test fails when one of those files changes and says how to decide whether old
 recordings are still good.
 
 A successful replay means the local simulation matched the claimed finish,
-**not** that somebody played live, or that the run is ranked. No data is sent.
+**not** that somebody played live, or that the run is ranked. The checker sends
+nothing.
+
+### Send times to a group by yourself
+
+The game sends no recordings and knows no server for them. If your group has a
+board, put a program called `sender` beside `runs/`. After a run with a time is
+saved, and once shortly after the start for what is still open, the game runs
+`./sender --auto GAME` in that folder. GAME is the running program, for
+`--export-run`. Lines `ok TEXT` and `bad TEXT` appear on the screen, others in
+the console. Exit code 75 asks to be started again later. The sender should
+give itself the lowest priority and go on when the game ends. `run_send 0` in
+the console stops it. Maps, settings and recordings cannot name another program,
+and scripted sessions (`--frames`, `--replay`, `--shot`, `--views`, `--factory`)
+start none.
 
 ## Licence
 

@@ -15,6 +15,7 @@ mod paths;
 mod play;
 mod replay;
 mod scene;
+mod sender;
 #[cfg(feature = "shadow")]
 mod shadow;
 #[cfg(feature = "rooms")]
@@ -632,6 +633,9 @@ fn run() -> Result<()> {
     let playing = !still && poses.is_empty();
     let mut pace = pace::Pace::default();
     let mut waited = Duration::ZERO;
+    let mut sender = sender::Sender::open(playing && !capture && !has("--factory"), &mut c);
+    // A run with a time was saved that the sender does not know of.
+    let mut kept = false;
     while !g.quit && frames < limit {
         let now = Instant::now();
         gpu.mark(false);
@@ -665,7 +669,8 @@ fn run() -> Result<()> {
             true
         });
         recording.poll(&mut c);
-        g.new_times(&mut c);
+        kept |= g.new_times(&mut c);
+        sender.frame(std::mem::take(&mut kept), now, &mut g.saves, &mut c);
         // The hand on the mouse, in degrees: the player's, or in a replay the
         // recorded one.
         let hand = g.watch_frame(&mut c, frame.elapsed).map_or_else(
@@ -736,6 +741,7 @@ fn run() -> Result<()> {
                         recording.shadow.label = None;
                     }
                     g.leave_map();
+                    kept |= g.last_times(&mut c);
                     drop(g);
                     display_start = switching;
                     level = next;
@@ -1010,7 +1016,8 @@ fn run() -> Result<()> {
     }
     recording.finish(&mut c);
     g.leave_map();
-    g.last_times(&mut c);
+    kept |= g.last_times(&mut c);
+    sender.finish(kept, &c);
     c.finish_history();
     // At process exit only: give QUIC time to release the ticket. No wait on
     // the render path, interactive leave, or a successful map change.
