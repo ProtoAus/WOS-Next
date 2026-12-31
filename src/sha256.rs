@@ -20,6 +20,29 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     let mut state = START;
     let (whole, rest) = bytes.as_chunks::<64>();
     blocks(&mut state, whole);
+    finish(state, rest, bytes.len())
+}
+
+/// Same file checksum, without allocating a second copy of a long recording.
+pub(crate) fn read_exact(
+    mut input: impl std::io::Read,
+    length: usize,
+) -> std::io::Result<[u8; 32]> {
+    let mut state = START;
+    let mut buf = [0; 16384];
+    let mut left = length;
+    while left >= buf.len() {
+        input.read_exact(&mut buf)?;
+        blocks(&mut state, buf.as_chunks::<64>().0);
+        left -= buf.len();
+    }
+    input.read_exact(&mut buf[..left])?;
+    let (whole, rest) = buf[..left].as_chunks::<64>();
+    blocks(&mut state, whole);
+    Ok(finish(state, rest, length))
+}
+
+fn finish(mut state: [u32; 8], rest: &[u8], length: usize) -> [u8; 32] {
     // The message ends with one set bit, zeros and its length in bits. That
     // needs a second block if fewer than nine bytes are free in the first.
     let mut tail = [[0; 64]; 2];
@@ -27,7 +50,7 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     let flat = tail.as_flattened_mut();
     flat[..rest.len()].copy_from_slice(rest);
     flat[rest.len()] = 0x80;
-    let bits = (bytes.len() as u64).wrapping_mul(8);
+    let bits = (length as u64).wrapping_mul(8);
     flat[used * 64 - 8..used * 64].copy_from_slice(&bits.to_be_bytes());
     blocks(&mut state, &tail[..used]);
     let mut out = [0; 32];
@@ -117,6 +140,17 @@ mod tests {
         let million = vec![b'a'; 1_000_000];
         let expected = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
         assert_eq!(hex(sha256(&million)), expected);
+    }
+
+    #[test]
+    fn streaming_matches_slice() {
+        let bytes: Vec<_> = (0..65540).map(|i| (i % 251) as u8).collect();
+        for n in [0, 1, 55, 56, 64, 120, 16383, 16384, 16385, 65540] {
+            let mut input = bytes.as_slice();
+            assert_eq!(read_exact(&mut input, n).unwrap(), sha256(&bytes[..n]));
+            assert_eq!(input, &bytes[n..]);
+        }
+        assert!(read_exact(&bytes[..], bytes.len() + 1).is_err());
     }
 
     // The end of the message moves across the block border and the last place

@@ -62,7 +62,10 @@ checker does not prove it. It refuses a run that does not begin at a restart
 (or more than about ten minutes after one), one where the map sent you back to
 the start since, one with a stage retry inside, and one from another movement.
 
-The 60,000-command limit includes time before departure (15 minutes per try).
+Direct capture and normal playback checks default to 60,000 commands (15
+minutes including time before departure). `--export-run` also supports longer
+finished recordings, up to four hours. To replay one over the default limit,
+use `wos-check --job maps run.wosc 960000`.
 These opt-in developer fixtures contain movement and view commands and are
 separate from the regular practice recorder and `.run` saves. Keep them private.
 Version 2 includes the route and does not read earlier experimental tapes.
@@ -71,6 +74,16 @@ For diagnosis `wos-check --trace maps stage2.wosc` also prints the tick trace.
 warm replays of the same decoded file. It counts all commands including the
 start-box run-up. Load time is reported separately; file I/O and decoding are
 not part of the replay measurement.
+
+For local batch processing, `wos-check --job-info` prints the protocol,
+revision, map and default byte limit. `wos-check --job MAPS FILE [MAX_TICKS]`
+reads a private, immutable, seekable `.wosc` in chunks. The default is 60,000
+commands. An operator can opt into a limit of up to 960,000 commands (four
+hours including the start-box wait). This does not change the desktop capture
+limit. Exit 0 with `WOS1 checked` means the finish replayed, exit 2 with
+`WOS1 rejected` means invalid format or replay, and other failures mean no
+verdict.
+
 A successful replay means the local simulation matched the claimed finish,
 **not** that somebody played live, or that the run is ranked. No data is sent.
 

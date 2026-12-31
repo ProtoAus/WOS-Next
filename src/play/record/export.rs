@@ -14,7 +14,7 @@ use crate::{
     play::{Cmd, Game, Player},
 };
 use std::{fs, io::Write, path::Path, sync::Arc};
-use wosnext::commands::{Input, MAP, MAX_TICKS, Route, Tape};
+use wosnext::commands::{Input, LONGEST_TICKS, MAP, Route, Tape};
 
 /// More of a wait than this, about ten minutes, is not kept.
 const LONGEST: usize = 1 << 19;
@@ -213,6 +213,11 @@ impl Game {
         };
         let mut inputs = lead.inputs()?;
         let before = inputs.len();
+        // Reject oversized lines before allocating the per-tick comparison.
+        check(
+            run.ticks as usize <= LONGEST_TICKS.saturating_sub(before),
+            "the recording plus its run-up exceeds the four-hour export limit",
+        )?;
         let run = Arc::new(run);
         let mut r = Replay::begin(run.clone(), None, self)?;
         let start = (state(&self.player), self.attempt_text());
@@ -297,14 +302,7 @@ impl Game {
         )?;
         check(!to.try_exists()?, "that file is there already")?;
         let Export { tape, segments } = self.export(Run::read(from)?)?;
-        check(
-            tape.inputs.len() <= MAX_TICKS,
-            &format!(
-                "a line of {} ticks. {MAX_TICKS} is the most that can be checked so far",
-                tape.inputs.len()
-            ),
-        )?;
-        let bytes = tape.encode()?;
+        let bytes = tape.encode_with_limit(LONGEST_TICKS)?;
         let mut file = fs::File::create_new(to)?;
         if let Err(e) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
             drop(file);

@@ -40,6 +40,43 @@ fn desktop_does_not_skip_capture_validation_in_diagnostic_modes() {
 }
 
 #[test]
+fn job_protocol_distinguishes_rejections_from_missing_maps() {
+    let exe = env!("CARGO_BIN_EXE_wos-check");
+    let info = Command::new(exe).arg("--job-info").output().unwrap();
+    assert!(info.status.success());
+    assert_eq!(
+        String::from_utf8(info.stdout).unwrap(),
+        format!("WOS1 {} surf_anubis {MAX_BYTES}\n", env!("COURSE_ID"))
+    );
+    let dir = std::env::temp_dir().join(format!("wos-job-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let run = |bytes: &[u8]| {
+        let path = dir.join("test.wosc");
+        fs::write(&path, bytes).unwrap();
+        Command::new(exe)
+            .current_dir(&dir)
+            .args(["--job", "no-maps"])
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    let bad = run(b"bad tape");
+    assert_eq!(bad.status.code(), Some(2));
+    assert_eq!(bad.stdout, b"WOS1 rejected format\n");
+    let bytes = Tape {
+        route: Route::MAIN,
+        inputs: vec![Input::capture([0.; 2], &Cmd::default()).unwrap(); 3],
+        elapsed_ticks: 1,
+    }
+    .encode()
+    .unwrap();
+    let unavailable = run(&bytes);
+    assert_eq!(unavailable.status.code(), Some(1));
+    assert!(unavailable.stdout.is_empty());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn rejects_bad_input_before_map_access() {
     let root = std::env::temp_dir().join(format!("wos-check-{}", std::process::id()));
     fs::create_dir(&root).unwrap();

@@ -18,6 +18,55 @@ const FRAME: usize = 24;
 const CHECKSUM: usize = 32;
 pub const MAX_TICKS: usize = 60_000;
 pub const MAX_BYTES: usize = HEADER + FRAME * MAX_TICKS + CHECKSUM;
+/// Hard ceiling for explicitly configured, long segmented captures (4 hours).
+pub const LONGEST_TICKS: usize = 960_000;
+
+pub fn byte_limit(max_ticks: usize) -> Result<usize> {
+    check(
+        (2..=LONGEST_TICKS).contains(&max_ticks),
+        "invalid recording limit",
+    )?;
+    Ok(HEADER + FRAME * max_ticks + CHECKSUM)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Header {
+    pub route: Route,
+    pub count: usize,
+    pub elapsed_ticks: u32,
+}
+
+impl Header {
+    pub fn validate(self, max_ticks: usize) -> Result<()> {
+        byte_limit(max_ticks)?;
+        check(
+            (2..=max_ticks).contains(&self.count),
+            "invalid command count",
+        )?;
+        check(
+            (1..self.count).contains(&(self.elapsed_ticks as usize)),
+            "invalid clock",
+        )
+    }
+
+    fn parse(bytes: &[u8; HEADER], max_ticks: usize) -> Result<Self> {
+        check(&bytes[..8] == MAGIC, "unknown recording format")?;
+        check(
+            &bytes[8..24] == CONTRACT.as_bytes(),
+            "wrong simulation revision",
+        )?;
+        let parsed = Self {
+            count: u32::from_le_bytes(bytes[24..28].try_into()?) as usize,
+            elapsed_ticks: u32::from_le_bytes(bytes[28..32].try_into()?),
+            route: match u32::from_le_bytes(bytes[32..36].try_into()?) {
+                0 => Route::MAIN,
+                n => Route::stage(n)?,
+            },
+        };
+        parsed.validate(max_ticks)?;
+        Ok(parsed)
+    }
+}
 
 /// Post-device, pre-movement input. Preserve f32 bits, including fractional
 /// stick positions. No angle quantization until the actual movement step.
@@ -152,13 +201,21 @@ pub struct Tape {
 }
 
 impl Tape {
+    pub(crate) fn header(&self) -> Header {
+        Header {
+            route: self.route,
+            count: self.inputs.len(),
+            elapsed_ticks: self.elapsed_ticks,
+        }
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>> {
+        self.encode_with_limit(MAX_TICKS)
+    }
+
+    pub fn encode_with_limit(&self, max_ticks: usize) -> Result<Vec<u8>> {
+        self.header().validate(max_ticks)?;
         let n = self.inputs.len();
-        check((1..=MAX_TICKS).contains(&n), "invalid command count")?;
-        check(
-            (1..n).contains(&(self.elapsed_ticks as usize)),
-            "invalid clock",
-        )?;
         let mut bytes = Vec::with_capacity(HEADER + n * FRAME + CHECKSUM);
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(CONTRACT.as_bytes());
@@ -180,26 +237,13 @@ impl Tape {
             (HEADER + CHECKSUM..=MAX_BYTES).contains(&bytes.len()),
             "invalid recording length",
         )?;
-        check(&bytes[..8] == MAGIC, "unknown recording format")?;
-        check(
-            &bytes[8..24] == CONTRACT.as_bytes(),
-            "wrong simulation revision",
-        )?;
-        let count = u32::from_le_bytes(bytes[24..28].try_into()?) as usize;
-        let elapsed_ticks = u32::from_le_bytes(bytes[28..32].try_into()?);
-        let route = match u32::from_le_bytes(bytes[32..36].try_into()?) {
-            0 => Route::MAIN,
-            n => Route::stage(n)?,
-        };
+        let Header {
+            count,
+            elapsed_ticks,
+            route,
+        } = Header::parse(bytes[..HEADER].try_into()?, MAX_TICKS)?;
         let (body, checksum) = bytes.split_at(bytes.len() - CHECKSUM);
-        check(
-            (1..=MAX_TICKS).contains(&count) && body.len() == HEADER + count * FRAME,
-            "wrong command count",
-        )?;
-        check(
-            (1..count).contains(&(elapsed_ticks as usize)),
-            "invalid clock",
-        )?;
+        check(body.len() == HEADER + count * FRAME, "wrong command count")?;
         // Detect corruption, not authorship. Still validate every command and
         // derive the result independently even if the checksum is correct.
         check(digest(body) == checksum, "damaged recording")?;
@@ -211,6 +255,55 @@ impl Tape {
             route,
             inputs,
             elapsed_ticks,
+        })
+    }
+}
+
+/// Backed by a private, immutable file. Validate the entire envelope and all
+/// frames before opening a native world. Replay checks each frame again.
+pub struct Recording<R> {
+    pub(crate) header: Header,
+    input: std::io::BufReader<R>,
+}
+
+impl<R: std::io::Read + std::io::Seek> Recording<R> {
+    pub fn open(mut file: R, max_ticks: usize) -> Result<Self> {
+        use std::io::{Seek, SeekFrom};
+        let max = byte_limit(max_ticks)?;
+        let len = file.seek(SeekFrom::End(0))?;
+        check(
+            ((HEADER + CHECKSUM) as u64..=max as u64).contains(&len),
+            "invalid recording length",
+        )?;
+        file.rewind()?;
+        let mut raw = [0; HEADER];
+        file.read_exact(&mut raw)?;
+        let header = Header::parse(&raw, max_ticks)?;
+        let body = HEADER + header.count * FRAME;
+        check(len == (body + CHECKSUM) as u64, "wrong command count")?;
+        file.rewind()?;
+        let sum = crate::sha256::read_exact(&mut file, body)?;
+        let mut checksum = [0; CHECKSUM];
+        file.read_exact(&mut checksum)?;
+        check(sum == checksum, "damaged recording")?;
+        let mut tape = Self {
+            header,
+            input: std::io::BufReader::new(file),
+        };
+        tape.input.seek(SeekFrom::Start(HEADER as u64))?;
+        for command in tape.commands() {
+            command?;
+        }
+        tape.input.seek(SeekFrom::Start(HEADER as u64))?;
+        Ok(tape)
+    }
+
+    pub(crate) fn commands(&mut self) -> impl Iterator<Item = Result<Input>> + '_ {
+        use std::io::Read;
+        (0..self.header.count).map(|_| {
+            let mut buf = [0; FRAME];
+            self.input.read_exact(&mut buf)?;
+            Input::decode(&buf)
         })
     }
 }
@@ -234,6 +327,30 @@ mod tests {
         }
         .encode()
         .unwrap()
+    }
+
+    #[test]
+    fn streaming_limits_and_validation() -> Result<()> {
+        use std::io::Cursor;
+        let mut t = Tape::decode(&sample())?;
+        t.inputs.resize(MAX_TICKS + 1, t.inputs[0]);
+        assert!(t.encode().is_err());
+        let mut bytes = t.encode_with_limit(MAX_TICKS + 1)?;
+        assert!(Tape::decode(&bytes).is_err());
+        assert!(Recording::open(Cursor::new(&bytes), MAX_TICKS).is_err());
+        assert!(byte_limit(usize::MAX).is_err());
+        assert!(t.encode_with_limit(LONGEST_TICKS + 1).is_err());
+        let mut stream = Recording::open(Cursor::new(&bytes), LONGEST_TICKS)?;
+        assert!(stream.commands().map(|v| v.unwrap()).eq(t.inputs));
+        for n in [0, HEADER - 1, HEADER, bytes.len() - 1] {
+            assert!(Recording::open(Cursor::new(&bytes[..n]), LONGEST_TICKS).is_err());
+        }
+        bytes.push(0);
+        assert!(Recording::open(Cursor::new(&bytes), LONGEST_TICKS).is_err());
+        bytes.pop();
+        bytes[HEADER] ^= 1;
+        assert!(Recording::open(Cursor::new(&bytes), LONGEST_TICKS).is_err());
+        Ok(())
     }
 
     #[test]
@@ -362,6 +479,7 @@ mod tests {
             let (body, checksum) = b.split_at_mut(HEADER + 3 * FRAME);
             checksum.copy_from_slice(&digest(body));
             assert!(Tape::decode(&b).is_err(), "at {offset}");
+            assert!(Recording::open(std::io::Cursor::new(b), MAX_TICKS).is_err());
         }
     }
 }

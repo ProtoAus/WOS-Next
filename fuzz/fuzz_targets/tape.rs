@@ -3,15 +3,22 @@
 
 use libfuzzer_sys::fuzz_target;
 use wosnext::{
-    commands::{Input, Route, Tape},
+    commands::{Input, MAX_TICKS, Recording, Route, Tape},
     digest,
     simulation::Cmd,
 };
 
+fn decode(bytes: &[u8]) -> wosnext::Result<Tape> {
+    let decoded = Tape::decode(bytes);
+    let stream = Recording::open(std::io::Cursor::new(bytes), MAX_TICKS);
+    assert_eq!(decoded.is_ok(), stream.is_ok());
+    decoded
+}
+
 // The parser never needs a game installation. Keep direct coverage of arbitrary
 // bytes, and exercise the frame decoder with an internally consistent envelope.
 fuzz_target!(|bytes: &[u8]| {
-    if let Ok(tape) = Tape::decode(bytes) {
+    if let Ok(tape) = decode(bytes) {
         assert_eq!(tape.encode().unwrap(), bytes);
     }
     let Some((&selector, commands)) = bytes.split_first() else {
@@ -28,7 +35,7 @@ fuzz_target!(|bytes: &[u8]| {
         elapsed_ticks: 1,
     };
     let mut tape = valid.encode().unwrap();
-    let decoded = Tape::decode(&tape).unwrap();
+    let decoded = decode(&tape).unwrap();
     assert_eq!(decoded.route, valid.route);
     assert_eq!(decoded.elapsed_ticks, valid.elapsed_ticks);
     assert_eq!(decoded.inputs, valid.inputs);
@@ -38,7 +45,7 @@ fuzz_target!(|bytes: &[u8]| {
     let n = frames.len().min(commands.len());
     frames[..n].copy_from_slice(&commands[..n]);
     checksum.copy_from_slice(&digest(body));
-    if let Ok(decoded) = Tape::decode(&tape) {
+    if let Ok(decoded) = decode(&tape) {
         assert_eq!(decoded.route, route);
         assert_eq!(decoded.encode().unwrap(), tape);
     }

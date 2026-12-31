@@ -9,7 +9,7 @@ use std::{
 use wosnext::{
     Result, bounded, check,
     checker::Checker,
-    commands::{Input, MAP, MAX_BYTES, Tape},
+    commands::{Input, MAP, MAX_BYTES, MAX_TICKS, Recording, Tape, byte_limit},
     course::Course,
     simulation::{Cmd, Player},
 };
@@ -100,6 +100,34 @@ fn trace_tick(
     Ok(())
 }
 
+// For a disposable worker with an immutable input file. Exit 1 means a
+// service error. Only explicit format or simulation rejections exit 2.
+fn job(maps: &Path, path: &Path, max_ticks: usize) -> Result<()> {
+    byte_limit(max_ticks)?;
+    let reject = |err: Box<dyn std::error::Error>, reason: &str| -> ! {
+        if err.is::<io::Error>() {
+            std::process::exit(1)
+        }
+        println!("WOS1 rejected {reason}");
+        std::process::exit(2)
+    };
+    let tape = Recording::open(std::fs::File::open(path)?, max_ticks)
+        .unwrap_or_else(|e| reject(e, "format"));
+    let mut checker = Checker::open(maps)?;
+    let finish = checker
+        .verify_recording(tape)
+        .unwrap_or_else(|e| reject(e, "replay"));
+    println!(
+        "WOS1 checked {} {} {} {} {}",
+        env!("COURSE_ID"),
+        MAP,
+        finish.route,
+        finish.elapsed_ticks,
+        finish.teleports
+    );
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     enum Mode {
@@ -108,6 +136,20 @@ fn run() -> Result<()> {
         Benchmark,
     }
     let (maps, file, mode) = match args.as_slice() {
+        [flag] if flag == "--job-info" => {
+            println!("WOS1 {} {MAP} {MAX_BYTES}", env!("COURSE_ID"));
+            return Ok(());
+        }
+        [flag, maps, file] if flag == "--job" => {
+            return job(Path::new(maps), Path::new(file), MAX_TICKS);
+        }
+        [flag, maps, file, limit] if flag == "--job" => {
+            return job(
+                Path::new(maps),
+                Path::new(file),
+                limit.to_str().ok_or("invalid limit")?.parse()?,
+            );
+        }
         [flag, maps] if flag == "--bench" => return benchmark(Path::new(maps), false),
         [flag, maps] if flag == "--probe-trace" => return benchmark(Path::new(maps), true),
         [flag, maps, file] if flag == "--trace" => (maps, file, Mode::Trace),
@@ -115,7 +157,7 @@ fn run() -> Result<()> {
         [maps, file] => (maps, file, Mode::Verify),
         _ => {
             return Err(
-                "usage: wos-check [--trace|--bench] MAPS INPUT | wos-check --bench|--probe-trace MAPS"
+                "usage: wos-check [--trace|--bench] MAPS INPUT | wos-check --bench|--probe-trace MAPS | wos-check --job-info | wos-check --job MAPS INPUT [MAX_TICKS]"
                     .into(),
             );
         }

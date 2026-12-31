@@ -3,7 +3,7 @@
 //! not from the previous player, a client-supplied snapshot or a camera path.
 use crate::{
     Result, bounded, check,
-    commands::{BSP_HASH, Input, MAP, MAX_TICKS, Route, Tape},
+    commands::{BSP_HASH, Header, Input, MAP, MAX_TICKS, Recording, Route, Tape},
     course::Course,
     simulation::{self, Cmd, Player},
 };
@@ -115,7 +115,23 @@ impl Checker {
     }
 
     pub fn verify(&mut self, tape: &Tape) -> Result<Finish> {
-        self.verify_observed(tape, |_, _, _, _| Ok(()))
+        self.verify_with_limit(tape, MAX_TICKS)
+    }
+
+    pub fn verify_with_limit(&mut self, tape: &Tape, max_ticks: usize) -> Result<Finish> {
+        tape.header().validate(max_ticks)?;
+        self.play(
+            tape.header(),
+            tape.inputs.iter().copied().map(Ok),
+            |_, _, _, _| Ok(()),
+        )
+    }
+
+    pub fn verify_recording<R: std::io::Read + std::io::Seek>(
+        &mut self,
+        mut recording: Recording<R>,
+    ) -> Result<Finish> {
+        self.play(recording.header, recording.commands(), |_, _, _, _| Ok(()))
     }
 
     /// Diagnostic output is optional. With the no-op observer the loop has no
@@ -123,19 +139,24 @@ impl Checker {
     pub fn verify_observed(
         &mut self,
         tape: &Tape,
+        observe: impl FnMut(usize, &Player, &Player, &Course) -> Result<()>,
+    ) -> Result<Finish> {
+        tape.header().validate(MAX_TICKS)?;
+        self.play(tape.header(), tape.inputs.iter().copied().map(Ok), observe)
+    }
+
+    fn play(
+        &mut self,
+        tape: Header,
+        inputs: impl Iterator<Item = Result<Input>>,
         mut observe: impl FnMut(usize, &Player, &Player, &Course) -> Result<()>,
     ) -> Result<Finish> {
-        let n = tape.inputs.len();
-        check((1..=MAX_TICKS).contains(&n), "invalid command count")?;
-        check(
-            (1..n).contains(&(tape.elapsed_ticks as usize)),
-            "invalid clock",
-        )?;
+        let n = tape.count;
         let (mut player, mut cmd) = self.reset(tape.route)?;
         let mut elapsed = 0;
         let mut before = Player::default();
-        for (index, &input) in tape.inputs.iter().enumerate() {
-            input.apply(&mut player, &mut cmd);
+        for (index, input) in inputs.enumerate() {
+            input?.apply(&mut player, &mut cmd);
             let running = self.course.attempt().running();
             // The World guard is held, rules are native and Input is bounded.
             unsafe {

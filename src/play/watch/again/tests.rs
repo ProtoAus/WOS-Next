@@ -485,8 +485,19 @@ fn evenings(
     assert!(a.tape.inputs == b.tape.inputs, "the same line of input");
     assert_eq!(a.tape.inputs.len(), way.len());
     assert_eq!(a.tape.elapsed_ticks, b.tape.elapsed_ticks);
-    quit(g);
     let bytes = b.tape.encode().unwrap();
+    if name == "evenings" {
+        // The last one.run is the segmented export. Check the file-writing
+        // path used by the CLI, including its separate, declared part count.
+        let path = dir.0.join("finished.wosc");
+        let from = dir.0.join("one.run");
+        let summary = g.export_run(&from, &path).unwrap();
+        assert_eq!(summary, "exported route=main ticks=2967 segments=3");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(g.export_run(&from, &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+    quit(g);
     #[cfg(feature = "checker")]
     if name == "evenings" {
         use wosnext::{checker::Checker, commands::Tape};
