@@ -84,7 +84,7 @@ fn screen(hold: bool, hz: f64, lead: f64, busy: f64, stutter: bool) -> (f64, [us
         missed[half] += usize::from(next - shown > beat * 1.5);
         delay += (next - read) * half as f64;
         if hold {
-            wait = method.next(next - shown, done - read, next - done);
+            wait = method.next(read, done, next, beat) - next;
         }
         shown = next;
     }
@@ -119,19 +119,110 @@ fn a_card_that_barely_makes_it_is_not_held_back() {
     assert!(after <= before + 0.01, "{before} {after}");
     assert!(missed[1] <= usual[1] + 3, "{usual:?} {missed:?}");
 }
+/// A card that was too slow for a while gets every refresh again.
 #[test]
-fn another_refresh_rate_is_learnt() {
-    let mut method = Refresh::default();
-    for _ in 0..3000 {
-        method.next(1000. / 300., 0.6, 2.);
+fn half_the_refreshes_are_never_taken_for_all() {
+    let (beat, mut method) = (1000. / 144., Refresh::default());
+    let (mut shown, mut wait, mut missed) = (0f64, 0., 0);
+    for i in 0..20_000 {
+        let work = if i < 5000 { 9. } else { 3. };
+        let done = shown + wait + work;
+        let next = ((done / beat).floor() + 1.) * beat;
+        missed += usize::from(i > 5100 && next - shown > beat * 1.5);
+        wait = method.next(done - work, done, next, beat) - next;
+        shown = next;
     }
-    assert!((method.beat - 1000. / 300.).abs() < 0.02);
-    for _ in 0..1000 {
-        method.next(1000. / 60., 0.6, 2.);
+    assert!(missed <= 3 && wait > 1., "{missed} {wait}");
+}
+/// Ten busy seconds, in which the news of many pictures comes late, then calm
+/// with a hiccup every 12 seconds that isn't the game's fault. Returns the
+/// refreshes lost while busy, the hold right after it and at the end, and the
+/// refreshes lost in between.
+fn busy(held: bool, hz: f64) -> (usize, f64, f64, usize) {
+    let (beat, mut method, mut dice) = (1000. / hz, Refresh::default(), Dice(3));
+    let (mut news, mut shown, mut wait) = (0f64, 0f64, 0.);
+    let (mut lost, mut after) = ([0, 0], 0.);
+    let (rough, rest) = ((10. * hz) as usize, (120. * hz) as usize);
+    for i in 0..rough + rest {
+        let work = dice.about(0.9, 0.15);
+        let done = news + wait + work;
+        let mut next = ((done / beat).floor() + 1.) * beat;
+        if i > rough && i % (12. * hz) as usize == 0 {
+            next += beat;
+        }
+        lost[usize::from(i >= rough)] += ((next - shown) / beat).round() as usize - 1;
+        let late = if i < rough && dice.roll() < 0.3 {
+            0.8 * beat * dice.roll()
+        } else {
+            0.05 * dice.roll()
+        };
+        let heard = next + late;
+        if held {
+            wait = (method.next(done - work, done, heard, beat) - heard).max(0.);
+        }
+        if i == rough + hz as usize {
+            after = method.hold;
+        }
+        (news, shown) = (heard, next);
     }
-    assert!((method.beat - 1000. / 60.).abs() < 0.1, "{}", method.beat);
+    (lost[0], after, method.hold, lost[1])
+}
+#[test]
+fn a_busy_computer_teaches_nothing_wrong() {
+    for hz in [144., 300., 360.] {
+        let (usual, _, _, hiccups) = busy(false, hz);
+        let (lost, after, end, later) = busy(true, hz);
+        // A refresh less the frame itself and the least margin.
+        let most = 1000. / hz * 0.9 - 0.4 - 0.9;
+        assert!(after > most * 0.8 && end > most * 0.8, "{hz} {after} {end}");
+        assert!(later <= hiccups + 2, "{hz} {later} {hiccups}");
+        assert!(
+            lost as f64 <= usual as f64 + 10. * hz * 0.01,
+            "{hz} {lost} {usual}"
+        );
+    }
+}
+/// A screen that waits for a late frame goes on from there, with FreeSync for
+/// example. The game follows, and no frame is late because of it.
+#[test]
+fn a_shifted_rhythm_is_followed() {
+    let (beat, mut method) = (1000. / 300., Refresh::default());
+    let (mut shown, mut start, mut waits) = (0f64, 0f64, vec![]);
+    for i in 0..2000 {
+        let done = start + if i == 1000 { 4. } else { 0.9 };
+        let next = (shown + beat).max(done);
+        waits.push(next - start);
+        start = method.next(start, done, next, beat).max(next);
+        shown = next;
+    }
+    assert!(waits[999] < 2. && waits[1050] < 2.1, "{waits:?}");
+    assert!(waits[1001..].iter().all(|&w| w < beat + 0.1), "{waits:?}");
+}
+#[test]
+fn a_wrong_answer_about_the_screen_does_no_harm() {
+    // Said: 60 Hz. True: 144. And no answer at all.
+    for said in [1000. / 60., 0.] {
+        let (beat, mut method) = (1000. / 144., Refresh::default());
+        let (mut shown, mut wait) = (0f64, 0.);
+        for _ in 0..2000 {
+            let done = shown + wait + 0.7;
+            let next = ((done / beat).floor() + 1.) * beat;
+            wait = method.next(done - 0.7, done, next, said) - next;
+            shown = next;
+        }
+        assert!(wait == 0. && shown < 2060. * beat, "{wait} {shown}");
+    }
 }
 
+/// Answers that never change, however late the frame starts.
+#[test]
+fn a_frame_never_waits_longer_than_one_refresh() {
+    let mut method = Refresh::default();
+    for i in 1..5000 {
+        let news = f64::from(i) * 2.8;
+        assert!(method.next(news - 2.8, news - 2.1, news, 2.8) <= news + 2.8);
+    }
+}
 #[test]
 fn beats_do_not_drift_and_never_rush() {
     let (mut beat, start) = (Beat::default(), Instant::now());
@@ -171,9 +262,11 @@ fn one_late_wake_up_does_not_keep_it_awake() {
     let mut sleeper = Sleeper {
         late: Duration::from_millis(1),
     };
+    // Not how late the sleeps then end: that depends on what else is running.
+    let wait = Duration::from_micros(300);
     let sleeps_again = (0..500).any(|_| {
-        sleeper.until(Instant::now() + Duration::from_micros(300));
-        sleeper.late < Duration::from_micros(250)
+        sleeper.until(Instant::now() + wait);
+        sleeper.late + Sleeper::LEAST < wait
     });
     assert!(sleeps_again, "still {:?}", sleeper.late);
 }

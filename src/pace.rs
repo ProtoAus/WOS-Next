@@ -86,66 +86,103 @@ impl Card {
     }
 }
 
-/// With vsync: how long to hold a frame back once the one before is on the
-/// screen, so that it is finished just before the following refresh. All times
-/// in milliseconds.
+/// With vsync: when a frame starts, so that it is finished just before the
+/// refresh after the one before. All times in milliseconds.
 #[derive(Default)]
 struct Refresh {
+    /// From a refresh to the start of the next frame.
     hold: f64,
     /// How long a finished frame should wait for its refresh.
     spare: f64,
-    /// Between two refreshes, the shortest seen lately.
+    /// Between two refreshes, as the system says it.
     beat: f64,
+    /// When the last picture really appeared, as far as is known. On a busy
+    /// computer the news of it comes late, but never early.
+    seen: f64,
+    /// How late the news comes, usually.
+    late: f64,
+    /// The frame on its way was held back.
+    held: bool,
+    /// Pictures that came too soon for the beat, less those that didn't.
+    early: u32,
     /// What a frame usually takes from the controls to the finished picture.
     work: f64,
-    /// Refreshes without a miss, and how many it takes to try a later start.
+    /// Time without a miss, time since something was learnt from one, and how
+    /// much of that it takes to try a later start.
     calm: f64,
+    good: f64,
     patience: f64,
     count: u32,
     missed: u32,
 }
 impl Refresh {
-    /// `gap`: from the refresh before to this one. `work`: from this frame's
-    /// controls to its finished picture. `slack`: from there to the refresh.
-    fn next(&mut self, gap: f64, work: f64, slack: f64) -> f64 {
-        if gap > 100. {
-            return self.hold; // a map was loading, or nothing was on the screen
-        }
-        if self.beat == 0. {
+    /// `read`: when this frame read the controls. `done`: when its picture was
+    /// finished. `news`: when the game heard that it is on the screen. `beat`:
+    /// what the system says about the screen, 0 if it doesn't. It isn't guessed
+    /// from the pictures: once every second refresh is missed, that looks like
+    /// a slower screen. Returns when the next frame should start.
+    fn next(&mut self, read: f64, done: f64, news: f64, beat: f64) -> f64 {
+        let (before, work) = (self.seen, done - read);
+        if self.beat != beat {
             *self = Self {
-                beat: gap,
+                beat,
                 work,
+                late: beat, // until it is known better
                 patience: 10_000.,
                 ..Self::default()
             };
         }
-        self.beat = gap.min(self.beat * 1.002);
+        self.seen = news;
+        if beat == 0. || self.early > 50 {
+            return news; // unknown, or this is the answer for another screen
+        }
+        if news - before > 100. {
+            return news + self.hold; // a map was loading, or nothing was shown
+        }
+        // The rhythm goes on, whenever the news comes. If it did shift, this
+        // follows in small steps, and until then frames start a bit early.
+        let beats = ((news - before) / beat + 0.1).floor().max(1.);
+        self.seen = news.min(before + beats * beat * 1.03);
+        let gap = self.seen - before;
+        self.early = if gap < beat * 0.75 {
+            self.early + 1
+        } else {
+            self.early.saturating_sub(1)
+        };
         self.count += 1;
-        let least = self.beat * 0.1 + 0.4;
+        self.late += ((news - self.seen).min(beat) - self.late) / 32.;
+        let least = beat * 0.1 + 0.4;
         let usual = work < self.work * 1.5;
         self.work += (work.min(self.work * 2.) - self.work) / 32.;
-        if gap > self.beat * 1.5 {
-            self.calm = 0.;
+        if gap > beat * 1.5 {
+            let calm = std::mem::take(&mut self.calm);
             self.missed += 1;
-            // An ordinary frame and still too late: it was held back too long.
-            // A stutter would have been late anyway and teaches nothing.
-            if usual && self.hold > 0. {
-                self.spare = (self.spare * 1.5 + 0.1).min(self.beat);
+            // An ordinary frame and still too late: it was held back too long,
+            // if that happens again and again. A stutter, a hiccup after many
+            // good frames or a busy computer teach nothing.
+            if usual && self.held && calm < 10_000. && self.late < beat * 0.12 {
+                // More than half a refresh only if it can't be anything else.
+                let most = if calm < 500. { beat } else { beat / 2. };
+                self.spare = (self.spare * 1.5 + 0.1).min(most.max(self.spare));
                 self.patience = (self.patience * 2.).min(600_000.);
                 self.hold -= self.spare;
+                self.good = 0.;
             }
         } else {
             self.calm += gap;
-            if self.calm > self.patience {
-                self.calm = 0.;
+            self.good += gap;
+            if self.good > self.patience {
+                self.good = 0.;
                 self.spare *= 0.9;
             }
-            let over = slack - self.spare;
+            let over = self.seen - done - self.spare - self.late;
             self.hold += if over < 0. { over / 2. } else { over / 8. };
         }
         self.spare = self.spare.max(least);
-        self.hold = self.hold.max(0.);
-        self.hold
+        // Whatever the screen answers, never more than one refresh.
+        self.hold = self.hold.clamp(0., beat);
+        self.held = self.seen + self.hold > news;
+        self.seen + self.hold
     }
 }
 
@@ -155,10 +192,15 @@ pub struct Pace {
     sleeper: Sleeper,
     card: Card,
     refresh: Refresh,
+    /// All times for `refresh` count from here.
+    zero: Option<Instant>,
     read: Option<Instant>,
-    shown: Option<Instant>,
     /// Frames until the screen is asked again after it gave no answer.
     blind: u32,
+    /// Between two refreshes as the system says it, and frames until it is
+    /// asked again: the window may be on another screen by then.
+    beat_said: f64,
+    ask: u32,
     /// The frame cap decided when this frame started, not the screen.
     capped: bool,
 }
@@ -175,13 +217,15 @@ impl Pace {
         let start = Instant::now();
         gpu.follow_frames(mode > 1 || (mode > 0 && vsync));
         if mode > 0 && !(vsync && self.screen(gpu)?) {
-            self.shown = None;
             if mode > 1 {
                 gpu.wait_done()?;
             } else {
                 gpu.wait_before_input()?;
                 let hold = self.card.next(ms(start.elapsed()));
                 self.hold(hold);
+            }
+            if vsync {
+                gpu.take_picture()?;
             }
         }
         let waited = start.elapsed();
@@ -206,15 +250,25 @@ impl Pace {
             self.blind = 100;
             return Ok(false);
         }
+        // Some systems call a frame shown while it still waits for its
+        // refresh. The next picture is free only after that.
+        gpu.take_picture()?;
         let shown = Instant::now();
-        let before = self.shown.replace(shown);
         // Below the refresh rate every frame starts on the cap's beat. Its
         // distances say nothing about the screen.
-        if let (Some(before), Some(read), false) = (before, self.read, self.capped) {
-            let hold = self
+        if let (Some(read), false) = (self.read, self.capped) {
+            if self.ask == 0 {
+                self.beat_said = gpu.refresh_time();
+                self.ask = 100;
+            }
+            self.ask -= 1;
+            let zero = *self.zero.get_or_insert(read);
+            let at = |time: Instant| ms(time - zero);
+            let due = self
                 .refresh
-                .next(ms(shown - before), ms(done - read), ms(shown - done));
-            self.hold(hold);
+                .next(at(read), at(done), at(shown), self.beat_said);
+            self.sleeper
+                .until(zero + Duration::from_secs_f64(due * 1e-3));
         }
         Ok(true)
     }

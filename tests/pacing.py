@@ -74,11 +74,19 @@ def check(game, log, keys):
     means = {name: r['mean'] for name, r in report.items()}
     assert abs(means['cap 300'] - 1000 / 300) < .01, means
     assert abs(means['vsync 1, cap 90'] - 1000 / 90) < .15, means
+    # One frame at a time costs more through Xwayland: about 1.4 times the plain time.
+    single = 1.55 if os.environ.get('WOS_VIDEO_DRIVER') == 'x11' else 1.35
     # The Vulkan checker makes the game itself several times slower.
     for vsync in (0, 1) if os.environ.get('WOS_VALIDATE') != '1' else ():
         plain = means[f'vsync {vsync}, low latency 0']
         assert means[f'vsync {vsync}, low latency 1'] < plain * 1.05, means
-        assert means[f'vsync {vsync}, low latency 2'] < plain * (1.05 if vsync else 1.35), means
+        assert means[f'vsync {vsync}, low latency 2'] < plain * (1.05 if vsync else single), means
     if os.environ.get('WOS_VALIDATE') != '1':
         assert means['vsync 1 again'] < means['vsync 1, low latency 0'] * 1.05, means
+    # What the game knows about this screen, and how late it dares to start.
+    screen = json.loads(next(line for line in text.splitlines() if line.startswith('vsync ')).split(' ', 1)[1])
+    print(screen)
+    assert abs(screen['every_ms'] - 1000 / 120) < .01, screen
+    if os.environ.get('WOS_VALIDATE') != '1':
+        assert screen['start_after_ms'] > 2 and screen['missed'] < screen['refreshes'] / 20, screen
     print('PASS every pacing mode, switched while playing')

@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Exercise the real console over a private Wayland socket. No desktop input.
+# WOS_VIDEO_DRIVER=x11: through Xwayland, as SDL chooses on many desktops.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ -z ${WOS_LOCK_GAME_FD:-} ]]; then exec ./queue.sh bash tests/switch.sh; fi
@@ -30,10 +31,17 @@ fi
 if [[ ${WOS_VALIDATE:-0} == 1 ]]; then
     export VK_LOADER_DEBUG=layer,error VK_KHRONOS_VALIDATION_LOG_FILENAME="$D/vvl.txt"
 fi
+# Xwayland wants a folder for its sockets that belongs to root or to it. In here
+# the usual one belongs to nobody, so it gets one that only this test can see.
+sockets=
+if [[ ${WOS_VIDEO_DRIVER:-} == x11 ]]; then
+    sockets='mkdir -p /tmp/.X11-unix && mount -t tmpfs tmpfs /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix && '
+fi
 env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
     XDG_RUNTIME_DIR="$D/run" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=gles2 WLR_HEADLESS_OUTPUTS=1 \
-    __GL_SHADER_DISK_CACHE_PATH="$D/nv" XDG_CACHE_HOME="$D/nv" SDL_VIDEO_DRIVER=wayland \
-    unshare -cn timeout -k 2 "$((25+20*pairs))" labwc -C "$D/config" -s "$D/probe" >"$D/lab" 2>&1
+    __GL_SHADER_DISK_CACHE_PATH="$D/nv" XDG_CACHE_HOME="$D/nv" SDL_VIDEO_DRIVER="${WOS_VIDEO_DRIVER:-wayland}" \
+    unshare -cnm --keep-caps bash -c "$sockets"'exec "$@"' - \
+    timeout -k 2 "$((25+20*pairs))" labwc -C "$D/config" -s "$D/probe" >"$D/lab" 2>&1
 if [[ ! -f $D/passed ]]; then tail -12 "$D/check"; exit 1; fi
 tail -5 "$D/check"
 if [[ ${WOS_VALIDATE:-0} == 1 ]]; then

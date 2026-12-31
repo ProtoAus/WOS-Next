@@ -595,14 +595,19 @@ static bool targets(Uint32 w, Uint32 h, bool ranges) {
   }
   return ok;
 }
-// Optional pacing point, never a second submission or a GPU idle wait.
-// Only the window thread calls this. Still acquire normally after input:
-// presentation mode, drawable size and device state can change meanwhile.
+// Until the card has taken the frame before the last. Only the window thread
+// calls this.
 int gpu_wait_before_input(void) {
   if (SDL_GetWindowFlags(win) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))
     return 1;
   REQUIRE(SDL_WaitForGPUSwapchain(dev, win));
   return 1;
+}
+// Milliseconds between two refreshes of the window's screen, 0 if unknown.
+float gpu_refresh_time(void) {
+  const SDL_DisplayMode *mode =
+      win ? SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win)) : NULL;
+  return mode && mode->refresh_rate > 1.f ? 1000.f / mode->refresh_rate : 0.f;
 }
 // Keep a fence of the frame handed over last, for gpu_wait_done.
 static SDL_GPUFence *last_frame;
@@ -1309,6 +1314,33 @@ static void retire(bool enabled, Driver *out) {
     out->oldest = pending ? SDL_GetTicksNS() - outstanding[0].sent : 0;
   }
 }
+// With vsync: the next picture to draw on, taken before the controls are read.
+// There may be only two of them. Then the next is free once the last has
+// appeared, and that wait would otherwise come between controls and drawing.
+typedef struct {
+  SDL_GPUCommandBuffer *cmd;
+  SDL_GPUTexture *swap;
+  Uint32 w, h;
+} Taken;
+static Taken taken;
+static bool give_back(void) {
+  SDL_GPUCommandBuffer *cmd = taken.cmd;
+  taken = (Taken){0};
+  return !cmd || SDL_SubmitGPUCommandBuffer(cmd);
+}
+int gpu_take_picture(void) {
+  if (taken.cmd ||
+      SDL_GetWindowFlags(win) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))
+    return 1;
+  REQUIRE(present_mode(1));
+  REQUIRE(taken.cmd = SDL_AcquireGPUCommandBuffer(dev));
+  REQUIRE(SDL_WaitAndAcquireGPUSwapchainTexture(taken.cmd, win, &taken.swap,
+                                                &taken.w, &taken.h));
+  // None right now, while the window changes. gpu_render tries again.
+  if (!taken.swap)
+    REQUIRE(give_back());
+  return 1;
+}
 int gpu_render(const Frame *f, const void *indices, Uint32 isize,
                const void *fx, Uint32 fsize, const void *ui, Uint32 usize,
                const char *shot, Driver *out) {
@@ -1317,14 +1349,19 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
     *out = (Driver){0};
   if (pending)
     retire(f->queue, out);
-  REQUIRE(present_mode(f->vsync));
+  // A picture taken before the controls were read keeps its mode.
+  if (!taken.cmd)
+    REQUIRE(present_mode(f->vsync));
   Uint64 ready = out ? SDL_GetTicksNS() : 0;
-  SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(dev);
+  SDL_GPUCommandBuffer *cmd =
+      taken.cmd ? taken.cmd : SDL_AcquireGPUCommandBuffer(dev);
   REQUIRE(cmd);
   Uint64 command = out ? SDL_GetTicksNS() : 0;
-  SDL_GPUTexture *swap = NULL;
-  Uint32 w = 0, h = 0;
-  REQUIRE(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, win, &swap, &w, &h));
+  SDL_GPUTexture *swap = taken.swap;
+  Uint32 w = taken.w, h = taken.h;
+  if (!taken.cmd)
+    REQUIRE(SDL_WaitAndAcquireGPUSwapchainTexture(cmd, win, &swap, &w, &h));
+  taken = (Taken){0};
   if (!swap) {
     REQUIRE(SDL_SubmitGPUCommandBuffer(cmd));
     SDL_Delay(8);
@@ -1602,6 +1639,7 @@ void gpu_close(void) {
   close_gamepad();
   gamepads_enabled = false;
   if (dev) {
+    give_back();
     gpu_abort();
     SDL_WaitForGPUIdle(dev);
     forget_last();

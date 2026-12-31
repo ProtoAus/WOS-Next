@@ -161,6 +161,8 @@ unsafe extern "C" {
     fn gpu_wait_before_input() -> i32;
     fn gpu_follow_frames(on: i32);
     fn gpu_wait_done() -> i32;
+    fn gpu_take_picture() -> i32;
+    fn gpu_refresh_time() -> f32;
     fn latency_open(measure: i32);
     fn latency_shown(ns: u64) -> i32;
     fn latency_mark(drawing: i32);
@@ -369,9 +371,19 @@ impl Video {
     pub fn wait_done(&mut self) -> Result<()> {
         check(unsafe { gpu_wait_done() } != 0, "frame wait failed")
     }
+    /// With vsync: the picture the next frame is drawn on, waiting until one is
+    /// free.
+    pub fn take_picture(&mut self) -> Result<()> {
+        check(unsafe { gpu_take_picture() } != 0, "no picture to draw on")
+    }
     /// Until the last frame is on the screen. False if that can't be known.
     pub fn wait_shown(&mut self, most: Duration) -> bool {
         unsafe { latency_shown(most.as_nanos() as u64) != 0 }
+    }
+    /// Milliseconds between two refreshes of the screen the window is on, 0 if
+    /// the system doesn't say.
+    pub fn refresh_time(&self) -> f64 {
+        unsafe { gpu_refresh_time() }.into()
     }
     /// For measuring: a frame reads its controls, or starts to draw.
     pub fn mark(&self, drawing: bool) {
