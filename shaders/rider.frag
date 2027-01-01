@@ -30,14 +30,18 @@ void main(){
     float sheen=edge*edge*edge;
     vec3 lit=base*(.65+.18*n.z+.30*key+.12*nv)+vec3(.21,.25,.32)*(rim+.85*shine+.49*sheen);
     if(id==3) lit+=.048*n.z+.028*clamp(local.z*.25,-1.,1.);
-    // Smoked racing visor, inset signal blade and cut-off tips, no face sprites.
+    // Two round lights on the smoked visor. Helmet-local units keep the
+    // eyes circular on both meshes; the blink closes them vertically.
     if(id==10){
-        float y=abs(local.y), z=local.z-.03-.22*max(0.,y-1.8);
-        float blade=max(abs(z)-.40*aperture, y-3.98+z*.8);
-        float aa=clamp(fwidth(z)*.55,.026,.6);
-        float signal=1.-smoothstep(-aa,aa,blade);
+        float z=local.z;
+        vec2 p=vec2(abs(local.y)-1.66,z);
+        float aa=clamp(.5*max(fwidth(local.y),fwidth(z)),.025,.85);
+        p.y/=max(aperture,.01);
+        float eye=1.-smoothstep(1.14-aa,1.14+aa,length(p));
+        vec2 spot=vec2(-.39*sign(local.y),.49);
+        float glint=1.-smoothstep(.32-aa,.32+aa,length(p-spot));
         lit=vec3(.027,.045,.069)+vec3(.10,.16,.22)*smoothstep(-1.,3.,z);
-        lit+=aperture*(accent*(.26*exp(-abs(z)*1.45)+signal*.88)+signal*.15);
+        lit+=aperture*eye*mix(accent+.1,vec3(1.),glint);
         lit+=.09*smoothstep(.85,1.1,local.z)*(1.-smoothstep(1.3,3.,local.z));
     }
     if(id==8 || id==9){
