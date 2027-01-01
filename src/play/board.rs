@@ -145,6 +145,13 @@ fn rows(files: &[File], leg: (usize, usize), kind: Kind) -> Vec<Row> {
     out
 }
 
+pub const WEEK: u64 = 7 * 86400;
+/// Monday 00:00 UTC, using the same Unix seconds as Time::at.
+pub fn week_start(at: u64) -> u64 {
+    const MONDAY: u64 = 4 * 86400;
+    at.saturating_sub(MONDAY) / WEEK * WEEK + MONDAY
+}
+
 /// What may go: neither among the best of anything nor new.
 fn surplus(files: &[File]) -> Vec<usize> {
     if files.len() <= NEWEST {
@@ -160,9 +167,20 @@ fn surplus(files: &[File]) -> Vec<usize> {
         .collect::<Vec<_>>();
     legs.sort_unstable();
     legs.dedup();
+    let week = week_start(super::record::now());
     for leg in legs {
         for kind in [Kind::Clean, Kind::Segmented] {
-            for r in rows(files, leg, kind).iter().take(BEST) {
+            let ranked = rows(files, leg, kind);
+            // The best of the current event may not be an all-time best.
+            if kind == Kind::Clean
+                && leg.1 == 0
+                && let Some(r) = ranked
+                    .iter()
+                    .find(|r| (week..week + WEEK).contains(&r.time.at))
+            {
+                keep[r.file] = true;
+            }
+            for r in ranked.iter().take(BEST) {
                 keep[r.file] = true;
             }
         }
@@ -177,6 +195,31 @@ fn ours(name: &str) -> bool {
     };
     let kinds = ["main-", "stage", "bonus", "unfinished"];
     at.bytes().all(|b| b.is_ascii_digit()) && kinds.iter().any(|p| rest.starts_with(p))
+}
+
+/// A background, header-only index of complete course and bonus times. Like
+/// the board itself this is local history, not verification or a submission.
+pub(crate) fn course_times(map: &str, add: impl FnMut(Time)) {
+    read_course_times(&Path::new("runs").join(map), map, add)
+}
+
+pub(super) fn read_course_times(dir: &Path, map: &str, mut add: impl FnMut(Time)) {
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().is_some_and(ours)
+            && entry.file_type().is_ok_and(|f| f.is_file())
+            && let Ok((run, _)) = Run::head(&entry.path())
+            && run.map == map
+            && let Some(t) = run.time
+            && run
+                .end
+                .is_some_and(|a| a.over() && super::record::file::leg(&a) == t.leg)
+        {
+            add(t);
+        }
+    }
 }
 
 fn read(dir: &Path) -> Vec<File> {

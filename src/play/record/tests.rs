@@ -695,6 +695,60 @@ fn main_capture_saves_once_without_overwriting_or_splicing() {
 
 #[test]
 #[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
+fn practice_mission_updates_before_writer_and_reloads() {
+    use crate::console::browser::Browser;
+    let _guard = MOVER.lock().unwrap();
+    let dir = Folder::new("story");
+    let mut g = game();
+    let mut c = Console::new("surf_anubis", false);
+    let mut b = Browser::new(false);
+    b.page = crate::console::browser::story::STORY;
+    c.browser = Some(Box::new(b));
+    g.record.map = "surf_anubis".into();
+    g.record.dir = Some(dir.0.clone());
+    g.restart();
+    Hand::new(0).play(&mut g, &mut c, 3.5);
+    let book = c.browser.as_ref().unwrap().book();
+    assert_eq!(book.trophies, 3, "clean main, not the two splits");
+    let best = book.chapters[2].levels[1].best.unwrap();
+    drop(g);
+    let mut times = vec![];
+    crate::play::board::read_course_times(&dir.0, "surf_anubis", |t| times.push(t));
+    assert_eq!(times.len(), 1);
+    assert_eq!(best, (times[0].seconds * 1000.).round() as u64);
+}
+
+#[test]
+#[ignore = "requires all reviewed courses and exclusive mover access"]
+fn practice_mission_destinations() {
+    use crate::{console::browser::story, maps};
+    let _guard = MOVER.lock().unwrap();
+    for level in ["anubis", "boreas", "demise", "tensor2", "garden", "null"] {
+        let map = format!("surf_{level}");
+        let path = maps::find(&map).unwrap().1;
+        let mut g = Game::new(path.to_str().unwrap(), None).unwrap();
+        g.points = maps::viewpoints(&maps::open(&map).unwrap()).unwrap();
+        let course = Course::load(&crate::paths::maps(), &map).unwrap();
+        let routes = course.legs();
+        g.course = Some(course);
+        let mut c = Console::new(&map, true);
+        for (track, stage) in routes.into_iter().rev() {
+            if stage != 0 {
+                continue;
+            }
+            c.actions.push_back(story::start(track));
+            g.actions(&mut c);
+            assert_eq!(
+                g.course.as_ref().unwrap().restart_leg(),
+                (track, 1),
+                "{map}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
 fn practice_recorded_runs_play_again_exactly() {
     let _guard = MOVER.lock().unwrap();
     let dir = Folder::new("runs");

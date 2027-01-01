@@ -497,6 +497,7 @@ fn run() -> Result<()> {
     // The full-screen browser never offers a local Play action.
     if (menu || has("--menu-web")) && !has("--classic-menu") {
         let mut browser = console::browser::Browser::new(has("--menu-web"));
+        browser.story.storage(!has("--factory"));
         if directory {
             browser.status = console::browser::Connection::Connecting;
             browser.start_map = selected.map(maps::name).transpose()?;
@@ -771,6 +772,7 @@ fn run() -> Result<()> {
             #[cfg(feature = "rooms")]
             if directory && room.as_ref().is_none_or(|r| !r.connected()) {
                 if let Some(b) = c.browser.as_mut() {
+                    b.story.pending = None;
                     b.pending_join = None;
                 }
                 g.quit = false;

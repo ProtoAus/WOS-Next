@@ -170,19 +170,156 @@ static int read_page(json_object *obj, const char *map, const char *tier,
   return 1;
 }
 
-int menu_web_page(const uint8_t *data, size_t size, const char *map,
-                  const char *tier, int track, int leg, int offset,
-                  struct Page *page) {
+static json_object *document(const uint8_t *data, size_t size) {
   json_tokener *tok = json_tokener_new_ex(16);
   if (!tok)
     return 0;
   json_tokener_set_flags(tok, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
   json_object *obj = json_tokener_parse_ex(tok, (const char *)data, (int)size);
   int ok = json_tokener_get_error(tok) == json_tokener_success &&
-           json_tokener_get_parse_end(tok) == size &&
-           read_page(obj, map, tier, track, leg, offset, page);
-  json_object_put(obj);
+           json_tokener_get_parse_end(tok) == size;
   json_tokener_free(tok);
+  if (!ok) {
+    json_object_put(obj);
+    return NULL;
+  }
+  return obj;
+}
+
+int menu_web_page(const uint8_t *data, size_t size, const char *map,
+                  const char *tier, int track, int leg, int offset,
+                  struct Page *page) {
+  json_object *obj = document(data, size);
+  int ok = obj && read_page(obj, map, tier, track, leg, offset, page);
+  json_object_put(obj);
+  return ok;
+}
+
+// Fixed, caller-owned result; see src/menu_web/story.rs. Use one atomic
+// response for chapters, goals, standings and the selected player's medals.
+struct Goal { uint32_t points, live; char label[321]; };
+struct Level {
+  uint64_t from, to;
+  uint32_t number, chapter, track, timed, fog, earned, finished, goals;
+  char map[129];
+  struct Goal goal[4];
+};
+struct Chapter { uint32_t bar; char title[321]; };
+struct Leader { uint32_t points; char who[13], name[321]; };
+struct Ladder {
+  uint64_t at;
+  uint32_t pending, chapters, levels, leaders, trophies, opened, rank;
+  char revision[13], player[321];
+  struct Chapter chapter[40];
+  struct Level level[200];
+  struct Leader leader[100];
+};
+static int copy_text(json_object *obj, const char *key, char *dest, size_t cap) {
+  const char *s = text(obj, key);
+  if (!s || strlen(s) >= cap)
+    return 0;
+  memcpy(dest, s, strlen(s) + 1);
+  return 1;
+}
+#define COPY(obj, key, dest) copy_text(obj, key, dest, sizeof(dest))
+static int count(json_object *a, size_t max, uint32_t *n) {
+  if (!json_object_is_type(a, json_type_array) || json_object_array_length(a) > max)
+    return 0;
+  *n = json_object_array_length(a);
+  return 1;
+}
+static int flag(json_object *obj, const char *key, uint32_t *out) {
+  json_object *v = field(obj, key);
+  if (!json_object_is_type(v, json_type_boolean))
+    return 0;
+  *out = json_object_get_boolean(v);
+  return 1;
+}
+static int bounded_number(json_object *obj, const char *key, uint32_t max, uint32_t *out) {
+  int64_t n = number(obj, key);
+  if (n < 0 || n > max)
+    return 0;
+  *out = n;
+  return 1;
+}
+int menu_web_mark(const uint8_t *data, size_t size, char who[13]) {
+  json_object *obj = document(data, size);
+  int ok = number(obj, "v") == 1 && copy_text(obj, "who", who, 13);
+  json_object_put(obj);
+  return ok;
+}
+static int read_story(json_object *obj, const char *list, const char *who, struct Ladder *out) {
+  json_object *chapters = field(obj, "chapters"), *levels = field(obj, "levels");
+  json_object *leaders = field(obj, "leaders"), *player = NULL;
+  int64_t at = number(obj, "at");
+  if (number(obj, "v") != 1 || at <= 0 || !matches(obj, "list", list) ||
+      !matches(obj, "requested_player", who) || !COPY(obj, "rev", out->revision) ||
+      !flag(obj, "pending", &out->pending) || !count(chapters, 40, &out->chapters) ||
+      !count(levels, 200, &out->levels) || !count(leaders, 100, &out->leaders) ||
+      !json_object_object_get_ex(obj, "player", &player))
+    return 0;
+  out->at = at;
+  if (player && (!*who || !matches(player, "who", who) || !COPY(player, "name", out->player) ||
+                 !bounded_number(player, "trophies", 800, &out->trophies) ||
+                 !bounded_number(player, "opened", out->chapters, &out->opened) || !out->opened))
+    return 0;
+  if (player && field(player, "rank") &&
+      !bounded_number(player, "rank", 10000000, &out->rank))
+    return 0;
+  for (uint32_t i = 0; i < out->chapters; ++i) {
+    json_object *c = json_object_array_get_idx(chapters, i);
+    if (!COPY(c, "title", out->chapter[i].title) ||
+        !bounded_number(c, "bar", 1000000, &out->chapter[i].bar))
+      return 0;
+  }
+  for (uint32_t i = 0; i < out->levels; ++i) {
+    json_object *lv = json_object_array_get_idx(levels, i);
+    json_object *goals = field(lv, "goals"), *window = NULL;
+    struct Level *m = &out->level[i];
+    if (!COPY(lv, "map", m->map) || !flag(lv, "timed", &m->timed) ||
+        !bounded_number(lv, "number", 200, &m->number) ||
+        m->number <= (i ? out->level[i - 1].number : 0) ||
+        !bounded_number(lv, "chapter", out->chapters, &m->chapter) || !m->chapter ||
+        !bounded_number(lv, "track", 512, &m->track) ||
+        (player && (!bounded_number(lv, "earned", 4, &m->earned) ||
+                    !flag(lv, "finished", &m->finished))) ||
+        !json_object_object_get_ex(lv, "window", &window) || !count(goals, 4, &m->goals))
+      return 0;
+    m->fog = matches(lv, "mode", "maxfog");
+    if (window) {
+      if (!json_object_is_type(window, json_type_array) || json_object_array_length(window) != 2)
+        return 0;
+      json_object *a = json_object_array_get_idx(window, 0), *b = json_object_array_get_idx(window, 1);
+      if (!json_object_is_type(a, json_type_int) || !json_object_is_type(b, json_type_int) ||
+          json_object_get_int64(a) < 0 || json_object_get_int64(b) <= json_object_get_int64(a))
+        return 0;
+      m->from = json_object_get_int64(a);
+      m->to = json_object_get_int64(b);
+    }
+    for (uint32_t j = 0; j < m->goals; ++j) {
+      json_object *g = json_object_array_get_idx(goals, j);
+      struct Goal *goal = &m->goal[j];
+      if (!bounded_number(g, "points", 4, &goal->points) ||
+          goal->points <= (j ? m->goal[j - 1].points : 0) ||
+          !COPY(g, "text", goal->label) || !flag(g, "live", &goal->live))
+        return 0;
+    }
+  }
+  for (uint32_t i = 0; i < out->leaders; ++i) {
+    json_object *l = json_object_array_get_idx(leaders, i);
+    struct Leader *r = &out->leader[i];
+    if (!COPY(l, "who", r->who) || !COPY(l, "name", r->name) ||
+        !bounded_number(l, "trophies", 800, &r->points))
+      return 0;
+  }
+  return 1;
+}
+#undef COPY
+int menu_web_story(const uint8_t *data, size_t size, const char *list, const char *who,
+                   struct Ladder *out) {
+  json_object *obj = document(data, size);
+  int ok = obj && read_story(obj, list, who, out);
+  json_object_put(obj);
   return ok;
 }
 

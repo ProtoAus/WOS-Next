@@ -17,6 +17,8 @@ pub struct Map {
     pub id: String,
     pub name: String,
     pub installed: bool,
+    /// Routes from the pinned timer document, never catalogue claims.
+    pub timed: Vec<(usize, usize)>,
     pub public: bool,
     pub tier: u8,
     pub stages: Option<u16>,
@@ -216,6 +218,11 @@ pub fn load(remote: Option<&[u8]>) -> Result<Vec<Map>, String> {
             .or_insert_with(|| Map::new(&name));
         m.installed = true;
         m.name = name;
+        if maps::compat::course(&m.id)
+            && let Ok(course) = crate::course::Course::load(&paths::maps(), &m.id)
+        {
+            m.timed = course.legs();
+        }
     }
     // Optional, public-data-only batch export. No fetching one board per map.
     let snapshot = file(&root.join("data/podium.tsv"), 8 << 20).or_else(|| {

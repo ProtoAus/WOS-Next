@@ -786,7 +786,7 @@ impl Game {
             c.release_forward();
         }
         self.trail();
-        self.record_result();
+        self.record_result(c);
         self.live_turn = Some(if self.player.teleports == teleports {
             key_turn
         } else {

@@ -15,6 +15,7 @@ use crate::console::{
     picker::Rect,
 };
 use crate::rider;
+mod story;
 
 fn clock(ms: u64) -> String {
     format!("{}:{:02}.{:03}", ms / 60000, ms / 1000 % 60, ms % 1000)
@@ -124,7 +125,12 @@ impl Ui {
         let [w, h] = l.screen;
         let s = l.scale;
         self.rect(0., 0., w, h, 0., [0.052, 0.067, 0.112, 1.]);
-        if let Some(m) = b.selected() {
+        let background = if b.missions() {
+            b.book().mission().and_then(|mission| b.course_map(mission))
+        } else {
+            b.selected()
+        };
+        if let Some(m) = background {
             let image = b
                 .photo(m)
                 .map(|(a, z)| (256, a as f32 / z as f32))
@@ -162,7 +168,9 @@ impl Ui {
         }
         self.menu_chip(b, Hit::Players, l.toggle, "Players", b.people_open());
         self.menu_chip(b, Hit::Close, l.close, "X", false);
-        if b.page == rider::PAGE {
+        if b.missions() {
+            self.mission_page(b, look);
+        } else if b.page == rider::PAGE {
             self.rider_page(b, c, look);
         } else if b.page < 2 {
             self.menu_list(b, look);
@@ -216,6 +224,12 @@ impl Ui {
             warn
         } else if b.status == Connection::Disconnected {
             "F6  Reconnect     F10  Quit"
+        } else if b.missions() && b.story.editing {
+            "Public WOS handle (12 hex) or lobby mark (8 hex)     Enter  View     Esc  Cancel"
+        } else if b.missions() && b.story.wos {
+            "WOS results only     Enter  Practice in Next     Left / Right  Chapter     Tab  Next     F5  Refresh"
+        } else if b.missions() {
+            "Enter  Play     Up / Down  Mission     Left / Right  Chapter     Tab  WOS     Esc  Back"
         } else if b.page == rider::PAGE {
             if b.controls.lab {
                 "T Terrain    H View    B Visor    P Pause    K Crash    Left / Right Rotate    L Finish"

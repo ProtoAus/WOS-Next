@@ -29,6 +29,9 @@ type Answer = Result<Page, String>;
 #[cfg_attr(not(feature = "menu-web"), allow(dead_code))]
 enum Command {
     Scan(Option<Vec<u8>>),
+    History(u64),
+    #[cfg(feature = "menu-web")]
+    Ladder(super::story::Request),
     Tiles(Vec<Tile>),
     #[cfg(feature = "menu-web")]
     Catalogue,
@@ -39,6 +42,12 @@ enum Command {
 #[cfg_attr(not(feature = "menu-web"), allow(dead_code))]
 enum Reply {
     Scan(Result<Vec<Map>, String>),
+    History(super::story::History),
+    #[cfg(feature = "menu-web")]
+    Ladder(
+        super::story::Request,
+        Result<super::story::Snapshot, String>,
+    ),
     Tiles(Vec<(Tile, Option<Vec<u8>>)>),
     #[cfg(feature = "menu-web")]
     Catalogue(Result<Vec<u8>, String>),
@@ -51,6 +60,10 @@ fn fetch(cmd: Command) -> Reply {
     use crate::menu_web as web;
     match cmd {
         Command::Catalogue => Reply::Catalogue(web::catalogue()),
+        Command::Ladder(req) => {
+            let snapshot = web::story::fetch(&req);
+            Reply::Ladder(req, snapshot)
+        }
         Command::Board(key) => {
             let result = web::board(&key.map, key.route.0, key.route.1, key.source, key.offset)
                 .map(|b| Page {
@@ -107,6 +120,7 @@ impl Worker {
                             atlas = catalogue::Atlas::default();
                             Reply::Scan(catalogue::load(online.as_deref()))
                         }
+                        Command::History(week) => Reply::History(super::story::history(week)),
                         Command::Tiles(mut ids) => {
                             ids.sort_unstable();
                             Reply::Tiles(ids.into_iter().map(|t| (t, atlas.tile(t))).collect())
@@ -255,6 +269,7 @@ impl Assets {
 }
 impl Browser {
     pub(super) fn service(&mut self, now: Instant) {
+        self.mission_clock(now);
         if self.io.disk.is_none() {
             self.io.disk = Worker::start(false);
             if self.io.disk.is_none() {
@@ -272,13 +287,19 @@ impl Browser {
         for reply in replies.into_iter().flatten() {
             let backoff = match &reply {
                 #[cfg(feature = "menu-web")]
-                Reply::Catalogue(Err(e)) => retry(e),
+                Reply::Catalogue(Err(e)) | Reply::Ladder(_, Err(e)) => retry(e),
                 Reply::Board(_, Err(e)) | Reply::Avatar(_, Err(e)) | Reply::Photo(_, Err(e)) => {
                     retry(e)
                 }
                 _ => None,
             };
             match reply {
+                Reply::History(scan) => self.story.merge(scan),
+                #[cfg(feature = "menu-web")]
+                Reply::Ladder(req, result) => {
+                    self.story.public.accept(req, result, now, self.layout.rows);
+                    self.keep_mission();
+                }
                 Reply::Scan(result) => {
                     self.io.loaded = true;
                     match result {
@@ -356,10 +377,22 @@ impl Browser {
         }
         if self.io.dirty && self.io.disk.as_ref().is_some_and(|w| !w.busy) {
             let mut tiles = Vec::new();
-            for tile in self
-                .selected()
+            let missions = self
+                .book()
+                .current()
                 .into_iter()
-                .chain(self.visible_maps())
+                .flat_map(|c| &c.levels)
+                .skip(self.book().first)
+                .take(self.layout.rows)
+                .filter(|_| self.missions())
+                .filter_map(|m| self.course_map(m));
+            for tile in missions
+                .chain(
+                    self.selected()
+                        .into_iter()
+                        .chain(self.visible_maps())
+                        .filter(|_| self.page < 2),
+                )
                 .filter_map(|m| m.tile)
             {
                 if !self.io.tiles.contains(&tile) && !tiles.contains(&tile) {
@@ -373,6 +406,15 @@ impl Browser {
                 self.io.disk.as_mut().unwrap().send(Command::Tiles(tiles))
             }
             self.io.dirty = false;
+        }
+        if self.story.read_history
+            && self.story.disk
+            && let Some(disk) = self.io.disk.as_mut().filter(|w| !w.busy)
+        {
+            disk.send(Command::History(crate::play::board::week_start(
+                self.story.at,
+            )));
+            self.story.read_history = false;
         }
         if !self.web || now < self.io.next_web || self.io.net.as_ref().is_none_or(|w| w.busy) {
             return;
@@ -397,9 +439,18 @@ impl Browser {
     }
     fn web_job(&self, now: Instant) -> Option<Command> {
         if self.page >= 2 {
-            // No board, map thumbnails or background downloads on the Rider
-            // page. Only request visible portraits if its drawer is open.
-            if self.page == crate::rider::PAGE && self.drawer() {
+            #[cfg(feature = "menu-web")]
+            if self.missions()
+                && self.story.wos
+                && let Some(req) = self
+                    .story
+                    .public
+                    .request(self.page - super::story::STORY, now)
+            {
+                return Some(Command::Ladder(req));
+            }
+            // Only visible portraits; no map leaderboard or photo downloads.
+            if self.page == crate::rider::PAGE && self.drawer() || self.missions() && self.rail {
                 return self
                     .people
                     .iter()

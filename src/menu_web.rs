@@ -85,6 +85,8 @@ fn get(url: &str, cap: usize) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
+pub(crate) mod story;
+
 const CATALOGUE_BYTES: usize = 2 << 20;
 const BOARD_BYTES: usize = 512 << 10;
 const SITE: &str = "https://proto.bar/ftesurf/board";

@@ -749,7 +749,7 @@ impl Game {
     }
 
     /// After the tick: where it led, and whether that was a finish.
-    pub(super) fn record_result(&mut self) {
+    pub(super) fn record_result(&mut self, c: &mut Console) {
         let p = self.player;
         let tick = self.ticks;
         let r = &mut self.record;
@@ -826,6 +826,15 @@ impl Game {
         });
         t.kept = t.run.splits.len();
         t.state.done = true;
+        // Publish the edge the timer actually recorded, before any disk or
+        // network round trip. Playback and restoring a finished save skip it.
+        if let Some(time) = run.time
+            && let Some(browser) = c.browser.as_mut()
+            && let Some(news) = browser.mission_finish(&run.map, time)
+        {
+            self.saves.news(&news, false);
+            c.log(&news);
+        }
         r.keep(run);
         r.settled();
         // A stage goes on into the next one. The course is over.

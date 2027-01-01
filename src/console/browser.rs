@@ -4,6 +4,7 @@
 mod catalogue;
 mod io;
 pub mod layout;
+pub mod story;
 #[cfg(test)]
 mod tests;
 use super::{Console, picker::Rect};
@@ -76,6 +77,7 @@ pub struct Player {
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Hit {
+    Mission(story::Action),
     #[default]
     None,
     Page(usize),
@@ -128,6 +130,7 @@ pub enum Connection {
     Disconnected,
 }
 pub struct Browser {
+    pub story: story::Story,
     pub page: usize,
     pub layout: Layout,
     pub revision: u64,
@@ -204,6 +207,7 @@ impl Browser {
             people: vec![],
             people_first: 0,
             target: None,
+            story: story::Story::new(),
             status: Connection::Unavailable,
             current_build: None,
             start_map: None,
@@ -300,7 +304,12 @@ impl Browser {
             return;
         }
         let was = self.layout.small;
-        self.layout = Layout::new(screen, self.page == 1, self.rail, self.roster);
+        self.layout = Layout::new(
+            screen,
+            self.page == 1 || self.missions(),
+            self.rail,
+            self.roster,
+        );
         if was != self.layout.small {
             self.rail = !self.layout.small
         }
@@ -308,7 +317,13 @@ impl Browser {
         self.changed();
     }
     fn relayout(&mut self) {
-        self.layout = Layout::new(self.layout.screen, self.page == 1, self.rail, self.roster);
+        self.layout = Layout::new(
+            self.layout.screen,
+            self.page == 1 || self.missions(),
+            self.rail,
+            self.roster,
+        );
+        self.keep_mission();
         self.first = self
             .first
             .min(self.visible.len().saturating_sub(self.layout.rows));
@@ -534,6 +549,8 @@ impl Browser {
     fn go(&mut self, page: usize) {
         self.save();
         self.page = page;
+        self.story.editing = false;
+        self.story.standings = false;
         self.rider_people = false;
         self.looking = false;
         self.target = None;
@@ -670,6 +687,9 @@ impl Browser {
         if self.drawer() {
             return Hit::Players;
         }
+        if self.missions() {
+            return self.mission_hit(at);
+        }
         if self.page < 2
             && self.status == Connection::Disconnected
             && has(l.play)
@@ -748,6 +768,8 @@ impl Browser {
                 .min(self.people.len().saturating_sub(l.people_rows))
         } else if self.drawer() || self.page == rider::PAGE {
             return;
+        } else if self.missions() {
+            self.move_mission(by);
         } else if inside(l.list, at) {
             self.first = self
                 .first
@@ -811,7 +833,15 @@ impl Browser {
     }
     fn act(&mut self, hit: Hit, clicks: i32) -> Hit {
         self.looking = hit == Hit::Lookup;
+        if hit != Hit::Mission(story::Action::Apply) {
+            self.story.editing = false;
+        }
         match hit {
+            Hit::Mission(action) => {
+                let result = self.mission_action(action, clicks);
+                self.changed();
+                return result;
+            }
             Hit::Page(page) => self.go(page),
             Hit::Paint(..) | Hit::Model | Hit::Gear(_) => return hit,
             Hit::Lab => {
@@ -939,6 +969,10 @@ impl Browser {
                 }
             }
             8 => self.wheel((-3. * e.dy).round() as isize, mouse),
+            4 if self.missions() && !self.looking && !self.drawer() => self.mission_text(&e.name()),
+            2 if self.missions() && !self.looking && !self.drawer() => {
+                return self.mission_key(key, e.clicks != 0, e.ctrl & 1 != 0);
+            }
             4 if (!self.drawer() && self.page != rider::PAGE) || self.looking => {
                 self.text(&e.name(), false, false)
             }
@@ -1094,6 +1128,7 @@ impl Console {
                 "f5" => {
                     let b = self.browser.as_mut().unwrap();
                     b.io.refresh(b.web);
+                    b.story.refresh();
                     b.changed();
                     self.map_names = None;
                     return;
@@ -1117,6 +1152,44 @@ impl Console {
                     self.picker.error = Some(error.to_string());
                     self.browser.as_mut().unwrap().changed();
                 }
+            }
+            Hit::Mission(action @ (story::Action::Apply | story::Action::Clear)) => {
+                let profile = if action == story::Action::Clear {
+                    String::new()
+                } else {
+                    b.story.draft.clone()
+                };
+                if profile.is_empty() && action == story::Action::Apply {
+                    b.note = "Enter a public WOS ID first".into();
+                    b.changed();
+                } else if let Err(e) = self.set("wos_profile", &profile, true) {
+                    self.picker.error = Some(e.to_string());
+                    self.browser.as_mut().unwrap().changed();
+                }
+            }
+            Hit::Load if b.missions() => {
+                let (map, timed) = match b.mission_map() {
+                    Ok(m) => (m.name.clone(), !m.timed.is_empty()),
+                    Err(reason) => {
+                        b.note = reason.into();
+                        b.changed();
+                        return;
+                    }
+                };
+                let track = b.book().mission().unwrap().track;
+                if map.eq_ignore_ascii_case(&self.level) {
+                    self.actions.push_back(if !timed {
+                        "restart".into()
+                    } else {
+                        story::start(track)
+                    });
+                } else {
+                    b.story.pending = timed.then(|| (map.clone(), track));
+                    self.actions.push_back(format!("map {map}"));
+                }
+                b.start_map = None;
+                self.picker.open = false;
+                self.release();
             }
             #[cfg(feature = "rooms")]
             Hit::Retry if self.invited => self.retry_directory(),

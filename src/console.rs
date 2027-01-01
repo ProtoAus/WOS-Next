@@ -437,6 +437,7 @@ impl Console {
     }
     pub fn enter_level(&mut self, level: &str, practice: bool) {
         let c = self;
+        let mission = c.browser.as_mut().and_then(|b| b.story.pending.take());
         c.release();
         #[cfg(feature = "rooms")]
         {
@@ -454,6 +455,12 @@ impl Console {
         c.picker = picker::Picker::default();
         c.picker.preview = preview;
         c.actions.clear();
+        if let Some((map, track)) = mission
+            && practice
+            && map.eq_ignore_ascii_case(level)
+        {
+            c.actions.push_back(browser::story::start(track));
+        }
         c.scroll = 0;
         c.level = level.to_string();
         if level.is_empty() {
@@ -674,7 +681,20 @@ impl Console {
         } else {
             value
         };
-        if k == "name" {
+        if k == "wos_profile" {
+            check(
+                value.is_empty()
+                    || (matches!(value.len(), 8 | 12)
+                        && value.bytes().all(|b| b.is_ascii_hexdigit())),
+                "Enter an 8-digit public lobby mark or 12-digit WOS handle",
+            )?;
+            if let Some(b) = self.browser.as_mut() {
+                b.story.public.set(value);
+                b.story.standings = false;
+                b.story.editing = false;
+                b.changed();
+            }
+        } else if k == "name" {
             let fits = (1..=24).contains(&value.len()) && value.trim() == value;
             let plain = value.bytes().all(|b| (32..127).contains(&b));
             check(fits && plain, "name expects 1 to 24 plain letters")?;
@@ -1134,6 +1154,9 @@ impl Console {
         }
     }
     pub fn load_failed(&mut self, message: &str) {
+        if let Some(b) = self.browser.as_mut() {
+            b.story.pending = None;
+        }
         self.actions.clear();
         if self.picker.launch || self.browser.is_some() {
             self.visible = false;
