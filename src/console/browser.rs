@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Native full-screen map menu. Discovery, room membership, and online
 //! rankings are distinct: no remote display name becomes a console action.
+pub(crate) mod account;
 pub(crate) mod catalogue;
 #[cfg(feature = "menu-web")]
 mod downloads;
 mod editions;
 mod io;
 pub mod layout;
+mod scroll;
+use scroll::Scroll;
 pub mod story;
 #[cfg(test)]
 mod tests;
@@ -122,7 +125,8 @@ pub enum Hit {
 struct View {
     id: String,
     family: String,
-    first: usize,
+    index: usize,
+    scroll: Scroll,
     route: Route,
     offset: usize,
     board_first: usize,
@@ -137,6 +141,7 @@ pub enum Connection {
     Disconnected,
 }
 pub struct Browser {
+    pub account: account::Account,
     pub story: story::Story,
     pub page: usize,
     pub layout: Layout,
@@ -150,7 +155,7 @@ pub struct Browser {
     /// Explicit Maps choices only. A filter or missing file never changes them.
     picks: std::collections::BTreeMap<String, String>,
     pub visible: Vec<usize>,
-    pub first: usize,
+    pub scroll: Scroll,
     pub selected_index: usize,
     pub mode: Mode,
     pub tier: usize,
@@ -197,6 +202,7 @@ pub enum Join {
 impl Browser {
     pub fn new(web: bool) -> Self {
         Self {
+            account: Default::default(),
             page: 0,
             stance: 0,
             controls: Default::default(),
@@ -208,7 +214,7 @@ impl Browser {
             maps: vec![],
             picks: Default::default(),
             visible: vec![],
-            first: 0,
+            scroll: Scroll::default(),
             selected_index: 0,
             mode: Mode::Surf,
             tier: 0,
@@ -255,7 +261,7 @@ impl Browser {
         }
     }
     pub fn fitting(&self, c: &Console, t: f32) -> Option<rider::Request> {
-        if self.page != rider::PAGE || self.drawer() {
+        if self.account.open || self.page != rider::PAGE || self.drawer() {
             return None;
         }
         Some(rider::Request {
@@ -331,11 +337,9 @@ impl Browser {
             .map(|i| &self.maps[*i])
     }
     pub fn visible_maps(&self) -> impl Iterator<Item = &Map> {
-        self.visible
-            .iter()
-            .skip(self.first)
-            .take(self.layout.rows)
-            .map(|&i| &self.maps[i])
+        self.scroll
+            .range(self.visible.len(), self.layout.rows)
+            .map(|i| &self.maps[self.visible[i]])
     }
     pub fn playing<'a>(&'a self, m: &'a Map) -> impl Iterator<Item = &'a Player> + Clone {
         self.players.iter().filter(|p| p.map == m.id)
@@ -390,9 +394,8 @@ impl Browser {
             self.layout.play = self.layout.welcome_action();
         }
         self.keep_mission();
-        self.first = self
-            .first
-            .min(self.visible.len().saturating_sub(self.layout.rows));
+        self.scroll
+            .clamp(self.visible.len().saturating_sub(self.layout.rows));
         self.people_first = self
             .people_first
             .min(self.people.len().saturating_sub(self.layout.people_rows));
@@ -436,7 +439,8 @@ impl Browser {
                     .selected()
                     .map(|m| m.family().to_owned())
                     .unwrap_or_default(),
-                first: self.first,
+                index: self.selected_index,
+                scroll: self.scroll,
                 route: self.route,
                 offset: self.offset,
                 board_first: self.board_first,
@@ -448,7 +452,7 @@ impl Browser {
         self.visible.clear();
         self.route_first = 0;
         self.selected_index = 0;
-        self.first = 0;
+        self.scroll = Scroll::default();
         self.route = (0, 0);
         self.board_first = 0;
         self.offset = 0;
@@ -473,11 +477,16 @@ impl Browser {
                         self.visible.push(build);
                     }
                 }
+                // Sort only the view. Keep the ID index intact for downloads and presence.
+                self.visible.sort_unstable_by_key(|&i| {
+                    let tier = self.maps[i].tier;
+                    (tier == 0, tier, i)
+                });
             }
             self.roster = v.roster;
             if let Some(i) = self.visible.iter().position(|&i| self.maps[i].id == v.id) {
                 self.selected_index = i;
-                self.first = v.first;
+                self.scroll = v.scroll;
                 self.route = v.route;
                 self.offset = v.offset;
                 self.board_first = v.board_first;
@@ -490,7 +499,15 @@ impl Browser {
             {
                 // The other edition may have different stages and pages.
                 self.selected_index = i;
-                self.first = v.first;
+                self.scroll = v.scroll;
+            }
+            if self.page == 1 && self.selected_index != v.index && self.selected().is_some() {
+                // A new edition, search, or refreshed tier can move a chosen map
+                // to another group. Keep it at its old screen position if visible.
+                let row = v.index as f32 - v.scroll.position;
+                if (0.0..self.layout.rows as f32).contains(&row) {
+                    self.scroll.jump((self.selected_index as f32 - row).max(0.));
+                }
             }
         }
         self.refresh_key(true);
@@ -649,9 +666,7 @@ impl Browser {
             self.selected_index = i;
             self.reset_map();
         }
-        self.first = self
-            .first
-            .clamp((i + 1).saturating_sub(self.layout.rows), i);
+        self.scroll.reveal(i, self.layout.rows);
         self.changed();
     }
     fn change_route(&mut self, i: usize) {
@@ -669,7 +684,8 @@ impl Browser {
         let size = (h * n as f32 / self.visible.len().max(n) as f32).clamp(18., h);
         [
             x + w + 2.,
-            y + (h - size) * self.first as f32 / self.visible.len().saturating_sub(n).max(1) as f32,
+            y + (h - size) * self.scroll.position
+                / self.visible.len().saturating_sub(n).max(1) as f32,
             5.,
             size,
         ]
@@ -813,9 +829,11 @@ impl Browser {
         if self.selected().is_none() {
             return Hit::None;
         }
-        for i in 0..l.rows.min(self.visible.len().saturating_sub(self.first)) {
-            if has(row(l.list, i, l.rows)) {
-                return Hit::Map(i + self.first);
+        if has(l.list) {
+            for i in self.scroll.range(self.visible.len(), l.rows) {
+                if has(self.scroll.row(l.list, l.rows, i)) {
+                    return Hit::Map(i);
+                }
             }
         }
         if has(l.play) {
@@ -852,7 +870,8 @@ impl Browser {
         let [x, y, w, h] = self.layout.live;
         [x + w - if next { 29. } else { 61. }, y + 2., 29., h - 4.]
     }
-    fn wheel(&mut self, by: isize, at: [f32; 2]) {
+    fn wheel(&mut self, rows: f32, at: [f32; 2]) {
+        let by = rows.round() as isize;
         let l = &self.layout;
         if self.people_open() && inside(l.social, at) {
             self.people_first = self
@@ -864,10 +883,8 @@ impl Browser {
         } else if self.missions() {
             self.move_mission(by);
         } else if inside(l.list, at) {
-            self.first = self
-                .first
-                .saturating_add_signed(by)
-                .min(self.visible.len().saturating_sub(l.rows))
+            self.scroll
+                .by(rows, self.visible.len().saturating_sub(l.rows));
         } else if !self.roster && inside(l.routes, at) {
             self.route_first = self
                 .route_first
@@ -1058,15 +1075,15 @@ impl Browser {
                     let l = &self.layout;
                     let f = ((e.y - d - l.list[1]) / (l.list[3] - self.thumb()[3]).max(1.))
                         .clamp(0., 1.);
-                    self.first =
-                        (f * self.visible.len().saturating_sub(l.rows) as f32).round() as usize;
+                    self.scroll
+                        .jump(f * self.visible.len().saturating_sub(l.rows) as f32);
                     self.changed();
                     if e.kind == 7 {
                         self.drag = None
                     }
                 }
             }
-            8 => self.wheel((-3. * e.dy).round() as isize, mouse),
+            8 => self.wheel(-3. * e.dy, mouse),
             4 if self.missions() && !self.looking && !self.drawer() => self.mission_text(&e.name()),
             2 if self.missions() && !self.looking && !self.drawer() => {
                 return self.mission_key(key, e.clicks != 0, e.ctrl & 1 != 0);
@@ -1138,7 +1155,7 @@ impl Browser {
                     }
                 }
                 "up" | "down" if self.looking || self.drawer() => self.wheel(
-                    if key == "up" { -1 } else { 1 },
+                    if key == "up" { -1. } else { 1. },
                     [self.layout.social[0] + 5., self.layout.social[1] + 8.],
                 ),
                 "up" | "down" | "pageup" | "pagedown" | "home" | "end"
@@ -1229,7 +1246,18 @@ impl Console {
         let screen = self.screen();
         if let Some(b) = self.browser.as_mut() {
             b.resize(screen);
-            b.service(Instant::now());
+            let now = Instant::now();
+            if b.account.open {
+                if b.account.animate(screen, now) {
+                    b.changed();
+                }
+                return;
+            }
+            if b.page < 2 && b.scroll.advance(now) {
+                b.hover = b.hit(self.mouse);
+                b.changed();
+            }
+            b.service(now);
             #[cfg(feature = "menu-web")]
             b.requested_download();
             #[cfg(feature = "menu-web")]
@@ -1249,6 +1277,10 @@ impl Console {
         }
     }
     pub(super) fn browser_event(&mut self, e: &Event, key: &str) {
+        if self.account_input(e, key) {
+            self.picker.revision = self.picker.revision.wrapping_add(1);
+            return;
+        }
         let screen = self.screen();
         #[cfg(feature = "menu-web")]
         if matches!(e.kind, 2 | 4 | 6 | 8) {

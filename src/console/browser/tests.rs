@@ -16,6 +16,9 @@ fn catalogue() -> Browser {
     b.replace_maps(maps);
     b
 }
+fn select_id(b: &mut Browser, id: usize) {
+    b.select(b.visible.iter().position(|&i| i == id).unwrap());
+}
 fn rider(name: &str, map: &str) -> Player {
     Player {
         name: name.into(),
@@ -197,8 +200,8 @@ fn editions_switch_the_real_load_board_and_route_but_not_the_lobby() {
     let mut b = Browser::new(false);
     b.replace_maps(editions(true, true));
     b.go(1);
-    assert_eq!(b.visible, [0, 1]);
-    b.select(1);
+    assert_eq!(b.visible, [1, 0]);
+    select_id(&mut b, 1);
     assert_eq!(b.build_switch().unwrap().index, 0);
     b.change_route(4);
     b.offset = 50;
@@ -229,7 +232,7 @@ fn editions_switch_the_real_load_board_and_route_but_not_the_lobby() {
         }
     }
     b.act(Hit::Edition(true), 1);
-    assert_eq!(b.visible, [0, 2]);
+    assert_eq!(b.visible, [2, 0]);
     assert_eq!(b.key.as_ref().unwrap().map, "surf_boreas_css");
     assert_eq!(b.routes, [(0, 0), (0, 1)]);
     assert_eq!((b.route, b.offset, b.board_first), ((0, 0), 0, 0));
@@ -269,7 +272,7 @@ fn editions_fallback_only_while_required() {
     let mut b = Browser::new(false);
     b.replace_maps(editions(false, true));
     b.go(1);
-    b.select(1);
+    select_id(&mut b, 2);
     assert_eq!(b.build_switch().unwrap().index, 1);
     b.replace_maps(editions(true, true));
     assert_eq!(b.build_switch().unwrap().index, 0);
@@ -333,6 +336,72 @@ fn editions_live_catalogue() {
             }
         }
     }
+}
+#[test]
+fn tiers_sort_only_maps_and_picking_tracks_every_visible_pixel() {
+    let mut b = catalogue();
+    b.go(1);
+    assert_eq!(b.visible[0], 1);
+    assert_eq!(*b.visible.last().unwrap(), 99);
+    let keys: Vec<_> = b
+        .visible
+        .iter()
+        .map(|&i| (b.maps[i].tier == 0, b.maps[i].tier, i))
+        .collect();
+    assert!(keys.is_sorted());
+    assert!(b.maps.windows(2).all(|pair| pair[0].id < pair[1].id));
+    for screen in [[720., 480.], [1280., 800.], [1920., 1080.], [3840., 2160.]] {
+        b.resize(screen);
+        let l = b.layout;
+        b.scroll.jump(2.65);
+        let x = l.list[0] + 25.;
+        assert_eq!(b.visible_maps().count(), l.rows + 1);
+        for dy in 0..l.list[3] as usize {
+            let at = [x, l.list[1] + dy as f32 + 0.5];
+            let Hit::Map(index) = b.hit(at) else {
+                panic!("missing row {at:?}")
+            };
+            assert!(inside(b.scroll.row(l.list, l.rows, index), at));
+        }
+        for y in [l.list[1] - 0.5, l.list[1] + l.list[3] + 0.5] {
+            assert!(!matches!(b.hit([x, y]), Hit::Map(_)));
+        }
+        let index = b.scroll.first() + 1;
+        let m = b.visible[index];
+        let at = middle(b.scroll.row(l.list, l.rows, index));
+        b.act(b.hit(at), 1);
+        assert_eq!(b.selected().unwrap().id, b.maps[m].id);
+        let mut wheel = Event::sample(1, 8, "");
+        wheel.dy = -0.12;
+        let old = b.scroll.position;
+        b.input(&wheel, "", at);
+        assert_eq!(b.scroll.position, old);
+        assert!(b.scroll.advance(Instant::now() + Duration::from_secs(1)));
+        assert!((b.scroll.position - old - 0.36).abs() < 0.001);
+    }
+    b.act(Hit::Tier(11), 1);
+    assert!(b.visible.iter().all(|&i| b.maps[i].tier == 0));
+    b.go(0);
+    b.presence(
+        Connection::Online,
+        vec![rider("One", "surf_010"), rider("Two", "surf_012")],
+    );
+    assert_eq!(b.visible, [10, 12]);
+}
+#[test]
+fn editions_move_to_their_own_tier() {
+    let mut maps = editions(true, true);
+    maps[0].tier = 3;
+    maps[1].tier = 1;
+    maps[2].tier = 5;
+    let mut b = Browser::new(false);
+    b.replace_maps(maps);
+    b.go(1);
+    assert_eq!(b.visible, [1, 0]);
+    b.act(Hit::Edition(true), 1);
+    assert_eq!(b.visible, [0, 2]);
+    assert_eq!(b.selected_index, 1);
+    assert_eq!(b.key.unwrap().map, "surf_boreas_css");
 }
 #[test]
 fn headers_fit_titles_and_controls_at_every_scale() {
@@ -622,7 +691,7 @@ fn single_strip_is_stable_and_clickable() {
                 }
             );
         }
-        b.select(7);
+        select_id(&mut b, 7);
         b.change_route(153);
         assert_eq!(b.route, (3, 0));
         assert_eq!(b.route_first + b.routes_visible(), 154);
@@ -652,12 +721,12 @@ fn offline_browse_maps_plays_and_resumes_without_a_console_command() {
     assert!(c.actions.is_empty());
     c.browser_event(&Event::sample(0, 2, "down"), "down");
     c.browser_event(&enter, "return");
-    assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_001"));
+    assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_012"));
     assert!(!c.picker.open);
     #[cfg(feature = "rooms")]
     assert!(c.browser.as_ref().unwrap().pending_join.is_none());
 
-    c.enter_level("SURF_001", false);
+    c.enter_level("SURF_012", false);
     c.picker.open = true;
     let l = c.browser.as_ref().unwrap().layout;
     click(&mut c, l.play, 1);
@@ -673,13 +742,13 @@ fn offline_browse_maps_plays_and_resumes_without_a_console_command() {
     click(&mut c, row(l.list, 2, l.rows), 1);
     assert!(c.picker.open && c.actions.is_empty());
     click(&mut c, row(l.list, 2, l.rows), 2);
-    assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_002"));
+    assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_023"));
     assert!(!c.picker.open);
-    c.enter_level("surf_002", false);
+    c.enter_level("surf_023", false);
     c.picker.open = true;
     click(&mut c, row(l.list, 0, l.rows), 1);
     click(&mut c, l.play, 1);
-    assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_000"));
+    assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_001"));
 }
 #[test]
 fn unavailable_never_falls_back_to_local_for_a_lobby_or_target() {
@@ -710,14 +779,14 @@ fn missing_files_and_pending_connections_cannot_start_a_map() {
     let mut c = Console::new("", false);
     let mut b = catalogue();
     b.go(1);
-    b.select(91);
+    select_id(&mut b, 91);
     c.picker.open = true;
     c.picker.launch = true;
     c.browser = Some(Box::new(b));
     let e = Event::sample(1, 2, "return");
     c.browser_event(&e, "return");
     assert!(c.actions.is_empty() && c.picker.open);
-    c.browser.as_mut().unwrap().select(1);
+    select_id(c.browser.as_mut().unwrap(), 1);
     for status in [Connection::Connecting, Connection::Disconnected] {
         c.browser.as_mut().unwrap().status = status;
         c.browser_event(&e, "return");
@@ -725,10 +794,10 @@ fn missing_files_and_pending_connections_cannot_start_a_map() {
     }
     let b = c.browser.as_mut().unwrap();
     b.status = Connection::Online;
-    b.select(91);
+    select_id(b, 91);
     c.browser_event(&e, "return");
     assert!(c.actions.is_empty() && c.picker.open);
-    c.browser.as_mut().unwrap().select(1);
+    select_id(c.browser.as_mut().unwrap(), 1);
     c.browser_event(&e, "return");
     assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_001"));
     assert!(!c.picker.open);
@@ -779,8 +848,8 @@ fn presence_and_route_selection_do_not_rebuild_catalogue() {
     let mut b = catalogue();
     b.presence(Connection::Online, vec![rider("Sky", "surf_008")]);
     b.go(1);
-    b.select(78);
-    let pos = (b.first, b.selected_index);
+    select_id(&mut b, 78);
+    let pos = (b.scroll.position, b.selected_index);
     let rev = b.revision;
     b.presence(Connection::Online, b.players.clone());
     assert_eq!(rev, b.revision);
@@ -788,7 +857,7 @@ fn presence_and_route_selection_do_not_rebuild_catalogue() {
     p[0].route = Some((1, 0));
     b.presence(Connection::Online, p);
     b.change_route(4);
-    assert_eq!(pos, (b.first, b.selected_index));
+    assert_eq!(pos, (b.scroll.position, b.selected_index));
     assert_eq!(b.route, (0, 4));
     assert_eq!(b.key.unwrap().map, "surf_078");
 }

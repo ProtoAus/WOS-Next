@@ -17,9 +17,16 @@ use crate::console::{
     picker::Rect,
 };
 use crate::rider;
+mod account;
 mod story;
 mod style;
 use style::SEA;
+
+pub(super) struct SearchCaret {
+    rect: Rect,
+    len: usize,
+    since: Option<f32>,
+}
 
 fn clock(ms: u64) -> String {
     format!("{}:{:02}.{:03}", ms / 60000, ms / 1000 % 60, ms % 1000)
@@ -78,15 +85,33 @@ impl Ui {
             size.min(17.),
             if active { SEA } else { DIM },
         );
-        self.clipped(
-            [r[0] + 30., y],
-            size,
-            if text.is_empty() { DIM } else { INK },
-            if text.is_empty() { hint } else { text },
-            r[2] - 40.,
-        );
+        let left = r[0] + 30.;
+        let room = r[2] - 40.;
+        let visible = &text[input_range(text, text.len(), size, room)];
+        if text.is_empty() {
+            let gap = if active { 6. } else { 0. };
+            self.clipped([left + gap, y], size, DIM, hint, room - gap);
+        } else {
+            self.clipped([left, y], size, INK, visible, room);
+        }
         if active {
-            self.rect(r[0] + 6., r[1] + r[3] - 2., r[2] - 12., 2., 1., ICE)
+            self.rect(r[0] + 6., r[1] + r[3] - 2., r[2] - 12., 2., 1., ICE);
+            let x = left + self.width(size, visible).min(room);
+            let h = (size + 4.).min(r[3] - 8.).round();
+            self.search_caret = Some(SearchCaret {
+                rect: [x.round(), (r[1] + (r[3] - h) * 0.5).round(), 2., h],
+                len: text.len(),
+                since: None,
+            });
+        }
+    }
+    pub(super) fn draw_search_caret(&mut self, t: f32) {
+        if let Some(caret) = &mut self.search_caret {
+            let elapsed = t - *caret.since.get_or_insert(t);
+            if elapsed.fract() < 0.62 {
+                let [x, y, w, h] = caret.rect;
+                self.rect(x, y, w, h, 1., SEA);
+            }
         }
     }
     pub(super) fn browser_background(&mut self, b: &Browser, now: std::time::Instant) {
@@ -108,6 +133,11 @@ impl Ui {
         self.quad([0., 0., w, h], [0., 0., 1., 1.], [1.; 4], [7., 0., 0., 0.]);
     }
     pub(super) fn browser(&mut self, b: &Browser, c: &Console, look: Look) {
+        let previous = self.search_caret.take();
+        if b.account.open {
+            self.personal_records(b, look);
+            return;
+        }
         let l = &b.layout;
         let s = l.scale;
         self.masthead(b);
@@ -141,6 +171,14 @@ impl Ui {
             }
             self.menu_people(b, look, &c.level)
         }
+        // Edits and focus changes show the caret immediately. Hover and map
+        // scrolling also repaint this cache, but must not restart its blink.
+        if let (Some(old), Some(new)) = (previous, &mut self.search_caret)
+            && old.rect == new.rect
+            && old.len == new.len
+        {
+            new.since = old.since;
+        }
         let warn = c
             .picker
             .error
@@ -168,12 +206,14 @@ impl Ui {
             }
         } else if b.page > 1 {
             "Enter  Maps     Esc  Back"
-        } else if b.page == 0 && b.status == Connection::Online {
-            "Enter  Join / Browse maps     F7  Global chat     F4  Rider     F5  Refresh     F10  Quit"
-        } else if b.page == 0 && b.visible.is_empty() {
+        } else if b.page == 0 && !b.account.enabled {
             "Enter  Browse maps     F2  Bindings     F3  HUD     F4  Rider     F5  Refresh     F10  Quit"
+        } else if b.page == 0 && b.status == Connection::Online {
+            "Enter  Join / Browse maps     F11  Steam & records     F7  Chat     F5  Refresh     F10  Quit"
+        } else if b.page == 0 && b.visible.is_empty() {
+            "Enter  Browse maps     F11  Steam & records     F2  Bindings     F4  Rider     F5  Refresh     F10  Quit"
         } else if b.page == 0 {
-            "Enter  Join map     F2  Bindings     F3  HUD     F4  Rider     F5  Refresh     F10  Quit"
+            "Enter  Join map     F11  Steam & records     F2  Bindings     F4  Rider     F5  Refresh     F10  Quit"
         } else if b.build_switch().is_some() {
             "F1  Surf / Bhop     Ctrl + Left / Right  Map build     Enter  Play     Tab  Filter     F5  Refresh     F10  Quit"
         } else {
@@ -196,6 +236,32 @@ impl Ui {
             text,
             l.footer[2],
         );
+    }
+    // Crop the edge rows of a scrolling list in the existing quad stream.
+    // Adjust UVs too, so partial letters and thumbnails never get squashed.
+    fn clip_rows(verts: &mut [[f32; 16]], [_, top, _, height]: Rect) {
+        for q in verts {
+            let (y, h) = (q[1], q[3]);
+            let from = y.max(top);
+            let to = (y + h).min(top + height);
+            if from >= to {
+                q[3] = 0.;
+                continue;
+            }
+            if from == y && to == y + h {
+                continue;
+            }
+            q[1] = from;
+            q[3] = to - from;
+            q[9] += (from - y) / h * q[11];
+            q[11] *= q[3] / h;
+            if q[12] == 1. {
+                q[13] = q[13].min(q[3] * 0.5);
+            }
+            if q[12] == 4. {
+                q[14] = q[14].min(q[3] * 0.5);
+            }
+        }
     }
     fn rider_page(&mut self, b: &Browser, c: &Console, look: Look) {
         let l = &b.layout;
@@ -437,11 +503,29 @@ impl Ui {
         );
         if catalog {
             for (i, title) in TIERS.iter().enumerate() {
-                self.menu_chip(b, Hit::Tier(i), part(l.filters, i, 12), title, b.tier == i)
+                let tab = part(l.filters, i, 12);
+                self.menu_chip(b, Hit::Tier(i), tab, title, b.tier == i);
+                if i > 0 {
+                    let [x, y, w, h] = tab;
+                    let size = (w * 0.36).min(16. * s);
+                    self.rect(
+                        x + (w - size) * 0.5,
+                        y + h - 4. * s,
+                        size,
+                        2. * s,
+                        s,
+                        alpha(tier_colour(i as u8), if b.tier == i { 1. } else { 0.6 }),
+                    );
+                }
             }
             let search = l.map_search();
-            let range = input_range(&b.query, b.query.len(), 15. * s, search[2] - 40.);
-            self.search_box(search, &b.query[range], "Search maps", 15. * s, !b.looking);
+            self.search_box(
+                search,
+                &b.query,
+                "Search maps",
+                15. * s,
+                !b.looking && !b.drawer(),
+            );
             for (mode, label) in [(Mode::Surf, "Surf"), (Mode::Bhop, "Bhop")] {
                 self.menu_chip(b, Hit::Mode(mode), l.mode(mode), label, b.mode == mode);
             }
@@ -463,12 +547,19 @@ impl Ui {
                 w - 28.,
             );
         }
-        for (i, m) in b.visible_maps().enumerate() {
-            let hit = Hit::Map(i + b.first);
-            let selected = b.selected_index == i + b.first;
-            let r = row(l.list, i, l.rows);
+        let start = self.verts.len();
+        for (n, m) in b.visible_maps().enumerate() {
+            let i = b.scroll.first() + n;
+            let hit = Hit::Map(i);
+            let selected = b.selected_index == i;
+            let r = b.scroll.row(l.list, l.rows, i);
             let [x, y, w, h] = r;
             self.row(r, selected, b.hover == hit);
+            let colour = tier_colour(m.tier);
+            if catalog && i > 0 && b.maps[b.visible[i - 1]].tier != m.tier {
+                self.rect(x + 8. * s, y, w - 16. * s, 1., 0., alpha(colour, 0.38));
+                self.rect(x + 8. * s, y, 30. * s, 2. * s, s, alpha(colour, 0.9));
+            }
             let cy = y + h / 2.;
             let thumb_h = (h - 12. * s).min(w * 0.128).min(90. * s);
             let img = [x + 9. * s, cy - thumb_h / 2., thumb_h * 16. / 9., thumb_h];
@@ -508,11 +599,12 @@ impl Ui {
                 &m.name,
                 cut - tx - 4.,
             );
-            let mut spec = if m.tier == 0 {
+            let tier = if m.tier == 0 {
                 "Unrated".into()
             } else {
                 format!("Tier {}", m.tier)
             };
+            let mut spec = String::new();
             if catalog && let Some(e) = &m.edition {
                 spec += &format!("  /  {} builds", e.ids.len());
             }
@@ -521,17 +613,41 @@ impl Ui {
             } else if let Some(t) = m.stages {
                 spec += &if t == 0 {
                     "  /  Linear".into()
+                } else if t == 1 {
+                    "  /  1 stage".into()
                 } else {
                     format!("  /  {t} stages")
                 }
             }
-            self.clipped(
-                [tx, info_y + 5. * s],
-                14. * s,
-                if m.installed { DIM } else { GOLD },
-                &spec,
-                cut - tx - 3.,
-            );
+            let label_size = (14. * s).max(12.);
+            let tag_w = self.width(label_size, &tier) + 12. * s;
+            let tag_y = info_y + 5. * s;
+            if catalog && tx + tag_w < cut {
+                self.rect(
+                    tx,
+                    tag_y - 14. * s,
+                    tag_w,
+                    19. * s,
+                    4. * s,
+                    alpha(colour, 0.13),
+                );
+                self.label(tx + 6. * s, tag_y, label_size, colour, &tier);
+                self.clipped(
+                    [tx + tag_w, tag_y],
+                    label_size,
+                    if m.installed { DIM } else { GOLD },
+                    &spec,
+                    cut - tx - tag_w - 3.,
+                );
+            } else {
+                self.clipped(
+                    [tx, tag_y],
+                    label_size,
+                    if m.installed { DIM } else { GOLD },
+                    &(tier + &spec),
+                    cut - tx - 3.,
+                );
+            }
             if catalog {
                 let live = if b.status != Connection::Online {
                     String::new()
@@ -614,6 +730,7 @@ impl Ui {
                 }
             }
         }
+        Self::clip_rows(&mut self.verts[start..], l.list);
         if b.visible.len() > l.rows {
             let [x, y, w, h] = b.thumb();
             self.rect(x, y, w, h, 2., alpha(ICE, 0.7))
@@ -1043,7 +1160,71 @@ impl Ui {
         }
     }
 }
+fn tier_colour(tier: u8) -> super::Colour {
+    match tier {
+        1 => MINT,
+        2 => SEA,
+        3 => ICE,
+        4 => [0.68, 0.7, 1., 1.],
+        5 => [0.8, 0.65, 1., 1.],
+        6 => [0.96, 0.62, 0.86, 1.],
+        7 => GOLD,
+        8 => [1., 0.68, 0.44, 1.],
+        9 => [1., 0.56, 0.43, 1.],
+        10 => [1., 0.48, 0.56, 1.],
+        _ => DIM,
+    }
+}
 fn activity(p: &Player) -> String {
     p.route
         .map_or_else(|| "Free play".into(), |r| route_name(r, false))
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    #[test]
+    fn caret_tracks_the_visible_tail_and_only_the_focused_search() {
+        let mut ui = crate::ui::tick_tests::blank();
+        let c = Console::new("", false);
+        let mut b = Browser::new(false);
+        b.page = 1;
+        b.rail = true;
+        b.resize([1280., 800.]);
+        let look = [0.93, 9., 0.];
+        let [x, _, w, _] = b.layout.map_search();
+        ui.browser(&b, &c, look);
+        assert_eq!(ui.search_caret.as_ref().unwrap().rect[0], x + 30.);
+        let before = ui.verts.len();
+        ui.draw_search_caret(1.);
+        assert_eq!(ui.verts.len(), before + 1);
+        ui.browser(&b, &c, look);
+        let before = ui.verts.len();
+        ui.draw_search_caret(1.8);
+        assert_eq!(ui.verts.len(), before);
+        b.query = "surf".into();
+        ui.browser(&b, &c, look);
+        ui.draw_search_caret(1.8);
+        assert_eq!(ui.verts.last().unwrap()[0], x + 70.);
+        b.query = "w".repeat(128);
+        ui.browser(&b, &c, look);
+        let [cx, _, cw, _] = ui.search_caret.as_ref().unwrap().rect;
+        assert!(cx > x + w * 0.5 && cx + cw < x + w);
+        b.looking = true;
+        ui.browser(&b, &c, look);
+        assert_eq!(
+            ui.search_caret.as_ref().unwrap().rect[0],
+            b.layout.search[0] + 30.
+        );
+        b.looking = false;
+        b.account.open = true;
+        ui.browser(&b, &c, look);
+        assert!(ui.search_caret.is_none());
+        b.account.open = false;
+        b.resize([720., 480.]);
+        b.rail = true;
+        ui.browser(&b, &c, look);
+        assert!(ui.search_caret.is_none());
+    }
 }

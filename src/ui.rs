@@ -82,6 +82,7 @@ pub struct Ui {
     grade: Cached<([f32; 4], usize, i64, [bool; 5])>,
     scrollback: Cached<Scrollback>,
     picker: Cached<(u64, u8, window::Look)>,
+    search_caret: Option<browser::SearchCaret>,
     bindings: Cached<(u64, u8, window::Look)>,
     board: Cached<(u64, u8, window::Look)>,
     lab: Cached<(u64, u64, u8, window::Look)>,
@@ -121,6 +122,7 @@ impl Ui {
             grade: Default::default(),
             scrollback: Default::default(),
             picker: Default::default(),
+            search_caret: None,
             bindings: Default::default(),
             pads: Default::default(),
             board: Default::default(),
@@ -573,13 +575,14 @@ impl Ui {
     ) {
         if let Some(browser) = c.front_browser() {
             let look = window::look(c);
-            // Only the backdrop animates. Keep the expensive list/text cache hot.
+            // Animate the backdrop and caret without rebuilding the list or text.
             self.browser_background(browser, std::time::Instant::now());
             self.cached(
                 |ui| &mut ui.picker,
                 (browser.revision.wrapping_add(c.picker.revision), 0, look),
                 |ui| ui.browser(browser, c, look),
             );
+            self.draw_search_caret(t);
             return;
         }
         if stats.mode.active() {

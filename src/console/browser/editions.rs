@@ -57,10 +57,9 @@ impl Browser {
         if clear {
             // A different build need not share any characters with an alias.
             self.query.clear();
-            self.refilter();
-        } else {
-            self.visible[self.selected_index] = other;
-            self.reset_map();
         }
+        // A different edition can belong to a different tier. Restore the
+        // family at its new position rather than replacing a row in place.
+        self.refilter();
     }
 }

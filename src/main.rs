@@ -555,6 +555,13 @@ fn run() -> Result<()> {
         let mut browser = console::browser::Browser::new(has("--menu-web"));
         browser.story.storage(!has("--factory"));
         browser.story.allow_public = cfg!(feature = "menu-web") && !has("--offline");
+        browser.account.enabled = !has("--offline")
+            && !has("--factory")
+            && !has("--frames")
+            && !has("--bench-views")
+            && !has("--capture-stage")
+            && !has("--capture-main")
+            && replay.is_none();
         if directory {
             browser.status = console::browser::Connection::Connecting;
             if let Some(raw) = selected {
@@ -822,6 +829,7 @@ fn run() -> Result<()> {
         input.poll(|| gpu.event());
         c.resize(gpu.canvas());
         ui.resize(c.screen());
+        c.account_frame();
         c.browser_frame();
         let mode = if hud {
             telemetry::Mode::read(&c)

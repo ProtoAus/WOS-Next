@@ -8,7 +8,7 @@ build=()
 # Select the capable binary. It resolves the profile and decides whether this
 # launch is interactive; never inject networking into tools, recordings or LAN.
 rooms=0
-if [[ -n ${WOS_ONLINE:-} || -f cfg/online.path || -f online/guest ||
+if [[ -n ${WOS_ONLINE:-} || -x ./sender || -f cfg/online.path || -f online/guest ||
       -f target/release/cfg/online.path || -f target/release/online/guest ]]; then
     rooms=1
 fi

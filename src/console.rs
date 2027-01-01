@@ -1479,7 +1479,11 @@ impl Console {
             && e.clicks == 0
             && e.ctrl == 0
             && ((name == "y" && !self.captured())
-                || (name == "f7" && !self.visible && !self.bindings.open && !self.hud.open))
+                || (name == "f7"
+                    && !self.visible
+                    && !self.bindings.open
+                    && !self.hud.open
+                    && !self.front_browser().is_some_and(|b| b.account.open)))
             && !self.binds.contains_key(&name.to_ascii_lowercase())
         {
             self.release();
