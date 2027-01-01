@@ -5,13 +5,18 @@ set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
 build=()
+# A player can opt in once. Explicit flags (offline tools, captures, LAN)
+# always take precedence over the saved launcher preference.
+if [[ -n ${WOS_ONLINE:-} ]] && { (( $# == 0 )) || { (( $# == 1 )) && [[ $1 != -* ]]; }; }; then
+    set -- "$@" --online "$WOS_ONLINE"
+fi
 # Opt-in physics for cosmetic crashes, never a simulation requirement.
 if [[ ${WOS_BOX3D:-0} == 1 ]]; then build+=(--features box3d); fi
 exe=target/release/wosnext
 for arg in "$@"; do
     case "$arg" in
         --menu-web) build+=(--features menu-web) ;;
-        --lobby|--lan-lobby|--check-lan-lobby)
+        --lobby|--lan-lobby|--check-lan-lobby|--online|--check-online)
             if [[ $exe == target/release/wosnext ]]; then
                 build+=(--manifest-path rooms/desktop/Cargo.toml --target-dir target)
                 exe=target/release/wosnext-rooms
@@ -23,7 +28,7 @@ if [[ ${1:-} == --build || ! -x $exe || ${#build[@]} -gt 0 ]]; then
     if [[ ${1:-} == --build ]]; then exit 0; fi
 fi
 case ${1:-} in
-    --check-lan-lobby) exec "$exe" "$@" ;;
+    --check-lan-lobby|--check-online) exec "$exe" "$@" ;;
     --help|--maps|--survey|--commands|--inventory|--import|--trace|--drops) exec target/release/wosnext "$@" ;;
     --demo) shift; set -- --replay .local/qa/pack/r02.rec "$@" ;;
 esac

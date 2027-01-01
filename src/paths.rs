@@ -39,6 +39,8 @@ pub fn init(args: &mut [String]) -> Result<()> {
                         | "--lan-room"
                         | "--check-lan-room"
                         | "--check-lan-lobby"
+                        | "--check-online"
+                        | "--online"
                         | "--lobby"
                         | "--lan-lobby"
                 )

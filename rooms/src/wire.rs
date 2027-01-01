@@ -12,6 +12,10 @@ pub const JOIN: u8 = 2;
 pub const LEAVE: u8 = 3;
 pub const SAY: u8 = 4;
 pub const NOTICE: u8 = 5;
+// SAY stays map-local. GLOBAL, DIRECT and SENT require directory v6.
+pub const GLOBAL: u8 = 7;
+pub const DIRECT: u8 = 8;
+pub const SENT: u8 = 9;
 pub const CHAT: usize = 96;
 
 pub fn valid_chat(s: &str) -> bool {
@@ -83,7 +87,8 @@ impl Message {
         if !match head[0] {
             JOIN | WELCOME => valid_name(&s) && id != 0,
             LEAVE => s.is_empty() && id != 0,
-            SAY | NOTICE => valid_chat(&s),
+            SAY | NOTICE | GLOBAL => valid_chat(&s),
+            DIRECT | SENT => id != 0 && valid_chat(&s),
             ACTIVITY => s.is_ascii(),
             _ => false,
         } {
@@ -147,8 +152,13 @@ pub struct Sample {
 pub(crate) const SAMPLE_BYTES: usize = 49;
 impl Sample {
     pub fn encode(self) -> Vec<u8> {
-        let p = self.pose;
         let mut out = Vec::with_capacity(SAMPLE_BYTES);
+        self.append(&mut out);
+        out
+    }
+
+    pub(crate) fn append(self, out: &mut Vec<u8>) {
+        let p = self.pose;
         out.extend(self.id.to_le_bytes());
         for n in [self.seq, p.tick, p.cut] {
             out.extend(n.to_le_bytes());
@@ -157,7 +167,6 @@ impl Sample {
             out.extend(n.to_le_bytes());
         }
         out.push(p.ducked.into());
-        out
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {

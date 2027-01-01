@@ -14,12 +14,14 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
+use tokio::time::{interval, sleep, timeout};
 
 const SEND: Duration = Duration::from_millis(50);
+const TICK: Duration = Duration::from_millis(15);
 const DELAY: Duration = Duration::from_millis(100);
 const STALE: Duration = Duration::from_millis(450);
 const CHAT_LINES: usize = 5;
+const HISTORY: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -48,9 +50,33 @@ struct Received(Instant, Sample);
 // frame. Keep the unwrapped step so interpolation crosses cycle 5 -> 0.
 struct Playback {
     received: Received,
+    show: Instant,
     velocity: [f32; 3],
     phase: f32,
     step: f32,
+}
+impl Playback {
+    fn next_show(&self, Received(now, sample): Received, elapsed: Duration) -> Instant {
+        let Received(at, last) = self.received;
+        let slots = sample.seq - last.seq;
+        // Use the simulation clock when consistent with the send cadence. A
+        // paused client can still turn; a sequence gap can also be loss.
+        let span = match slots {
+            1..=4 if elapsed.abs_diff(SEND * slots as u32) <= SEND / 2 => elapsed,
+            1 => SEND,
+            _ => (now - at).max(SEND),
+        };
+        // Slew toward arrival time instead of playing network jitter as speed
+        // changes. Bound the queue even under clock skew or a packet burst.
+        let predicted = self.show + span;
+        let nominal = now + DELAY;
+        let show = if predicted < nominal {
+            predicted + (nominal - predicted) / 16
+        } else {
+            predicted - (predicted - nominal) / 16
+        };
+        show.clamp(nominal - SEND, nominal + SEND)
+    }
 }
 
 pub struct Member {
@@ -92,6 +118,7 @@ impl Member {
             let (a, b) = (last.pose, sample.pose);
             if a.cut != b.cut
                 || b.tick < a.tick
+                || b.tick - a.tick > 20
                 || now - at > DELAY * 2
                 || (0..3).any(|i| (a.feet[i] - b.feet[i]).abs() > 768.)
             {
@@ -103,6 +130,7 @@ impl Member {
         }
         let mut next = Playback {
             received: item,
+            show: now + DELAY,
             velocity: [0.; 3],
             phase: 0.,
             step: 0.,
@@ -110,10 +138,11 @@ impl Member {
         if let Some(previous) = self.samples.back() {
             let last = previous.received.1.pose;
             next.phase = previous.phase;
-            let ticks = sample.pose.tick - last.tick;
-            if (1..=20).contains(&ticks) {
+            let elapsed = TICK * (sample.pose.tick - last.tick) as u32;
+            next.show = previous.next_show(item, elapsed);
+            if !elapsed.is_zero() {
                 let delta: [f32; 3] = std::array::from_fn(|i| sample.pose.feet[i] - last.feet[i]);
-                next.velocity = delta.map(|x| x / (ticks as f32 * 0.015));
+                next.velocity = delta.map(|x| x / elapsed.as_secs_f32());
                 next.step = delta[0].hypot(delta[1]) / 13.;
                 next.phase = (previous.phase + next.step).rem_euclid(6.);
             }
@@ -131,21 +160,24 @@ impl Member {
             return None;
         }
         let alpha = ((STALE - age).as_secs_f32() / 0.2).min(1.);
-        let target = now.checked_sub(DELAY)?;
         let mut pose = last.pose;
         let mut phase = frame.phase;
         for (i, next) in self.samples.iter().enumerate() {
-            let Received(t, sample) = next.received;
-            if t > target {
+            let Received(arrival, sample) = next.received;
+            if next.show > now {
                 frame = next;
                 phase = frame.phase;
                 pose = if i == 0 {
                     sample.pose
                 } else {
-                    let Received(prev, earlier) = self.samples[i - 1].received;
-                    let f = (target - prev).as_secs_f32() / (t - prev).as_secs_f32();
+                    let previous = &self.samples[i - 1];
+                    // After an underrun, start at the held pose, not halfway
+                    // through an interval we couldn't have displayed.
+                    let start = previous.show.max(arrival);
+                    let f = now.saturating_duration_since(start).as_secs_f32()
+                        / (next.show - start).as_secs_f32();
                     phase -= frame.step * (1. - f);
-                    earlier.pose.between(sample.pose, f)
+                    previous.received.1.pose.between(sample.pose, f)
                 };
                 break;
             }
@@ -166,6 +198,7 @@ impl Member {
 #[derive(Default)]
 struct Mail {
     control: VecDeque<Event>,
+    latency: Option<Duration>,
     local: Option<(Pose, u32)>,
     epochs: [(u32, u32); CAPACITY],
     incoming: [Option<Received>; CAPACITY],
@@ -203,6 +236,21 @@ impl Mail {
 // can appear on the HUD when admission fails.
 type Event = std::result::Result<Message, &'static str>;
 
+/// One anonymous session per selected directory. Reuse only for reconnects.
+/// The handle is generated on the worker; it never goes in a shared profile.
+#[derive(Default, Clone)]
+pub struct GuestSession(Arc<std::sync::OnceLock<[u8; 32]>>);
+impl GuestSession {
+    fn key(&self) -> Result<[u8; 32]> {
+        if let Some(key) = self.0.get() {
+            return Ok(*key);
+        }
+        let mut key = [0; 32];
+        getrandom::fill(&mut key).map_err(|_| "cannot initialize guest session")?;
+        Ok(*self.0.get_or_init(|| key))
+    }
+}
+
 /// Sole game-thread handle. No network wait, file access, lock wait, or
 /// unbounded catch-up in frame(). Dropping the handle cancels even a handshake.
 pub struct Client {
@@ -218,7 +266,8 @@ pub struct Client {
     received_epoch: u32,
     cancel: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
-    lines: VecDeque<(Instant, String)>,
+    lines: VecDeque<(Instant, String, bool)>,
+    history: VecDeque<(String, bool)>,
     muted: Vec<String>,
     next: Instant,
 }
@@ -227,12 +276,26 @@ impl Client {
         Self::connect_in(dir, revision, Scope::Local)
     }
     pub fn connect_in(dir: &Path, revision: &str, scope: Scope) -> Result<Self> {
-        Self::start(dir, revision, scope, false)
+        Self::start(dir, revision, scope, None)
     }
     pub fn connect_directory(dir: &Path, revision: &str, scope: Scope) -> Result<Self> {
-        Self::start(dir, revision, scope, true)
+        Self::resume_directory(dir, revision, scope, &GuestSession::default())
     }
-    fn start(dir: &Path, revision: &str, scope: Scope, directory: bool) -> Result<Self> {
+    pub fn resume_directory(
+        dir: &Path,
+        revision: &str,
+        scope: Scope,
+        session: &GuestSession,
+    ) -> Result<Self> {
+        Self::start(dir, revision, scope, Some(session.clone()))
+    }
+    fn start(
+        dir: &Path,
+        revision: &str,
+        scope: Scope,
+        session: Option<GuestSession>,
+    ) -> Result<Self> {
+        let directory = session.is_some();
         let revision = course_id(revision)?;
         let dir = dir.to_owned();
         let mail = Arc::new(Mutex::new(Mail::default()));
@@ -246,8 +309,7 @@ impl Client {
                     .enable_all()
                     .build()
                 {
-                    let _ =
-                        rt.block_on(network(&dir, revision, scope, shared, out, stop, directory));
+                    let _ = rt.block_on(network(&dir, revision, scope, shared, out, stop, session));
                 }
             })?;
         Ok(Self {
@@ -263,6 +325,7 @@ impl Client {
             cancel: Some(cancel),
             thread: Some(handle),
             lines: VecDeque::new(),
+            history: VecDeque::new(),
             muted: vec![],
             next: Instant::now(),
         })
@@ -287,6 +350,15 @@ impl Client {
     pub fn problem(&self) -> Option<&'static str> {
         self.problem
     }
+    /// Only retry transient loss. A rejected or misconfigured invitation and
+    /// an explicit removal require user action, not a background reconnect loop.
+    pub fn retryable(&self) -> bool {
+        self.status == Status::Offline
+            && matches!(self.problem, None | Some("No reply - check relay and UDP"))
+    }
+    pub fn latency(&self) -> Option<Duration> {
+        self.mail.try_lock().ok()?.latency
+    }
     pub fn name(&self) -> Option<&str> {
         self.me.as_deref()
     }
@@ -303,11 +375,31 @@ impl Client {
     pub fn lines(&self) -> impl DoubleEndedIterator<Item = &str> {
         self.lines.iter().map(|x| x.1.as_str())
     }
+    /// The local scrollback never goes to the console log or back to the relay.
+    pub fn history(&self) -> impl DoubleEndedIterator<Item = &str> {
+        self.history.iter().map(|x| x.0.as_str())
+    }
     pub fn say(&self, text: &str) -> bool {
+        self.send_text(if self.directory { GLOBAL } else { SAY }, 0, text)
+    }
+    pub fn say_map(&self, text: &str) -> bool {
+        (!self.directory || self.activity.epoch != 0) && self.send_text(SAY, 0, text)
+    }
+    pub fn tell(&self, name: &str, text: &str) -> bool {
+        self.directory
+            && self
+                .members
+                .iter()
+                .find(|p| p.name.eq_ignore_ascii_case(name))
+                .is_some_and(|to| self.send_text(DIRECT, to.id, text))
+    }
+    fn send_text(&self, kind: u8, target: u32, text: &str) -> bool {
         self.status == Status::Online
-            && (!self.directory || self.activity.epoch != 0)
             && valid_chat(text)
-            && self.chat.try_send(Message(SAY, 0, text.to_owned())).is_ok()
+            && self
+                .chat
+                .try_send(Message(kind, target, text.to_owned()))
+                .is_ok()
     }
     pub fn activity(&self) -> &Activity {
         &self.activity
@@ -336,7 +428,8 @@ impl Client {
             for m in &mut self.members {
                 m.samples.clear()
             }
-            self.lines.clear()
+            self.lines.retain(|(_, _, local)| !local);
+            self.history.retain(|(_, local)| !local);
         }
         self.activity = next;
         true
@@ -364,7 +457,7 @@ impl Client {
         if self.lines.len() == CHAT_LINES {
             self.lines.pop_front();
         }
-        self.lines.push_back((now, line));
+        self.lines.push_back((now, line, true));
     }
     fn event(&mut self, now: Instant, Message(kind, id, text): Message) {
         match kind {
@@ -389,19 +482,52 @@ impl Client {
                     }
                 }
             }
-            SAY if !self.directory
-                || (self.received_epoch != 0 && self.received_epoch == self.activity.epoch) =>
-            {
-                let from = if id == 0 {
-                    self.name()
-                } else {
-                    self.peers().find(|m| m.id == id).map(Member::name)
-                };
-                if let Some(name) = from
-                    && !self.muted.iter().any(|n| n == name)
+            SAY | GLOBAL | DIRECT | SENT => {
+                let local = kind == SAY;
+                if self.directory
+                    && local
+                    && (self.received_epoch == 0 || self.received_epoch != self.activity.epoch)
+                    || !self.directory && !local
                 {
-                    self.line(now, format!("{name}: {text}"));
+                    return;
                 }
+                let member = self.members.iter().find(|m| m.id == id);
+                if local
+                    && self.directory
+                    && id != 0
+                    && !member.is_some_and(|m| self.activity.same_map(&m.activity))
+                {
+                    return;
+                }
+                let (name, activity) = if id == 0 {
+                    (self.name(), &self.activity)
+                } else if let Some(m) = member {
+                    (Some(m.name()), &m.activity)
+                } else {
+                    return;
+                };
+                let Some(name) = name else { return };
+                if kind != SENT && self.muted.iter().any(|n| n == name) {
+                    return;
+                }
+                let line = match kind {
+                    GLOBAL if activity.epoch != 0 => {
+                        format!("[Global] [{}] {name}: {text}", activity.map)
+                    }
+                    GLOBAL => format!("[Global] [Lobby] {name}: {text}"),
+                    DIRECT => format!("[From {name}] {text}"),
+                    SENT => format!("[To {name}] {text}"),
+                    _ if self.directory => format!("[Map] {name}: {text}"),
+                    _ => format!("{name}: {text}"),
+                };
+                if self.history.len() == HISTORY {
+                    self.history.pop_front();
+                }
+                self.history.push_back((line.clone(), local));
+                if self.lines.len() == CHAT_LINES {
+                    self.lines.pop_front();
+                }
+                self.lines.push_back((now, line, local));
             }
             ACTIVITY if self.directory && id == 0 => {
                 if let Some(a) = Activity::decode(&text)
@@ -439,7 +565,7 @@ impl Client {
         while self
             .lines
             .front()
-            .is_some_and(|(t, _)| now.saturating_duration_since(*t) > Duration::from_secs(10))
+            .is_some_and(|(t, _, _)| now.saturating_duration_since(*t) > Duration::from_secs(10))
         {
             self.lines.pop_front();
         }
@@ -457,6 +583,7 @@ impl Client {
             self.members.clear();
             self.me = None;
             self.lines.clear();
+            self.history.clear();
             return;
         }
         if self.status != Status::Online || now < self.next {
@@ -488,24 +615,45 @@ impl Drop for Client {
     }
 }
 
-fn invitation(dir: &Path, scope: Scope) -> Result<(Endpoint, SocketAddr, [u8; 32])> {
-    let bytes = invite_file(&dir.join("address"), 64, false)?;
-    let addr: SocketAddr = std::str::from_utf8(&bytes)?.trim().parse()?;
-    if !scope.permits(addr.ip()) || addr.port() == 0 {
-        return Err("address outside the requested scope".into());
+fn invitation(
+    dir: &Path,
+    scope: Scope,
+    session: Option<&GuestSession>,
+) -> Result<(Endpoint, SocketAddr, [u8; 32], &'static [u8])> {
+    if scope == Scope::Internet && session.is_none() {
+        return Err("internet invitations require directory mode".into());
     }
+    let addr = scope.address(dir)?;
     let mut roots = rustls::RootCertStore::empty();
     roots.add(invite_file(&dir.join("server.der"), 8192, false)?.into())?;
-    let key = ticket(&dir.join("ticket"))?;
+    let (key, protocol): (_, &'static [u8]) =
+        if scope == Scope::Internet && dir.join("guest").try_exists()? {
+            if dir.join("ticket").try_exists()?
+                || invite_file(&dir.join("guest"), 32, false)? != directory::GUEST
+            {
+                return Err("ambiguous public profile".into());
+            }
+            (session.ok_or("not a directory")?.key()?, directory::GUEST)
+        } else {
+            (
+                ticket(&dir.join("ticket"))?,
+                if session.is_some() {
+                    DIRECTORY
+                } else {
+                    PROTOCOL
+                },
+            )
+        };
     let mut config = quinn::ClientConfig::with_root_certificates(Arc::new(roots))?;
     config.transport_config(transport());
     let bind = match scope {
-        Scope::Local => Ipv4Addr::LOCALHOST,
-        Scope::Lan => Ipv4Addr::UNSPECIFIED,
+        Scope::Local => SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        Scope::Internet if addr.is_ipv6() => SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)),
+        Scope::Lan | Scope::Internet => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
     };
-    let mut ep = Endpoint::client((bind, 0).into())?;
+    let mut ep = Endpoint::client(bind)?;
     ep.set_default_client_config(config);
-    Ok((ep, addr, key))
+    Ok((ep, addr, key, protocol))
 }
 
 async fn network(
@@ -515,21 +663,21 @@ async fn network(
     mail: Arc<Mutex<Mail>>,
     out: tokio::sync::mpsc::Receiver<Message>,
     mut stop: tokio::sync::oneshot::Receiver<()>,
-    directory: bool,
+    session: Option<GuestSession>,
 ) -> Result<()> {
-    let Ok((ep, addr, key)) = invitation(dir, scope) else {
+    let directory = session.is_some();
+    let Ok((ep, addr, key, protocol)) = invitation(dir, scope, session.as_ref()) else {
         Mail::post(&mail, Err("Check invitation, scope and ticket permissions")).await;
         return Ok(());
     };
     let name = match scope {
         Scope::Local => "localhost".to_string(),
-        Scope::Lan => addr.ip().to_string(),
+        Scope::Lan | Scope::Internet => addr.ip().to_string(),
     };
     let joining = timeout(Duration::from_secs(5), async {
         let conn = ep.connect(addr, &name)?.await?;
         let (mut tx, mut rx) = conn.open_bi().await?;
-        tx.write_all(if directory { DIRECTORY } else { PROTOCOL })
-            .await?;
+        tx.write_all(protocol).await?;
         tx.write_all(&revision).await?;
         tx.write_all(&key).await?;
         let welcome = Message::read(&mut rx).await?;
@@ -559,6 +707,10 @@ async fn network(
         result = chat(tx,out) => result,
         result = poses(&conn, &mail,directory) => result,
     };
+    if matches!(conn.close_reason(), Some(quinn::ConnectionError::ApplicationClosed(ref close)) if close.error_code == 1u32.into())
+    {
+        Mail::post(&mail, Err("Removed from room")).await;
+    }
     conn.close(0u32.into(), b"left");
     let _ = timeout(Duration::from_millis(250), ep.wait_idle()).await;
     result
@@ -576,26 +728,95 @@ async fn chat(mut tx: SendStream, mut out: tokio::sync::mpsc::Receiver<Message>)
     }
     Ok(())
 }
+
+#[derive(Default)]
+struct PoseSender {
+    previous: Option<(Pose, u32)>,
+    seq: u64,
+    skip: u8,
+}
+impl PoseSender {
+    fn sample(&mut self, local: Option<(Pose, u32)>) -> Option<(Sample, u32)> {
+        // Count slots, including intentional gaps, so the playback clock
+        // still sees the real cadence. Never repeat an absent local pose.
+        self.seq += 1;
+        let previous = std::mem::replace(&mut self.previous, local);
+        let (pose, epoch) = local?;
+        if previous.is_some_and(|(last, world)| {
+            let advanced = Pose {
+                tick: pose.tick,
+                ..last
+            };
+            world == epoch && pose.tick >= last.tick && pose == advanced
+        }) {
+            if self.skip > 0 {
+                self.skip -= 1;
+                return None;
+            }
+            // Confirm a stop immediately, then send every 150 ms. Even a
+            // lost heartbeat leaves another chance before the 450 ms expiry.
+            self.skip = 2;
+        } else {
+            self.skip = 0;
+        }
+        let sample = Sample {
+            id: 0,
+            seq: self.seq,
+            pose,
+        };
+        Some((sample, epoch))
+    }
+}
+
+fn receive(bytes: &[u8], directory: bool, mail: &Mutex<Mail>, now: Instant) {
+    let size = if directory {
+        directory::RECORD
+    } else {
+        SAMPLE_BYTES
+    };
+    let limit = if directory { directory::BATCH } else { 1 };
+    if bytes.is_empty() || bytes.len() > limit * size || !bytes.len().is_multiple_of(size) {
+        return;
+    }
+    let mut pending = mail.lock().unwrap();
+    for body in bytes.chunks_exact(size) {
+        let Some((sample, from, to)) = directory::decode(body, directory) else {
+            continue;
+        };
+        if sample.id == 0 || directory && to == 0 {
+            continue;
+        }
+        let index = sample.id as usize % CAPACITY;
+        pending.store(now, sample);
+        if pending.incoming[index]
+            .is_some_and(|Received(_, s)| s.id == sample.id && s.seq == sample.seq)
+        {
+            pending.epochs[index] = (from, to);
+        }
+    }
+}
+
 async fn poses(conn: &Connection, mail: &Mutex<Mail>, directory: bool) -> Result<()> {
     let mut every = interval(SEND);
-    every.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut seq = 0;
+    let mut sender = PoseSender::default();
     loop {
         tokio::select! {
             _ = every.tick() => {
-                let pose=mail.lock().unwrap().local.take();
-                if let Some((pose,epoch))=pose {
-                    seq+=1;
-                    conn.send_datagram(directory::encode(Sample{id:0,seq,pose},epoch,0).into())?;
+                let local = {
+                    let rtt = conn.rtt();
+                    let mut shared = mail.lock().unwrap();
+                    shared.latency = Some(rtt);
+                    shared.local.take()
+                };
+                if let Some((sample, epoch)) = sender.sample(local) {
+                    conn.send_datagram(directory::encode(sample, epoch, 0).into())?;
                 }
+                // Do not bunch sends to catch up after a scheduler stall.
+                every.reset();
             }
             bytes = conn.read_datagram() => {
-                if let Some((sample,from,to))=directory::decode(&bytes?,directory) {
-                    let mut pending=mail.lock().unwrap();
-                    let index=sample.id as usize%CAPACITY;
-                    pending.store(Instant::now(),sample);
-                    if pending.incoming[index].is_some_and(|Received(_,s)|s.id==sample.id&&s.seq==sample.seq){pending.epochs[index]=(from,to)}
-                }
+                let bytes = bytes?;
+                receive(&bytes, directory, mail, Instant::now());
             }
         }
     }
@@ -636,6 +857,148 @@ mod tests {
         let kinds: Vec<_> = batch.into_iter().map(|e| e.unwrap().0).collect();
         assert_eq!(kinds, [JOIN, LEAVE]);
         assert!(Mail::take_control(&mail).unwrap().is_empty());
+    }
+    #[test]
+    fn playback_preserves_speed_through_jitter_and_coalesced_arrivals() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        for delays in [[0; 8], [20, 45, 0, 40, 15, 50, 0, 25]] {
+            let mut rider = Member::new(1, "rider".into());
+            let arrival = |n: u64| n * 50 + delays[n as usize % delays.len()];
+            let mut seq = 0;
+            let mut last = None;
+            for time in (0..3000).step_by(10) {
+                while arrival(seq) <= time {
+                    let at = arrival(seq);
+                    let tick = seq * 50 / 15;
+                    seq += 1;
+                    // The mailbox keeps only the latest sample in a burst.
+                    if arrival(seq) == at {
+                        continue;
+                    }
+                    let mut next = item(t + ms(at), seq, (tick * 15) as f32, 0);
+                    next.1.pose.tick = tick;
+                    rider.accept(next);
+                }
+                if time >= 130 {
+                    let ghost = rider.ghost(t + ms(time)).unwrap();
+                    let x = ghost.pose.feet[0];
+                    // 1 unit/ms, independent of the 3/3/4 tick cadence.
+                    if let Some(prev) = last {
+                        assert!((9.3..10.7).contains(&(x - prev)), "{time}: {prev} -> {x}");
+                    }
+                    let lag = time as f32 - x - delays[0] as f32;
+                    assert!((95.0..115.0).contains(&lag), "{time}: {lag}");
+                    assert!((ghost.velocity[0] - 1000.).abs() < 0.01);
+                    last = Some(x);
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_paused_simulation_can_still_turn_smoothly() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut rider = Member::new(1, "rider".into());
+        for (seq, at, yaw) in [(1, 0, 179.), (2, 90, -179.), (3, 100, -177.)] {
+            let mut next = item(t + ms(at), seq, 0., 0);
+            next.1.pose.tick = 0;
+            next.1.pose.yaw = yaw;
+            rider.accept(next);
+        }
+        let a = rider.ghost(t + ms(125)).unwrap();
+        let b = rider.ghost(t + ms(175)).unwrap();
+        assert!((a.pose.yaw - 180.).abs() < 0.1);
+        assert!((b.pose.yaw + 178.).abs() < 0.1);
+        assert_eq!((b.velocity, b.phase), ([0.; 3], 0.));
+    }
+    #[test]
+    fn underruns_hold_then_resume_and_expire_by_real_arrival() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut p = Member::new(1, "rider".into());
+        p.accept(item(t, 1, 0., 0));
+        p.accept(item(t + ms(50), 2, 10., 0));
+        assert_eq!(p.ghost(t + ms(239)).unwrap().pose.feet[0], 10.);
+        p.accept(item(t + ms(240), 3, 20., 0));
+        assert_eq!(p.ghost(t + ms(240)).unwrap().pose.feet[0], 10.);
+        assert!((10.1..19.9).contains(&p.ghost(t + ms(265)).unwrap().pose.feet[0]));
+        assert_eq!(p.ghost(t + ms(390)).unwrap().pose.feet[0], 20.);
+        assert_eq!(p.ghost(t + ms(590)).unwrap().alpha, 0.5);
+        assert!(p.ghost(t + ms(690)).is_none());
+    }
+    #[test]
+    fn burst_is_bounded_and_tick_discontinuities_reset_the_segment() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut p = Member::new(1, "rider".into());
+        for seq in 1..=10 {
+            p.accept(item(t, seq, seq as f32, 0));
+        }
+        assert_eq!(p.ghost(t + ms(150)).unwrap().pose.feet[0], 10.);
+        for (seq, tick) in [(11, 0), (12, u64::MAX)] {
+            let mut respawn = item(t + ms(seq * 15), seq, 40., 0);
+            respawn.1.pose.tick = tick;
+            p.accept(respawn);
+            let ghost = p.ghost(respawn.0).unwrap();
+            assert_eq!((ghost.segment, ghost.pose), (seq, respawn.1.pose));
+            assert_eq!((ghost.velocity, ghost.phase), ([0.; 3], 0.));
+        }
+    }
+    #[test]
+    fn idle_heartbeat_survives_a_loss_without_replaying_absent_poses() {
+        let t = Instant::now();
+        let mut sender = PoseSender::default();
+        let mut rider = Member::new(1, "rider".into());
+        let mut sent = 0;
+        for slot in 0..60 {
+            let now = t + SEND * slot;
+            let pose = Pose {
+                tick: u64::from(slot) * 50 / 15,
+                ..Default::default()
+            };
+            if let Some((mut sample, _)) = sender.sample(Some((pose, 1))) {
+                sent += 1;
+                assert_eq!(sample.seq, u64::from(slot) + 1);
+                if sent != 5 {
+                    sample.id = 1;
+                    rider.accept(Received(now, sample));
+                }
+            }
+            assert!(rider.ghost(now).is_some());
+        }
+        assert_eq!(sent, 21);
+        for _ in 0..10 {
+            assert!(sender.sample(None).is_none());
+        }
+        assert!(rider.ghost(t + SEND * 70).is_none());
+    }
+    #[test]
+    fn idle_suppression_never_masks_turns_cuts_or_epoch_changes() {
+        let mut sender = PoseSender::default();
+        let mut pose = Pose {
+            tick: 10,
+            ..Default::default()
+        };
+        let mut epoch = 1;
+        assert!(sender.sample(Some((pose, epoch))).is_some());
+        for change in 0..8 {
+            assert!(sender.sample(Some((pose, epoch))).is_some());
+            pose.tick += 1;
+            assert!(sender.sample(Some((pose, epoch))).is_none());
+            match change {
+                0 => pose.yaw += 1.,
+                1 => pose.pitch -= 1.,
+                2 => pose.ducked = true,
+                3 => pose.feet[2] += 0.01,
+                4 => pose.cut += 1,
+                5 => pose.tick -= 1,
+                6 => epoch += 1,
+                _ => assert!(sender.sample(None).is_none()),
+            }
+            let (sample, world) = sender.sample(Some((pose, epoch))).unwrap();
+            assert_eq!((sample.pose, world), (pose, epoch));
+        }
     }
     #[test]
     fn animation_tracks_the_displayed_segment_and_resets_at_a_cut() {

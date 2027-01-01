@@ -19,6 +19,7 @@ pub fn invitation(args: &[String], practice: bool) -> crate::pack::Result<Option
         .filter_map(|(i, flag)| match flag.as_str() {
             "--room" | "--lobby" => Some((i, Scope::Local)),
             "--lan-room" | "--lan-lobby" => Some((i, Scope::Lan)),
+            "--online" => Some((i, Scope::Internet)),
             _ => None,
         });
     let Some((i, scope)) = flags.next() else {
@@ -26,26 +27,32 @@ pub fn invitation(args: &[String], practice: bool) -> crate::pack::Result<Option
     };
     let dir = args.get(i + 1).map_or("", String::as_str);
     crate::pack::check(
-        (practice || args[i].ends_with("lobby"))
+        (practice || args[i].ends_with("lobby") || scope == Scope::Internet)
             && flags.next().is_none()
             && !dir.is_empty()
             && !dir.starts_with('-')
             && !args
                 .iter()
                 .any(|a| matches!(a.as_str(), "--replay" | "--views" | "--shot")),
-        "use a single --lobby/--lan-lobby DIRECTORY or surf_anubis --practice with --room/--lan-room DIRECTORY",
+        "use one of --online, --lobby, --lan-lobby DIRECTORY or surf_anubis --practice with --room/--lan-room DIRECTORY",
     )?;
     Ok(Some((dir, scope)))
 }
 
 /// Explicit one-shot connection check. Never open a map or publish a pose.
-pub fn check_lan(dir: &str, directory: bool) -> crate::pack::Result<()> {
+pub fn check_invitation(dir: &str, flag: &str) -> crate::pack::Result<()> {
+    let directory = flag != "--check-lan-room";
+    let scope = if flag == "--check-online" {
+        Scope::Internet
+    } else {
+        Scope::Lan
+    };
     let connect = if directory {
         Client::connect_directory
     } else {
         Client::connect_in
     };
-    let mut client = connect(dir.as_ref(), env!("COURSE_ID"), Scope::Lan)
+    let mut client = connect(dir.as_ref(), env!("COURSE_ID"), scope)
         .map_err(|_| "Could not start room client")?;
     let start = Instant::now();
     loop {
@@ -55,7 +62,7 @@ pub fn check_lan(dir: &str, directory: bool) -> crate::pack::Result<()> {
                 client.shutdown();
                 let kind = if directory { "lobby" } else { "room" };
                 println!(
-                    "LAN {kind} accepted this invitation. Disconnected without sending movement."
+                    "{scope:?} {kind} accepted this invitation. Disconnected without sending movement."
                 );
                 return Ok(());
             }
@@ -84,6 +91,8 @@ pub const COLOURS: [V; 8] = [
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Say(String),
+    Map(String),
+    Tell(String, String),
     Mute(String, bool),
     Leave,
     Join,
@@ -91,6 +100,20 @@ pub enum Action {
 }
 
 impl Action {
+    pub fn message(text: String) -> Self {
+        let Some(command) = text.trim_start().strip_prefix('/') else {
+            return Self::Say(text);
+        };
+        if let Some(map) = command.strip_prefix("map ")
+            && surf_rooms::valid_chat(map.trim())
+        {
+            return Self::Map(map.trim().into());
+        }
+        match Self::typed(command) {
+            Some(a @ (Self::Map(_) | Self::Tell(_, _) | Self::Mute(..))) => a,
+            _ => Self::Invalid, // Never broadcast a mistyped whisper.
+        }
+    }
     /// Called on typed console input only. Chat is one literal line, not
     /// console language. Never expand aliases or split at a semicolon.
     pub fn typed(line: &str) -> Option<Self> {
@@ -99,25 +122,52 @@ impl Action {
         let tail = tail.trim();
         Some(match word.to_ascii_lowercase().as_str() {
             "say" if surf_rooms::valid_chat(tail) => Self::Say(tail.to_owned()),
+            "say_map" if surf_rooms::valid_chat(tail) => Self::Map(tail.into()),
+            "tell" => {
+                let (name, text) = tail.split_once(char::is_whitespace).unwrap_or_default();
+                if !name.is_empty() && name.len() <= 16 && surf_rooms::valid_chat(text.trim()) {
+                    Self::Tell(name.into(), text.trim().into())
+                } else {
+                    Self::Invalid
+                }
+            }
             "mute" | "unmute" if !tail.is_empty() => {
                 Self::Mute(tail.to_owned(), word.eq_ignore_ascii_case("mute"))
             }
             "leave" if tail.is_empty() => Self::Leave,
             "join" if tail.is_empty() => Self::Join,
-            "say" | "mute" | "unmute" | "leave" | "join" => Self::Invalid,
+            "say" | "say_map" | "mute" | "unmute" | "leave" | "join" => Self::Invalid,
             _ => return None,
         })
     }
 }
 
+#[derive(Default)]
+struct Backoff {
+    failures: u32,
+    due: Option<Instant>,
+}
+
+impl Backoff {
+    fn failed(&mut self, now: Instant) {
+        // Spread clients after an outage, cap retries at about twice per minute.
+        let wait = 1u64 << self.failures.min(5);
+        self.failures = self.failures.saturating_add(1);
+        let jitter = u64::from(std::process::id()) * 71 % 500;
+        self.due = Some(now + Duration::from_millis(wait * 1000 + jitter));
+    }
+}
+
 pub struct Room {
     invitation: PathBuf,
+    guest: surf_rooms::GuestSession,
     scope: Scope,
     client: Option<Client>,
     closing: Option<std::thread::JoinHandle<()>>,
     join_requested: bool,
     muted: Vec<String>,
     retry_at: Instant,
+    backoff: Backoff,
     hidden: bool,
     epoch: u64,
     notice: Option<(Instant, &'static str)>,
@@ -128,12 +178,14 @@ impl Room {
         let mut room = Self {
             directory: directory.then(|| Directory::new(dir)),
             invitation: dir.into(),
+            guest: Default::default(),
             scope,
             client: None,
             closing: None,
             join_requested: false,
             muted: Vec::new(),
             retry_at: Instant::now(),
+            backoff: Backoff::default(),
             hidden: false,
             epoch: 0,
             notice: None,
@@ -147,6 +199,7 @@ impl Room {
             self.closing = Some(old.disconnect());
         }
         self.join_requested = false;
+        self.backoff = Backoff::default();
         self.notice = None;
     }
     pub fn disconnect(mut self) -> Option<std::thread::JoinHandle<()>> {
@@ -158,12 +211,13 @@ impl Room {
         self.join_requested = false;
         self.notice = None;
         self.retry_at = now + Duration::from_secs(1);
-        let connect = if self.directory.is_some() {
-            Client::connect_directory
+        self.backoff.due = None;
+        self.client = if self.directory.is_some() {
+            Client::resume_directory(&self.invitation, env!("COURSE_ID"), self.scope, &self.guest)
         } else {
-            Client::connect_in
-        };
-        self.client = connect(&self.invitation, env!("COURSE_ID"), self.scope).ok();
+            Client::connect_in(&self.invitation, env!("COURSE_ID"), self.scope)
+        }
+        .ok();
         if let Some(new) = &mut self.client {
             new.swap_mutes(&mut self.muted);
         } else {
@@ -229,6 +283,12 @@ impl Room {
         {
             self.notice = None;
         }
+        if self.backoff.due.is_some_and(|deadline| now >= deadline) {
+            let backoff = std::mem::take(&mut self.backoff);
+            self.leave();
+            self.backoff.failures = backoff.failures;
+            self.join_requested = true;
+        }
         while let Some(action) = c.room_actions.pop_front() {
             let warning = match action {
                 Action::Leave => {
@@ -254,16 +314,28 @@ impl Room {
                     }
                 }
                 Action::Say(text) => {
-                    if self
-                        .client
-                        .as_ref()
-                        .is_some_and(|p| self.on_current_map(p) && p.say(&text))
-                    {
+                    if self.client.as_ref().is_some_and(|p| p.say(&text)) {
                         continue;
                     }
                     "Message not sent"
                 }
-                Action::Invalid => "Use say <message>, mute/unmute <name>, leave or join",
+                Action::Map(text) => {
+                    if self
+                        .client
+                        .as_ref()
+                        .is_some_and(|p| self.on_current_map(p) && p.say_map(&text))
+                    {
+                        continue;
+                    }
+                    "Map message not sent"
+                }
+                Action::Tell(name, text) => {
+                    if self.client.as_ref().is_some_and(|p| p.tell(&name, &text)) {
+                        continue;
+                    }
+                    "Not sent: check player name or connection"
+                }
+                Action::Invalid => "Use /map TEXT, /tell NAME TEXT or /mute NAME",
             };
             self.notice = Some((now, warning));
         }
@@ -313,15 +385,26 @@ impl Room {
         if let Some(dir) = &mut self.directory {
             dir.refresh(c, client, now)
         }
-        c.can_chat = client.status() == Status::Online
-            && !game.watching()
-            && self
-                .directory
-                .as_ref()
-                .is_none_or(|d| d.world.epoch != 0 && d.world.epoch == client.activity().epoch);
+        if self.directory.is_some() {
+            if client.status() == Status::Online {
+                self.backoff = Backoff::default();
+            } else if client.retryable() && self.backoff.due.is_none() {
+                self.backoff.failed(now);
+                if let Some(browser) = c.browser.as_mut() {
+                    browser.note = "Connection lost. Retrying automatically.  F6  Retry now".into();
+                }
+            }
+        }
+        c.can_chat = client.status() == Status::Online && !game.watching();
         if !c.can_chat {
             c.room_draft = None;
         }
+    }
+    pub fn directory(&self) -> bool {
+        self.directory.is_some()
+    }
+    pub fn retrying(&self) -> bool {
+        self.backoff.due.is_some() || self.join_requested
     }
     fn on_current_map(&self, client: &Client) -> bool {
         self.directory
@@ -400,6 +483,54 @@ mod tests {
         }
     }
     #[test]
+    fn lobby_chat_never_broadcasts_malformed_whispers_or_runs_console_text() {
+        use crate::video::Event;
+        let mut c = Console::new("", true);
+        c.invited = true;
+        c.can_chat = true;
+        c.picker.open = true;
+        for (text, expected) in [
+            ("hi; quit", Action::Say("hi; quit".into())),
+            ("/map go; disconnect", Action::Map("go; disconnect".into())),
+            ("/tell Mo hi!", Action::Tell("Mo".into(), "hi!".into())),
+            (" /tell Mo", Action::Invalid),
+            ("/tlel Mo x", Action::Invalid),
+            ("/leave", Action::Invalid),
+        ] {
+            c.event(&Event::sample(1, 2, "f7"));
+            assert!(c.room_draft.is_some());
+            c.event(&Event::sample(2, 4, text));
+            c.event(&Event::sample(3, 2, "return"));
+            assert_eq!(c.room_actions.pop_front(), Some(expected));
+            assert!(c.actions.is_empty() && c.room_draft.is_none());
+        }
+    }
+
+    #[test]
+    fn online_is_explicit_and_retry_delays_are_bounded() {
+        let args = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert_eq!(
+            invitation(&args("--online mydir"), false).unwrap(),
+            Some(("mydir", Scope::Internet))
+        );
+        for args in [
+            "--online",
+            "--online --lan-room",
+            "--online dir --lobby dir",
+            "--online player --replay x",
+        ] {
+            let words: Vec<_> = args.split_whitespace().map(String::from).collect();
+            assert!(invitation(&words, false).is_err());
+        }
+        let mut retry = Backoff::default();
+        let now = Instant::now();
+        for wait in [1, 2, 4, 8, 16, 32, 32, 32] {
+            retry.failed(now);
+            assert_eq!((retry.due.unwrap() - now).as_secs(), wait);
+        }
+    }
+
+    #[test]
     fn aliases_still_work_without_an_invitation() {
         let mut c = Console::new("surf_anubis", true);
         c.run("alias join cl_drawhud 0");
@@ -422,6 +553,65 @@ mod tests {
         c.event(&Event::sample(2, 2, "return"));
         assert_eq!(c.room_actions.pop_front(), Some(Action::Leave));
         assert!(c.room_actions.is_empty());
+    }
+    #[test]
+    #[ignore = "requires disposable relay and isolation from rooms/tools/reconnect.sh"]
+    fn recover_directory_then_respect_leave() {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let root = std::env::var("SURF_RESTART_KEYS").unwrap();
+        let start = || {
+            Command::new(std::env::var_os("SURF_RESTART_RELAY").unwrap())
+                .args([
+                    "--directory",
+                    &format!("{root}/relay"),
+                    "127.0.0.1:44033",
+                    env!("COURSE_ID"),
+                ])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let stop = |mut host: std::process::Child| {
+            host.stdin.as_mut().unwrap().write_all(b"quit\n").unwrap();
+            assert!(host.wait().unwrap().success());
+        };
+        let game = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
+        let mut c = Console::new("", true);
+        let host = start();
+        let mut room = Room::open(&format!("{root}/players/Blue"), Scope::Local, true);
+        let mut until = |room: &mut Room, ready: fn(&Room) -> bool| {
+            let until = Instant::now() + Duration::from_secs(12);
+            loop {
+                room.frame(&game, &mut c, Instant::now());
+                if ready(room) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "{:?}",
+                    room.client().map(|p| (p.status(), p.problem()))
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        until(&mut room, Room::connected);
+        room.enter("surf_test", [1; 32]);
+        until(&mut room, |r| r.client().unwrap().activity().epoch > 0);
+        stop(host);
+        until(&mut room, Room::retrying);
+        let host = start();
+        until(&mut room, |r| {
+            r.connected() && r.client().unwrap().activity().map == "surf_test"
+        });
+        stop(host);
+        until(&mut room, Room::retrying);
+        c.room_actions.push_back(Action::Leave);
+        room.frame(&game, &mut c, Instant::now());
+        room.frame(&game, &mut c, Instant::now() + Duration::from_secs(60));
+        assert!(!room.retrying() && room.client().is_none() && !c.can_chat);
     }
     #[test]
     fn chat_is_not_a_console_program() {

@@ -34,7 +34,15 @@ async fn directory_groups_by_committed_build() {
             .all(|p| p.members().len() == 2 && p.status() == Status::Online)
     })
     .await;
-    assert!(!p[0].say("not on a map"));
+    assert!(!p[0].say_map("not on a map"));
+    assert!(p[1].say("at the menu"));
+    pump(&mut p, |p| {
+        p.iter().all(|c| {
+            c.history()
+                .any(|l| l == "[Global] [Lobby] rider1: at the menu")
+        })
+    })
+    .await;
     let mut a = Activity {
         map: "surf_test".into(),
         build: [5; 32],
@@ -79,12 +87,28 @@ async fn directory_groups_by_committed_build() {
         })
     })
     .await;
-    assert!(p[0].say("first build"));
+    assert!(p[2].say("cross-build"));
+    pump(&mut p, |p| {
+        p.iter().all(|c| {
+            c.history()
+                .any(|l| l == "[Global] [surf_test] rider2: cross-build")
+        })
+    })
+    .await;
+    assert!(p[2].tell("RIDER1", "for one"));
+    pump(&mut p, |p| {
+        p[1].history().any(|l| l == "[From rider2] for one")
+            && p[2].history().any(|l| l == "[To rider1] for one")
+    })
+    .await;
+    assert!(!p[0].history().any(|l| l.contains("for one")));
+    assert!(!p[2].tell("nobody", "invalid"));
+    assert!(p[0].say_map("first build"));
     pump(&mut p, |p| p[1].lines().any(|s| s.contains("first build"))).await;
     assert!(!p[2].lines().any(|s| s.contains("first build")));
     // Pause rider0's game thread, not its network worker. The echo proves
     // delivery was queued before rider0 moves (without draining the inbox).
-    assert!(p[1].say("old room"));
+    assert!(p[1].say_map("old room"));
     pump(&mut p[1..], |rest| {
         rest[0].lines().any(|s| s.ends_with(": old room"))
     })
@@ -92,20 +116,24 @@ async fn directory_groups_by_committed_build() {
     a.epoch = 2;
     assert!(p[0].publish(a.clone()));
     assert_eq!(count(&p[0]), 0);
-    assert!(p[0].say("new build"));
+    assert!(p[0].say_map("new build"));
     pump(&mut p, |p| {
         p[0].lines().any(|s| s.ends_with(": new build"))
             && p[2].lines().any(|s| s.ends_with(": new build"))
     })
     .await;
     assert!(!p[0].lines().any(|s| s.ends_with(": old room")));
+    assert!(!p[0].history().any(|l| l.contains("old room")));
+    assert!(p[0].history().any(|l| l.contains("at the menu")));
+    assert!(p[0].history().any(|l| l.contains("cross-build")));
     assert_eq!(p[0].peers().count(), 1);
     assert_eq!(p[1].peers().count(), 0);
     pump(&mut p, |p| {
         count(&p[0]) == 1 && count(&p[1]) == 0 && count(&p[2]) == 1
     })
     .await;
-    assert!(p[2].say("before roundtrip"));
+    sleep(Duration::from_millis(1100)).await;
+    assert!(p[2].say_map("before roundtrip"));
     pump(&mut p[1..], |rest| {
         rest[1].lines().any(|s| s.ends_with(": before roundtrip"))
     })
@@ -116,7 +144,7 @@ async fn directory_groups_by_committed_build() {
     a.epoch = 4;
     a.map = "surf_test".into();
     assert!(p[0].publish(a.clone()));
-    assert!(p[0].say("after roundtrip"));
+    assert!(p[0].say_map("after roundtrip"));
     pump(&mut p, |p| {
         p[0].lines().any(|s| s.ends_with(": after roundtrip"))
     })
@@ -137,7 +165,7 @@ async fn directory_groups_by_committed_build() {
         p[0].members().len() == 2
     })
     .await;
-    assert!(!again.say("not published"));
+    assert!(!again.say_map("not published"));
     assert_eq!(again.peers().count(), 0);
     assert!(again.publish(other.activity().clone()));
     assert!(again.say("reconnected"));
@@ -425,6 +453,10 @@ async fn invited_room() {
         a[7].status() == Status::Offline && a[0].members().len() == 6
     })
     .await;
+    assert!(
+        !clients[7].retryable(),
+        "a kick must not trigger automatic rejoin"
+    );
     assert!(clients.pop().unwrap().members().is_empty());
     clients.push(join(8, REV));
     pump(&mut clients, |a| {

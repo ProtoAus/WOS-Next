@@ -24,6 +24,7 @@ path = "src/bin/shadow-player.rs"
 required-features = ["shadow"]
 
 [dependencies]
+getrandom = "0.4"
 bytes = { version = "1", optional = true }
 subtle = { version = "2.6", optional = true }
 quinn = { version = "=0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }

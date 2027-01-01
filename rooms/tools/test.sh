@@ -21,4 +21,16 @@ unshare -Urn bash -ec '
     ip link set lo up
     ip addr add 192.168.65.1/32 dev lo
     cargo test --release --offline --locked --features relay --test loopback -- --ignored --test-threads=1
+    # Synthetic addresses live solely on the isolated loopback device.
+    for ip in 172.32.0.1 2600:1234:5555::99; do
+        if [[ $ip == *:* ]]; then
+            ip -6 addr add "$ip/128" dev lo nodad
+        else
+            ip addr add "$ip/32" dev lo
+        fi
+        export SURF_TEST_INTERNET="$SURF_TEST_KEYS-inet-$ip"
+        python3 -B tools/invitations.py --internet "$ip" --guests "$SURF_TEST_INTERNET" Blue Gold
+        openssl x509 -inform DER -in "$SURF_TEST_INTERNET/public/server.der" -checkend 2505600 -noout
+        cargo test --release --offline --locked --features relay --test internet -- --ignored --test-threads=1
+    done
 '

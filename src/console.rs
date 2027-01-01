@@ -1419,7 +1419,7 @@ impl Console {
                     let text = self.room_draft.take().unwrap();
                     if self.can_chat && surf_rooms::valid_chat(&text) {
                         self.room_actions
-                            .push_back(crate::social::Action::Say(text));
+                            .push_back(crate::social::Action::message(text));
                     }
                 }
                 (2, "backspace") => {
@@ -1438,11 +1438,11 @@ impl Console {
         }
         if self.can_chat
             && e.kind == 2
-            && name == "y"
             && e.clicks == 0
             && e.ctrl == 0
-            && !self.captured()
-            && !self.binds.contains_key("y")
+            && ((name == "y" && !self.captured())
+                || (name == "f7" && !self.visible && !self.bindings.open && !self.hud.open))
+            && !self.binds.contains_key(&name.to_ascii_lowercase())
         {
             self.release();
             self.room_draft = Some(String::new());

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Optional private directory protocol. The existing practice protocol has no
+//! Optional directory protocol. The existing practice protocol has no
 //! activity frame, no extra datagram bytes and no cross-map announcements.
 use super::wire::{PROTOCOL, Sample};
 
 // V3 echoes the recipient's committed map boundary on the ordered stream.
 // Older readers cannot safely distinguish queued chat after A -> B -> A.
 // V4 carries two RGB values with presence, not in each movement datagram.
-// V5: one allowlisted loadout change, never an asset name or transform.
-pub(crate) const DIRECTORY: &[u8; PROTOCOL.len()] = b"WSR5/private/map-browser!";
+// V6: explicit global/map/direct chat and batched per-recipient pose datagrams.
+// Never reinterpret an older client's map-private message as global.
+pub(crate) const DIRECTORY: &[u8; PROTOCOL.len()] = b"WSR6/private/map-browser!";
+// A guest's random reconnection handle is never an invitation credential.
+pub(crate) const GUEST: &[u8; PROTOCOL.len()] = b"WSR6/visitor/map-browser!";
 pub(crate) const ACTIVITY: u8 = 6;
 pub(crate) const MAX_ACTIVITY: usize = 240;
 
@@ -20,9 +23,19 @@ pub struct Activity {
     pub route: Option<(u16, u16)>,
     pub epoch: u32,
 }
+// A lobby spectator is not on a map. Epochs count local loads, not a
+// global generation, so two riders' counters need not equal each other.
+fn share_map(sender: u32, viewer: u32, same_name: bool, same_build: bool) -> bool {
+    sender != 0 && viewer != 0 && same_name && same_build
+}
 impl Activity {
     pub fn same_map(&self, other: &Self) -> bool {
-        self.epoch != 0 && other.epoch != 0 && self.build == other.build && self.map == other.map
+        share_map(
+            self.epoch,
+            other.epoch,
+            self.map == other.map,
+            self.build == other.build,
+        )
     }
     pub(crate) fn encode(&self) -> String {
         use std::fmt::Write;
@@ -95,6 +108,10 @@ impl Activity {
 // Reliable activity and datagrams can arrive in either order. The relay
 // validates the sender epoch, then stamps the recipient's current epoch too.
 // In-flight frames cannot leak across a fast A -> B -> A.
+pub(crate) const RECORD: usize = super::wire::SAMPLE_BYTES + 8;
+// Below QUIC's minimum path MTU, including its headers and authentication tag.
+pub(crate) const BATCH: usize = 18;
+
 pub(crate) fn encode(s: Sample, from: u32, to: u32) -> Vec<u8> {
     let mut bytes = s.encode();
     if from != 0 {

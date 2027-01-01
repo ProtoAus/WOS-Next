@@ -167,6 +167,8 @@ impl Ui {
             }
         } else if b.page > 1 {
             "Enter  Maps     Esc  Back"
+        } else if b.page == 0 && b.status == Connection::Online {
+            "Enter  Join / Browse maps     F7  Global chat     F4  Rider     F5  Refresh     F10  Quit"
         } else if b.page == 0 && b.visible.is_empty() {
             "Enter  Browse maps     F2  Bindings     F3  HUD     F4  Rider     F5  Refresh     F10  Quit"
         } else if b.page == 0 {

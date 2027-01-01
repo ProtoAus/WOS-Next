@@ -80,14 +80,17 @@ fn run() -> Result<()> {
         return Ok(());
     }
     #[cfg(feature = "rooms")]
-    if has("--check-lan-room") || has("--check-lan-lobby") {
+    if has("--check-lan-room") || has("--check-lan-lobby") || has("--check-online") {
         check(
             args.len() == 2
-                && matches!(args[0].as_str(), "--check-lan-room" | "--check-lan-lobby")
+                && matches!(
+                    args[0].as_str(),
+                    "--check-lan-room" | "--check-lan-lobby" | "--check-online"
+                )
                 && !args[1].starts_with('-'),
-            "use --check-lan-room or --check-lan-lobby INVITATION_DIRECTORY by itself",
+            "use --check-online, --check-lan-room or --check-lan-lobby INVITATION_DIRECTORY by itself",
         )?;
-        return social::check_lan(&args[1], args[0] == "--check-lan-lobby");
+        return social::check_invitation(&args[1], &args[0]);
     }
     #[cfg(not(feature = "rooms"))]
     check(
@@ -95,6 +98,8 @@ fn run() -> Result<()> {
             && !has("--lan-room")
             && !has("--check-lan-room")
             && !has("--check-lan-lobby")
+            && !has("--check-online")
+            && !has("--online")
             && !has("--room-version")
             && !has("--lobby")
             && !has("--lan-lobby"),
@@ -233,7 +238,7 @@ fn run() -> Result<()> {
         .or(recorded.as_deref())
         .or_else(|| opt(&args, "--inventory").filter(|s| !s.starts_with('-')))
         .or_else(|| opt(&args, "--import").filter(|s| !s.starts_with('-')));
-    let directory = has("--lobby") || has("--lan-lobby");
+    let directory = has("--lobby") || has("--lan-lobby") || has("--online");
     // Even direct online launches start in the menu. Never spawn or publish a
     // pose until admission, map validation and the ordinary GPU swap succeed.
     let menu = (selected.is_none() || directory)
@@ -279,7 +284,7 @@ fn run() -> Result<()> {
                 && !has("--classic-menu")
                 && capture.is_none()
                 && (!has("--map") || selected.is_some()),
-        "use [MAP] --lobby / --lan-lobby DIRECTORY without scripts, capture, preview or practice flags",
+        "use [MAP] --online / --lobby / --lan-lobby DIRECTORY without scripts, capture, preview or practice flags",
     )?;
     #[cfg(feature = "rooms")]
     let invitation = social::invitation(&args, anubis && practice)?;
@@ -330,7 +335,7 @@ fn run() -> Result<()> {
             "4K map photography: --photo-queue [--menu-web] [--map NAME] [--list]  (see PHOTOS.md)"
         );
         println!(
-            "Run without a map for Lobbies / Maps. See MENU.md for [MAP] --lobby DIR, [MAP] --lan-lobby DIR, --menu-web and --classic-menu. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --export-run RUN.run NEW.wosc [--stage N] | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--light-cache-mib 0..256] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
+            "Run without a map for Lobbies / Maps. See MENU.md for [MAP] --online DIR, [MAP] --lobby DIR, [MAP] --lan-lobby DIR, --menu-web and --classic-menu. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --export-run RUN.run NEW.wosc [--stage N] | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--light-cache-mib 0..256] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
         );
         #[cfg(feature = "shadow")]
         println!(
@@ -679,7 +684,7 @@ fn run() -> Result<()> {
     let mut room = invitation.map(|(dir, scope)| {
         c.invited = true;
         c.log(if directory {
-            "Lobby: sharing map, route, rider colours, gear, poses and typed chat. Type leave to disconnect."
+            "Lobby: map, route, rider and poses shared. Y/F7 global chat, /map TEXT, /tell NAME TEXT. Type leave to disconnect."
         } else {
             "Room enabled: sharing poses and typed chat while connected. Type leave to disconnect."
         });
@@ -1058,12 +1063,13 @@ fn run() -> Result<()> {
                     }
                 }
             }
-            if let Some(text) = &c.room_draft {
-                ui.room_chat(text);
-            }
         }
         c.watch.pads = ui.pads;
         ui.foreground(&c, &g, t, &telemetry);
+        #[cfg(feature = "rooms")]
+        if let (Some(text), Some(room)) = (&c.room_draft, room.as_ref()) {
+            ui.room_chat(text, room);
+        }
         #[cfg(feature = "shadow")]
         if let Some(text) = recording.shadow.label {
             ui.shadow_status(text);

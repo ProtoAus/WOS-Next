@@ -242,10 +242,16 @@ impl Ui {
     }
 
     #[cfg(feature = "rooms")]
-    pub(crate) fn room_chat(&mut self, text: &str) {
+    pub(crate) fn room_chat(&mut self, text: &str, room: &crate::social::Room) {
         let mut line = std::mem::take(&mut self.scratch);
         line.clear();
-        line.push_str("Map chat > ");
+        line.push_str(if text.trim_start().starts_with('/') {
+            "Command > "
+        } else if room.directory() {
+            "Global > "
+        } else {
+            "Room > "
+        });
         line.push_str(text);
         line.push('_');
         let [w, h] = self.screen;
@@ -256,7 +262,45 @@ impl Ui {
         }
         let x = (w - width) * 0.5;
         let y = h - 92.;
-        self.card(x - 9., y - 9., width + 18., 36.);
+        let n = ((y - 70.) / 18.).clamp(0., 12.) as usize;
+        let top = y - n as f32 * 18. - 34.;
+        self.card(x - 9., top, width + 18., y - top + 27.);
+        let help = if room.directory() {
+            "Global chat    /map TEXT    /tell NAME TEXT    /mute NAME    Esc close"
+        } else {
+            "Room chat    /mute NAME    Esc close"
+        };
+        self.clipped([x, top + 5.], 14., super::DIM, help, width);
+        if let Some(client) = room.client() {
+            let mut left = n;
+            for message in client.history().rev() {
+                if left == 0 {
+                    break;
+                }
+                let mut rows = [""; 12];
+                let mut rest = message;
+                let mut used = 0;
+                while !rest.is_empty() && used < rows.len() {
+                    let end = self.room_break(rest, 14., width);
+                    rows[used] = &rest[..end];
+                    used += 1;
+                    rest = rest[end..].trim_start();
+                }
+                if used > left {
+                    break;
+                }
+                for row in rows[..used].iter().rev() {
+                    self.label(
+                        x,
+                        y - (n - left + 1) as f32 * 18. - 5.,
+                        14.,
+                        super::INK,
+                        row,
+                    );
+                    left -= 1;
+                }
+            }
+        }
         self.label(x, y, 16., super::ICE, shown);
         self.scratch = line;
     }
@@ -310,6 +354,7 @@ impl Ui {
         };
         let status = match client.status() {
             Status::Joining => "Joining room...",
+            Status::Offline if room.retrying() => "Reconnecting...",
             Status::Offline => client.problem().unwrap_or("Room offline  /  join to retry"),
             Status::Online => client.name().unwrap_or(""),
         };
@@ -317,7 +362,15 @@ impl Ui {
         self.scratch.push_str("ROOM   /   ");
         self.scratch.push_str(status);
         if client.status() == Status::Online {
-            self.scratch.push_str("   /   Y chat");
+            if let Some(rtt) = client.latency() {
+                use std::fmt::Write;
+                let _ = write!(self.scratch, "   {} ms", rtt.as_millis());
+            }
+            self.scratch.push_str(if room.directory() {
+                "   /   Y global"
+            } else {
+                "   /   Y chat"
+            });
         }
         for m in client.peers() {
             self.scratch.push_str("   ");

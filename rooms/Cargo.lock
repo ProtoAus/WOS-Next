@@ -360,6 +360,7 @@ name = "surf-rooms"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "getrandom 0.4.4",
  "quinn",
  "subtle",
  "tokio",

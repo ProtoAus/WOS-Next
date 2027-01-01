@@ -14,7 +14,29 @@ Run `./wosnext --menu-web`, or add `--menu-web` when joining a directory (exampl
 
 ## Play with other people
 
-This is a private invitation-based directory, not a public service. Use a trusted private IPv4 LAN or loopback only. Follow the [room security and firewall requirements](rooms/README.md) including restricting UDP 44033 to invited peers. Each machine needs the same game revision and its own trusted maps. Do not forward the port to the Internet. A single relay handles up to 32 invitations across all maps; it doesn't run physics or validate ranks.
+A directory connects up to 32 people across all maps. There is no peer-to-peer setup: the relay groups riders on the same map and exact BSP build. You still move locally. Other riders are non-colliding; the relay can't finish a run or validate a rank. Use the same game revision and your own trusted maps. There is no built-in public server.
+
+### Join an Internet directory
+
+Get a trusted **public profile** or your own private invitation from the [relay host](rooms/README.md#internet-directory). The profile folder contains a server address and pinned certificate. Don't download profiles from strangers or share private invitations. Then run:
+
+```sh
+./wosnext --check-online "$HOME/surf-public"   # optional, no map or movement
+./wosnext --online "$HOME/surf-public"         # opens Lobbies
+./wosnext surf_anubis --online "$HOME/surf-public"  # or go straight to a map
+```
+
+For automatic connection on an ordinary `./wosnext` or `./wosnext MAP` launch, set `export WOS_ONLINE="$HOME/surf-public"` in your launcher environment. `unset WOS_ONLINE` restores offline startup. Explicit switches take precedence. A LAN ticket never enables Internet mode. Keep private LAN rooms off the Internet; don't forward their ports.
+
+### Chat
+
+Press **F7** in the browser or **Y** in play. **Enter** sends, **Esc** cancels. Existing key bindings win. Normal messages go to **everyone on this directory**, including people browsing and on other maps, not to other relay servers. Names and map tags are added automatically. The panel shows recent messages from this connection.
+
+- `/map follow me` — only riders on the same map build. This chat clears when switching maps.
+- `/tell Blue ready?` — only Blue, yourself and the relay operator can read this. It isn't end-to-end encrypted.
+- `/mute Blue` or `/unmute Blue` — filter that player locally, including after reconnecting.
+
+In the console use `say TEXT`, `say_map TEXT`, `tell NAME TEXT`, `mute NAME` or `unmute NAME`. Messages are literal, not game commands. Use printable ASCII, up to 96 characters in the chat box. The relay allows three quick messages, then one per second. A new connection has no backlog.
 
 ### Two real game windows on one PC
 
@@ -55,17 +77,17 @@ bash rooms/play.sh join-lobbies "$HOME/Gold"
 
 The check occupies the invitation briefly without loading a map or sending movement. Never use the same ticket twice. `./wosnext surf_anubis --lan-lobby /absolute/path/to/Blue` is the direct form; omit the map to browse. Choosing a map in Maps automatically groups you with everyone playing that **exact build** in the same directory. An occupied-lobby join checks there is still a matching player before switching. Other builds remain visible in the directory but not in your in-game roster.
 
-**Recovery:** Use the **Reconnect** button or **F6** after connection loss, then resume the map. If the host stopped, they can restart with the original trusted invitation set (one-day certificate), same address and game revision:
+**Recovery:** Directory sessions retry a dropped link with increasing delays (about 1–32 seconds). Use **Reconnect** or **F6** to retry now, then resume the map. Check admission errors manually. `leave` cancels automatic retries. If the host stopped, they can restart with the original trusted invitation set (one-day certificate), same address and game revision:
 
 ```sh
 bash rooms/play.sh resume-lobbies 192.168.1.20 "$HOME/surf-lobbies"
 ```
 
-Restarting clears relay bans/mutes. Use fresh invitations if someone must stay out, or if the original certificate expired. The directory protocol is now WSR5: update the directory relay and clients together. Classic single-map WSR1 stays separate.
+Restarting clears relay bans/mutes. Use fresh invitations if someone must stay out, or if the original certificate expired. The directory protocol is now WSR6: update the directory relay and clients together. Classic single-map WSR1 stays separate.
 
 For manual loopback games use `--lobby` instead of `--lan-lobby`. Use a separate set of invitations for this protocol: start `room-relay` with `--directory` (after `--lan`, if applicable). Existing `host`, `join`, `demo` and direct `--room` invitations retain their original single-map protocol. The `check` launcher is for those original invitations, not the directory.
 
-**What's shared:** everyone on this relay can see your invitation name, current map ID, map content digest, two rider colours, a cosmetic loadout number and available course activity, including for custom maps. Join only if you want to disclose that information. The menu never sends a BSP, folder path, input recording or save. A committed map change publishes the new activity. Poses and chat are relayed only to peers on the same lowercase map ID and BSP digest. Practice stages and bonuses share that space. A directory row can count multiple builds of the same map; selecting a specific person checks their build before switching. Proximity, name and presence do not prove a run or a Steam identity. `leave` disconnects, `join` in the console retries. In directory mode losing the connection suspends movement and brings the menu back. No public matchmaking, player accounts, cross-relay search or rank submissions are provided by this mode.
+**What's shared:** everyone on this relay can see your assigned name, current map ID, map content digest, two rider colours, a cosmetic loadout number and available course activity, including for custom maps. Join only if you want to disclose that information. The menu never sends a BSP, folder path, input recording or save. A committed map change publishes the new activity. Only poses and `/map` chat are restricted to the same lowercase map ID and BSP digest. Ordinary chat is global to this directory. Practice stages and bonuses share that space. A directory row can count multiple builds of the same map; selecting a specific person checks their build before switching. Proximity, name and presence do not prove a run or a Steam identity. `leave` disconnects, `join` in the console retries. In directory mode losing the connection suspends movement and brings the menu back. No public matchmaking, player accounts, cross-relay search or rank submissions are provided by this mode.
 
 ## Browse
 

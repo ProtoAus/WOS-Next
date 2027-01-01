@@ -1,6 +1,30 @@
 # Multiplayer rooms (experimental, Linux)
 
-For **same-map lobbies**, direct online launches, switching maps, or private LAN play with up to 32 riders, follow the [multiplayer browser instructions](../MENU.md#play-with-other-people). The quickest test is `bash rooms/play.sh duo`: two real game windows, no bot. Use Y for map chat and F6 in the browser after a disconnect. `check-lobbies` tests a directory invitation, not an original single-map room.
+For **same-map lobbies**, direct online launches, switching maps, or private LAN play with up to 32 riders, follow the [multiplayer browser instructions](../MENU.md#play-with-other-people). The quickest test is `bash rooms/play.sh duo`: two real game windows, no bot. Use Y or F7 for global chat, `/map TEXT` for just the current build, and F6 in the browser to retry a lost connection. `check-lobbies` tests a LAN directory invitation, not an original single-map room.
+
+## Internet directory
+
+Experimental self-hosting, **not** a hosted matchmaking service. One directory is one chat community and up to 32 simultaneous riders across all maps. Use a dedicated host with its own public IPv4 or IPv6 unicast address, local clock in sync, Python 3, OpenSSL and a firewall. Pick a location close to your players. Clients need outbound UDP and a route to that address family. No client port forwarding, P2P, DNS, hole punching or TCP fallback. Do **not** expose a LAN relay.
+
+Build a compatible desktop and relay (the relay itself needs no GPU, game data or desktop). Use the exact 16-character version printed by the desktop, not the Git hash. On the host set `IP` to its assigned numeric public address and `REV` to that version:
+
+```sh
+# On a game machine:
+cargo build --release --locked --manifest-path rooms/desktop/Cargo.toml --target-dir target
+target/release/wosnext-rooms --room-version
+
+# On the relay host, in a matching source checkout:
+cargo build --manifest-path rooms/Cargo.toml --locked --release --features relay --bin room-relay
+root="$HOME/surf-directory"  # must not exist yet
+python3 -B rooms/tools/invitations.py --internet "$IP" --guests "$root" Blue Gold
+rooms/target/release/room-relay --internet --directory --guests "$root/relay" "$(<"$root/relay/address")" "$REV" 32
+```
+
+- **Private by default:** omit `--guests` in both commands for invited players only. Distribute each `players/NAME` folder privately to just that person (keep `ticket` mode 0600). Never send `relay/`, its key, or the whole generated tree. Do not reuse identities across services. Use a separate unprivileged account for the relay. Permit UDP 44033 only for the intended audience.
+- **Open guests:** with both flags, distribute **only** a copy of `public/` via a trusted channel for general access. The public profile contains no ticket. Anyone with it can take a seat and receive global chat. The relay assigns temporary `Guest…` names. An in-memory handle preserves the name on link recovery to the same process. These are not accounts: a new session can bypass a guest ban. For a moderated group use invitations, not open guests. The host can `mute`, `unmute`, `kick` or `ban` an exact name and `quit` to stop. Reserve the Guest prefix for the server.
+- **Operations:** use a provider with UDP abuse protection; handshake, queue and rate limits are not DDoS protection. Fresh guest sessions are capped at 4096 per process, two per second after a 32-person burst. There are no reserved seats. Monitor capacity; no automatic scaling, federation or persistent moderation. Restarting clears guest identities and bans. Reissue profiles before the generated 30-day certificate expires, or immediately if compromised. A changed address or certificate requires a new profile. Clients do not fall back to a different server.
+- **Players:** see [Join an Internet directory](../MENU.md#join-an-internet-directory). Everyone in the directory sees lobby presence, map/build, activity, cosmetics and global chat. The host sees network addresses and can read all chat. Only exact-map riders receive visual samples and map chat. No movement inputs or map files go to the directory.
+
 
 ## Classic single-map Anubis practice rooms
 
@@ -76,7 +100,7 @@ If offline, check that the host is running, the invitation matches the bound
 address and current certificate, the ticket isn't in use, and the peers can
 reach one another over UDP. Check the course ID on both desktops using
 `target/release/wosnext-rooms --room-version`. Then type `join` in the game.
-There is no automatic reconnect, public discovery or TCP fallback.
+Classic practice has no automatic reconnect, public discovery or TCP fallback.
 
 ## Controls and privacy
 
@@ -98,13 +122,16 @@ There is no automatic reconnect, public discovery or TCP fallback.
 ## Separate relay or manual build
 
 The transport uses QUIC with a per-room server certificate, one reliable
-ordered stream for membership and chat, and 20 Hz visual datagrams. Old
-samples can be lost without stalling play. The client interpolates roughly
-100 ms behind, snaps across breaks and fades stale figures after 250 ms,
-hiding them at 450 ms. All network I/O runs off the simulation thread.
+ordered stream for membership and chat, and up to 20 Hz visual datagrams.
+Unchanged riders send heartbeats. The directory batches samples over 8 ms,
+thins distant traffic beyond 6144 units and never forwards poses across map
+builds. Lost samples don't block the next one. Clients buffer roughly 100–175 ms
+according to arrival jitter, snap across breaks and fade stale figures after
+250 ms, hiding them at 450 ms. The HUD shows round-trip time to the relay,
+not the full delay to another rider. All network I/O runs off the simulation thread.
 
 Classic practice (WSR1) uses assigned accent colours. The multi-map browser
-(WSR5) also shares the two RGB colours and a bounded cosmetic gear ID from
+(WSR6) also shares the two RGB colours and a bounded cosmetic gear ID from
 **Rider** over reliable activity updates, not in pose traffic. Rebuild both lobby clients and the directory
 relay together. Neither mode transfers meshes, textures or animation clips.
 `rider_model 0` uses compact outlines locally without changing what others see.
@@ -188,8 +215,11 @@ overwritten. Quit to stop sharing. This is not a ranked game or an account.
 
 After fetching locked dependencies, `bash rooms/tools/test.sh` runs the
 transport tests in disposable Linux network namespaces (needs `unshare`,
-`ip`, Python and OpenSSL). The private-address test uses an alias on an
-isolated loopback device; it doesn't measure physical network performance.
+`ip`, Python and OpenSSL). LAN and public-address tests use aliases on an
+isolated loopback device, not the Internet. `bash rooms/tools/quality.sh`
+adds delay, jitter, packet loss and an outage, reporting encrypted UDP payload
+bytes (not IP/link headers), chat delay and displayed pose age. `bash rooms/tools/reconnect.sh`
+checks desktop recovery after a relay restart and that `leave` cancels retries.
 `bash rooms/tools/flight.sh` additionally needs the local practice map,
 zones and private movement fixtures. It compares a capture with and without
 an impaired room, immediate leave/rejoin and relay loss, then checks the main

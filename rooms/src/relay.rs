@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! One private invitation set. Optional directory mode groups players by BSP.
+//! A directory groups players by BSP. Anonymous access requires explicit opt-in.
 use super::{
     Activity,
     directory::{self, ACTIVITY, DIRECTORY},
@@ -26,6 +26,9 @@ struct Peer {
     conn: Connection,
     control: mpsc::Sender<Message>,
     activity: Activity,
+    pose: Option<(Instant, Sample)>,
+    pending: bool,
+    far_sent: Option<Instant>,
 }
 impl Peer {
     fn send(&self, msg: Message) {
@@ -37,27 +40,69 @@ impl Peer {
 #[derive(Default)]
 struct Room {
     invites: Vec<([u8; 32], String)>,
+    guests: Option<Guests>,
     peers: Vec<Peer>,
     muted: HashSet<String>,
     generation: u32,
     capacity: usize,
     directory: bool,
+    dirty: Arc<tokio::sync::Notify>,
 }
 type Shared = Arc<Mutex<Room>>;
 
+// Never recycle a guest name during a relay lifetime. After a restart the
+// random session prefix keeps a previous mute from targeting a new player.
+struct Guests {
+    prefix: String,
+    keys: std::collections::HashMap<[u8; 32], String>,
+    banned: HashSet<String>,
+    joins: Rate,
+}
+impl Guests {
+    fn admit(&mut self, token: [u8; 32]) -> Result<String> {
+        if let Some(name) = self.keys.get(&token) {
+            if self.banned.contains(name) {
+                return Err("removed".into());
+            }
+            return Ok(name.clone());
+        }
+        if self.keys.len() >= 4096 || !self.joins.take(Instant::now()) {
+            return Err("guest limit".into());
+        }
+        let name = format!("{}{}", self.prefix, self.keys.len() + 1);
+        self.keys.insert(token, name.clone());
+        Ok(name)
+    }
+}
 impl Room {
     fn join(
         &mut self,
+        guest: bool,
         token: [u8; 32],
         conn: Connection,
         control: mpsc::Sender<Message>,
     ) -> Result<Option<u32>> {
-        let name = self
-            .invites
-            .iter()
-            .find(|(key, _)| bool::from(key.ct_eq(&token)))
-            .map(|(_, name)| name.clone())
-            .ok_or("no invitation")?;
+        if guest
+            && self.peers.len() >= self.capacity
+            && !self
+                .guests
+                .as_ref()
+                .is_some_and(|g| g.keys.contains_key(&token))
+        {
+            return Err("room full".into());
+        }
+        let name = if guest {
+            self.guests
+                .as_mut()
+                .ok_or("guests disabled")?
+                .admit(token)?
+        } else {
+            self.invites
+                .iter()
+                .find(|(key, _)| bool::from(key.ct_eq(&token)))
+                .map(|(_, name)| name.clone())
+                .ok_or("no invitation")?
+        };
         if self.peers.iter().any(|p| p.name == name) {
             return Ok(None);
         }
@@ -75,6 +120,9 @@ impl Room {
             conn,
             control,
             activity: Activity::default(),
+            pose: None,
+            pending: false,
+            far_sent: None,
         };
         client.send(Message(WELCOME, id, name.clone()));
         for other in &self.peers {
@@ -94,7 +142,11 @@ impl Room {
         }
     }
     fn admin(&mut self, action: &str, name: &str) {
-        if !self.invites.iter().any(|(_, n)| n == name) {
+        let guest = self
+            .guests
+            .as_mut()
+            .filter(|g| g.keys.values().any(|n| n == name));
+        if guest.is_none() && !self.invites.iter().any(|(_, n)| n == name) {
             return;
         }
         match action {
@@ -106,7 +158,11 @@ impl Room {
             }
             "kick" | "ban" => {
                 if action == "ban" {
-                    self.invites.retain(|(_, n)| n != name);
+                    if let Some(guest) = guest {
+                        guest.banned.insert(name.into());
+                    } else {
+                        self.invites.retain(|(_, n)| n != name);
+                    }
                 }
                 if let Some(p) = self.peers.iter().find(|p| p.name == name) {
                     p.conn.close(1u32.into(), b"removed");
@@ -159,7 +215,7 @@ async fn texts(room: &Shared, id: u32, mut rx: RecvStream) -> Result<()> {
         } else {
             traffic.take(now)
         };
-        if who != 0 || !allowed {
+        if (who != 0 && kind != DIRECT) || !allowed {
             return Err("bad control".into());
         }
         let mut room = room.lock().unwrap();
@@ -175,6 +231,9 @@ async fn texts(room: &Shared, id: u32, mut rx: RecvStream) -> Result<()> {
                 // Chat for the previous map precedes this marker. No new map
                 // chat can be queued ahead of it under the room lock.
                 p.send(Message(ACTIVITY, 0, text.clone()));
+                p.pose = None;
+                p.pending = false;
+                p.far_sent = None;
             }
             p.activity = next;
             for p in room.peers.iter().filter(|p| p.id != id) {
@@ -182,7 +241,7 @@ async fn texts(room: &Shared, id: u32, mut rx: RecvStream) -> Result<()> {
             }
             continue;
         }
-        if kind != SAY {
+        if kind != SAY && !(room.directory && matches!(kind, GLOBAL | DIRECT)) {
             return Err("unexpected control".into());
         }
         let from = room.peers.iter().find(|p| p.id == id).ok_or("left")?;
@@ -190,11 +249,21 @@ async fn texts(room: &Shared, id: u32, mut rx: RecvStream) -> Result<()> {
             from.send(Message(NOTICE, 0, "Chat paused".into()));
             continue;
         }
+        if kind == DIRECT {
+            // A target is a membership generation, not a reusable seat.
+            if let Some(to) = room.peers.iter().find(|p| p.id == who && p.id != id) {
+                to.send(Message(DIRECT, id, text.clone()));
+                from.send(Message(SENT, who, text));
+            } else {
+                from.send(Message(NOTICE, 0, "Player left; message not sent".into()));
+            }
+            continue;
+        }
         for p in &room.peers {
-            if room.directory && !from.activity.same_map(&p.activity) {
+            if kind == SAY && room.directory && !from.activity.same_map(&p.activity) {
                 continue;
             }
-            p.send(Message(SAY, if p.id == id { 0 } else { id }, text.clone()));
+            p.send(Message(kind, if p.id == id { 0 } else { id }, text.clone()));
         }
     }
 }
@@ -213,17 +282,12 @@ async fn forward(room: &Shared, id: u32, conn: &Connection) -> Result<()> {
         if !hard.take(now) {
             return Err("pose rate".into());
         }
-        let room = room.lock().unwrap();
+        let mut room = room.lock().unwrap();
         let (mut sample, world, recipient) =
             directory::decode(&bytes, room.directory).ok_or("pose")?;
-        let activity = &room
-            .peers
-            .iter()
-            .find(|p| p.id == id)
-            .ok_or("left")?
-            .activity;
+        let source = room.peers.iter_mut().find(|p| p.id == id).ok_or("left")?;
         if recipient != 0
-            || world != activity.epoch
+            || world != source.activity.epoch
             || sample.id != 0
             || sample.seq <= last
             || !pace.take(now)
@@ -232,27 +296,20 @@ async fn forward(room: &Shared, id: u32, conn: &Connection) -> Result<()> {
         }
         sample.id = id;
         last = sample.seq;
-        // First-map riders typically share one epoch. Clone the shared Bytes
-        // handle instead of allocating 31 identical packets per sample.
-        let mut packet: Option<(u32, bytes::Bytes)> = None;
-        for p in room.peers.iter().filter(|p| p.id != id) {
-            if room.directory && !activity.same_map(&p.activity) {
-                continue;
+        if world != 0 {
+            source.pose = Some((now, sample));
+            source.pending = true;
+            room.dirty.notify_one();
+        } else {
+            let bytes = bytes::Bytes::from(sample.encode());
+            for p in room.peers.iter().filter(|p| p.id != id) {
+                let _ = p.conn.send_datagram(bytes.clone());
             }
-            let epoch = p.activity.epoch;
-            let bytes = match &packet {
-                Some((last, bytes)) if *last == epoch => bytes.clone(),
-                _ => {
-                    let bytes = bytes::Bytes::from(directory::encode(sample, world, epoch));
-                    packet = Some((epoch, bytes.clone()));
-                    bytes
-                }
-            };
-            // The default datagram API evicts older queued samples under load.
-            let _ = p.conn.send_datagram(bytes);
         }
     }
 }
+mod fanout;
+
 async fn write(mut tx: SendStream, mut queue: mpsc::Receiver<Message>) -> Result<()> {
     while let Some(msg) = queue.recv().await {
         msg.send(&mut tx).await?;
@@ -260,8 +317,13 @@ async fn write(mut tx: SendStream, mut queue: mpsc::Receiver<Message>) -> Result
     Ok(())
 }
 
-async fn session(incoming: quinn::Incoming, room: Shared, course: [u8; 16]) -> Result<()> {
-    let (conn, tx, rx, token) = timeout(Duration::from_secs(4), async {
+async fn session(
+    incoming: quinn::Connecting,
+    room: Shared,
+    course: [u8; 16],
+    handshake: Option<tokio::sync::OwnedSemaphorePermit>,
+) -> Result<()> {
+    let (conn, tx, rx, token, guest) = timeout(Duration::from_secs(4), async {
         let conn = incoming.await?;
         let (tx, mut rx) = conn.accept_bi().await?;
         let mut prefix = [0; PROTOCOL.len()];
@@ -275,17 +337,18 @@ async fn session(incoming: quinn::Incoming, room: Shared, course: [u8; 16]) -> R
         } else {
             PROTOCOL
         };
-        if prefix != protocol || version != course {
+        let guest = &prefix == directory::GUEST && room.lock().unwrap().guests.is_some();
+        if (!guest && prefix != protocol) || version != course {
             return Err("different course".into());
         }
-        Result::Ok((conn, tx, rx, key))
+        Result::Ok((conn, tx, rx, key, guest))
     })
     .await??;
     let (send, queue) = mpsc::channel(128);
     let first = room
         .lock()
         .unwrap()
-        .join(token, conn.clone(), send.clone())?;
+        .join(guest, token, conn.clone(), send.clone())?;
     let id = if let Some(id) = first {
         id
     } else {
@@ -297,9 +360,10 @@ async fn session(incoming: quinn::Incoming, room: Shared, course: [u8; 16]) -> R
         }
         room.lock()
             .unwrap()
-            .join(token, conn.clone(), send)?
+            .join(guest, token, conn.clone(), send)?
             .ok_or("already present")?
     };
+    drop(handshake);
     tokio::select! {
         _ = conn.closed() => (),
         _ = texts(&room,id,rx) => (),
@@ -341,7 +405,10 @@ impl Relay {
             return Err("room size must be 2 to 32".into());
         }
         if !scope.permits(addr.ip()) {
-            return Err("use a loopback address or --lan with a private IPv4 address".into());
+            return Err("bind address outside the requested scope".into());
+        }
+        if scope == Scope::Internet && scope.address(dir)? != addr {
+            return Err("bind the public address and port provisioned for this directory".into());
         }
         let revision = course_id(revision)?;
         let mut room = Room {
@@ -388,6 +455,32 @@ impl Relay {
         self.room.lock().unwrap().directory = true;
         self
     }
+    /// Opt in at server startup only. Never infer this from a client packet.
+    pub fn allow_guests(self) -> Result<Self> {
+        let mut room = self.room.lock().unwrap();
+        if self.scope != Scope::Internet
+            || !room.directory
+            || room.guests.is_some()
+            || room
+                .invites
+                .iter()
+                .any(|(_, name)| name.to_ascii_lowercase().starts_with("guest"))
+        {
+            return Err(
+                "guest access requires an Internet directory with Guest names reserved".into(),
+            );
+        }
+        let mut salt = [0; 3];
+        getrandom::fill(&mut salt).map_err(|_| "cannot initialize guest access")?;
+        room.guests = Some(Guests {
+            prefix: format!("Guest{:02x}{:02x}{:02x}-", salt[0], salt[1], salt[2]),
+            keys: Default::default(),
+            banned: Default::default(),
+            joins: Rate::new(2., 32.),
+        });
+        drop(room);
+        Ok(self)
+    }
     pub fn address(&self) -> std::io::Result<SocketAddr> {
         self.ep.local_addr()
     }
@@ -403,13 +496,24 @@ impl Relay {
         let _ = timeout(Duration::from_millis(750), self.ep.wait_idle()).await;
     }
     pub async fn serve(&self) {
-        let limit = Arc::new(Semaphore::new(self.room.lock().unwrap().capacity + 8));
-        while let Some(conn) = self.ep.accept().await {
+        let internet = self.scope == Scope::Internet;
+        if internet && !self.room.lock().unwrap().directory {
+            return;
+        }
+        const EXTRA: usize = 8;
+        let max = self.room.lock().unwrap().capacity + EXTRA;
+        let limit = Arc::new(Semaphore::new(max));
+        let handshakes = Arc::new(Semaphore::new(EXTRA));
+        let mut pump = std::pin::pin!(fanout::run(&self.room));
+        while let Some(conn) = tokio::select! {
+            c = self.ep.accept() => c,
+            _ = &mut pump => None,
+        } {
             if !self.scope.permits(conn.remote_address().ip()) {
                 conn.ignore();
                 continue;
             }
-            if self.scope == Scope::Lan && !conn.remote_address_validated() {
+            if self.scope != Scope::Local && !conn.remote_address_validated() {
                 let _ = conn.retry();
                 continue;
             }
@@ -417,11 +521,27 @@ impl Relay {
                 conn.refuse();
                 continue;
             };
+            // Count draining QUIC connections too. Accept synchronously so the
+            // next iteration sees this connection even before its task runs.
+            let handshake = if internet {
+                let Ok(slot) = handshakes.clone().try_acquire_owned() else {
+                    conn.refuse();
+                    continue;
+                };
+                if self.ep.open_connections() >= max {
+                    conn.refuse();
+                    continue;
+                }
+                Some(slot)
+            } else {
+                None
+            };
+            let Ok(conn) = conn.accept() else { continue };
             let room = self.room.clone();
             let revision = self.revision;
             tokio::spawn(async move {
                 let _permit = permit;
-                let _ = session(conn, room, revision).await;
+                let _ = session(conn, room, revision, handshake).await;
             });
         }
     }

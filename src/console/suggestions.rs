@@ -35,11 +35,11 @@ impl Console {
         self.suggestions = Suggestions::default();
         #[cfg(feature = "rooms")]
         if self.invited
-            && self
-                .input
-                .split_whitespace()
-                .next()
-                .is_some_and(|word| word.eq_ignore_ascii_case("say"))
+            && self.input.split_whitespace().next().is_some_and(|word| {
+                ["say", "say_map", "tell"]
+                    .iter()
+                    .any(|cmd| word.eq_ignore_ascii_case(cmd))
+            })
         {
             return;
         }
