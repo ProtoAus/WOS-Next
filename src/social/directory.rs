@@ -71,7 +71,8 @@ impl Directory {
             Status::Online => Connection::Online,
             Status::Offline => Connection::Disconnected,
         };
-        if status == browser.status && (!c.picker.open || now < self.refresh_at) {
+        // Chat and overhead tags use these portraits during play too.
+        if status == browser.status && now < self.refresh_at {
             return;
         }
         let mut players = Vec::new();
@@ -98,7 +99,10 @@ impl Directory {
                     name: name.into(),
                     map: self.world.map.clone(),
                     route: self.world.route,
-                    avatar: None,
+                    avatar: browser
+                        .room_avatar(name)
+                        .cloned()
+                        .or_else(|| self.contacts.iter().find(|p| p.0 == name)?.2.clone()),
                     friend: false,
                     build: self.world.build,
                 })

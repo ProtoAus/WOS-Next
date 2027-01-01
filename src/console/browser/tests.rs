@@ -29,6 +29,28 @@ fn rider(name: &str, map: &str) -> Player {
         build: [1; 32],
     }
 }
+#[test]
+fn display_alias_never_replaces_a_target_or_guesses_a_portrait() {
+    let mut b = catalogue();
+    let raw = "Blue-abc12";
+    b.players.push(rider(raw, "surf_001"));
+    assert_eq!(b.display_name(raw), raw);
+    b.linked_lobby = true;
+    b.room_name = Some(raw.into());
+    b.room_handle = Some("abc123456789".into());
+    assert_eq!(b.display_name(raw), "Blue");
+    assert_eq!(b.room_avatar(raw), b.room_handle.as_ref());
+    assert_eq!(b.room_avatar("Other-abc12"), None);
+    b.room_handle = Some("111111111111".into());
+    assert_eq!(b.room_avatar(raw), None);
+    for ordinary in ["Jack-Jill", "Pilot-42", "Team-ABC12", "Guest-123456"] {
+        assert_eq!(b.display_name(ordinary), ordinary);
+    }
+    b.players.push(rider("blue-f0134", "surf_002"));
+    assert_eq!(b.display_name(raw), raw);
+    assert_eq!(b.display_name("blue-f0134"), "blue-f0134");
+    assert_eq!(b.players[0].name, raw);
+}
 fn middle([x, y, w, h]: Rect) -> [f32; 2] {
     [x + w * 0.5, y + h * 0.5]
 }

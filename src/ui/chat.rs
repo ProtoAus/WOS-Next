@@ -1,13 +1,112 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::{DIM, GOLD, ICE, INK, Ui, window::MINT};
 use crate::{
-    console::chat::{Draft, FONT, LIMIT},
+    console::{
+        browser::Browser,
+        chat::{Draft, FONT, LIMIT},
+    },
     social::Room,
 };
 
+// Split only the relay's header, before wrapping. A name or a second
+// colon in the user's actual message must never acquire a portrait.
+#[derive(Clone, Copy, Default)]
+struct Row<'a> {
+    tag: &'a str,
+    raw: &'a str,
+    name: &'a str,
+    body: &'a str,
+}
+fn speaker(line: &str) -> Option<(&str, &str, &str)> {
+    let tail = if let Some(name) = line.strip_prefix("Connected as ") {
+        name
+    } else if let Some(rest) = line.strip_prefix("[Global] [") {
+        rest.split_once("] ")?.1
+    } else {
+        ["[Map] ", "[From ", "[To "]
+            .iter()
+            .find_map(|tag| line.strip_prefix(tag))
+            .unwrap_or(line)
+    };
+    let end = tail.find([':', ']', ' ']).unwrap_or(tail.len());
+    let (raw, body) = tail.split_at(end);
+    if raw.is_empty()
+        || raw.len() > 16
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return None;
+    }
+    let tag = &line[..line.len() - tail.len()];
+    let valid = match tag {
+        "Connected as " => body.is_empty(),
+        "[From " | "[To " => body.starts_with("] "),
+        "" if matches!(body, " joined" | " left") => true,
+        _ => body.starts_with(": "),
+    };
+    valid.then_some((tag, raw, body))
+}
 impl Ui {
+    fn chat_rows<'a>(
+        &self,
+        browser: Option<&Browser>,
+        message: &'a str,
+        width: f32,
+        mut push: impl FnMut(Row<'a>),
+    ) {
+        let mut row = Row::default();
+        let mut rest = message;
+        let mut room = width;
+        if let Some((tag, raw, body)) = speaker(message) {
+            row.tag = tag;
+            row.raw = raw;
+            row.name = browser.map_or(raw, |b| b.display_name(raw));
+            rest = body;
+            room -= self.width(15., tag) + self.width(15., row.name) + 22.;
+            if room < 18. || rest.is_empty() {
+                push(row);
+                row = Row::default();
+                room = width;
+            }
+        }
+        while !rest.is_empty() {
+            let end = self.room_break(rest, 15., room);
+            row.body = &rest[..end];
+            push(row);
+            row = Row::default();
+            rest = rest[end..].trim_start();
+            room = width;
+        }
+    }
+    fn chat_row(&mut self, browser: Option<&Browser>, row: Row, mut x: f32, y: f32, shadow: bool) {
+        let color = match row.tag {
+            "[From " | "[To " => GOLD,
+            "[Map] " => MINT,
+            _ => ICE,
+        };
+        for (s, fg, icon) in [
+            (row.tag, color, false),
+            (row.name, color, true),
+            (row.body, INK, false),
+        ] {
+            if s.is_empty() {
+                continue;
+            }
+            if icon {
+                let slot = browser.and_then(|b| b.avatar(b.room_avatar(row.raw)?));
+                self.player_icon([x, y - 14., 17., 17.], row.raw, slot, 1.);
+                x += 22.;
+            }
+            if shadow {
+                self.label(x + 1., y + 1., 15., [0., 0., 0., 0.95], s);
+            }
+            self.label(x, y, 15., fg, s);
+            x += self.width(15., s);
+        }
+    }
     /// No persistent room panel: only recent lines and connection failures.
-    pub(crate) fn room_feed(&mut self, room: &Room) {
+    pub(crate) fn room_feed(&mut self, room: &Room, browser: Option<&Browser>) {
         let [w, h] = self.screen;
         let width = (w - 44.).min(480.);
         if width < 100. {
@@ -23,31 +122,34 @@ impl Ui {
                     c.problem().unwrap_or("Room offline")
                 }
             });
-        let mut lines = [""; 48];
+        let mut lines = [Row::default(); 8];
         let mut n = 0;
-        for mut line in client
+        for line in client
             .into_iter()
             .flat_map(|c| c.lines())
             .chain(room.notice())
             .chain(problem)
         {
-            while !line.is_empty() && n < lines.len() {
-                let end = self.room_break(line, 15., width);
-                lines[n] = &line[..end];
-                line = line[end..].trim_start();
+            self.chat_rows(browser, line, width, |row| {
+                lines[n % 8] = row;
                 n += 1;
-            }
+            });
         }
-        for (i, line) in lines[..n].iter().rev().take(8).enumerate() {
-            let y = h * 0.74 - 19. * i as f32;
-            self.label(21., y + 1., 15., [0., 0., 0., 0.95], line);
-            self.label(20., y, 15., INK, line);
+        for i in 0..n.min(8) {
+            self.chat_row(
+                browser,
+                lines[(n - 1 - i) % 8],
+                20.,
+                h * 0.74 - 19. * i as f32,
+                true,
+            );
         }
     }
 
-    pub(crate) fn room_chat(&mut self, draft: &Draft, room: &Room) {
+    pub(crate) fn room_chat(&mut self, draft: &Draft, room: &Room, browser: Option<&Browser>) {
         self.chat_window(
             draft,
+            browser,
             room.directory(),
             room.client()
                 .into_iter()
@@ -58,6 +160,7 @@ impl Ui {
     fn chat_window<'a>(
         &mut self,
         draft: &Draft,
+        browser: Option<&Browser>,
         global: bool,
         history: impl Iterator<Item = &'a str>,
     ) {
@@ -81,22 +184,8 @@ impl Ui {
         self.align_right(x + w - 50., y + 24., 14., DIM, help);
         self.button(p.close, "x", [0.14, 0.18, 0.22, 1.], INK);
         let mut rows = Vec::new();
-        for mut message in history {
-            let color = if message.starts_with("[Map]") {
-                MINT
-            } else if message.starts_with("[From ") || message.starts_with("[To ") {
-                GOLD
-            } else {
-                ICE
-            };
-            let mut prefix = message.find(": ").map_or(0, |n| n + 1);
-            while !message.is_empty() {
-                let end = self.room_break(message, 15., w - 42.);
-                rows.push((&message[..end], prefix.min(end), color));
-                let rest = message[end..].trim_start();
-                prefix = prefix.saturating_sub(message.len() - rest.len());
-                message = rest;
-            }
+        for message in history {
+            self.chat_rows(browser, message, w - 42., |row| rows.push(row));
         }
         let capacity = ((h - 102.) / 20.) as usize;
         let max = rows.len().saturating_sub(capacity);
@@ -104,11 +193,9 @@ impl Ui {
         if rows.is_empty() {
             self.label(x + 16., p.input[1] - 18., 15., DIM, "No messages yet");
         }
-        for (i, &(line, split, color)) in rows.iter().skip(first).take(capacity).rev().enumerate() {
+        for (i, &row) in rows.iter().skip(first).take(capacity).rev().enumerate() {
             let baseline = p.input[1] - 16. - 20. * i as f32;
-            let (name, body) = line.split_at(split);
-            self.label(x + 16., baseline, 15., color, name);
-            self.label(x + 16. + self.width(15., name), baseline, 15., INK, body);
+            self.chat_row(browser, row, x + 16., baseline, false);
         }
         if max > 0 {
             let track = h - 106.;
@@ -168,6 +255,30 @@ impl Ui {
 }
 
 #[test]
+fn names_are_only_parsed_in_the_relay_header() {
+    let mut b = Browser::new(false);
+    b.linked_lobby = true;
+    let ui = super::tick_tests::blank();
+    for msg in [
+        "Connected as Mint-0b1c2",
+        "Mint-0b1c2 joined",
+        "Mint-0b1c2 left",
+        "Mint-0b1c2: hello",
+        "[From Mint-0b1c2] hello",
+        "[To Mint-0b1c2] hello",
+        "[Map] Mint-0b1c2: hi",
+        "[Global] [surf_123] Mint-0b1c2: another: text",
+    ] {
+        let mut rows = vec![];
+        ui.chat_rows(Some(&b), msg, 260., |r| rows.push(r));
+        assert_eq!(rows[0].name, "Mint");
+        assert_eq!(rows[0].raw, "Mint-0b1c2");
+        assert!(rows[1..].iter().all(|r| r.raw.is_empty()));
+    }
+    assert_eq!(speaker("A: [To B] Hi"), Some(("", "A", ": [To B] Hi")));
+    assert!(speaker("Room offline").is_none());
+}
+#[test]
 #[ignore = "requires private SDL/Vulkan display and clipboard, owned TMPDIR"]
 fn chat_pixels_and_clipboard() {
     use crate::{
@@ -197,6 +308,7 @@ fn chat_pixels_and_clipboard() {
     assert_eq!(video::paste(), "stage three");
     ui.chat_window(
         &d,
+        None,
         true,
         [
             "Sky: Anyone working on the third stage?",

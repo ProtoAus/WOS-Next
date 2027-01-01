@@ -4,6 +4,8 @@
 //! checked independently by the desktop before committing a map transition.
 pub mod auto;
 mod directory;
+mod linked;
+mod portrait;
 use crate::console::browser::Join;
 use crate::{console::Console, play::Game, scene::V};
 use directory::Directory;
@@ -165,6 +167,7 @@ impl Backoff {
 
 pub struct Room {
     invitation: PathBuf,
+    login: Option<linked::Login>,
     guest: surf_rooms::GuestSession,
     scope: Scope,
     client: Option<Client>,
@@ -179,8 +182,22 @@ pub struct Room {
     directory: Option<Directory>,
 }
 impl Room {
+    pub fn automatic(dir: &str) -> Self {
+        let mut room = Self::new(dir, Scope::Internet, true);
+        let mut login = linked::Login::default();
+        login.start(room.invitation.clone());
+        room.login = Some(login);
+        room.join_requested = true;
+        room
+    }
     pub fn open(dir: &str, scope: Scope, directory: bool) -> Self {
-        let mut room = Self {
+        let mut room = Self::new(dir, scope, directory);
+        room.connect(Instant::now());
+        room
+    }
+    fn new(dir: &str, scope: Scope, directory: bool) -> Self {
+        Self {
+            login: None,
             directory: directory.then(|| Directory::new(dir)),
             invitation: dir.into(),
             guest: Default::default(),
@@ -194,9 +211,7 @@ impl Room {
             hidden: false,
             epoch: 0,
             notice: None,
-        };
-        room.connect(Instant::now());
-        room
+        }
     }
     fn leave(&mut self) {
         if let Some(mut old) = self.client.take() {
@@ -218,7 +233,11 @@ impl Room {
         self.retry_at = now + Duration::from_secs(1);
         self.backoff.due = None;
         self.client = if self.directory.is_some() {
-            Client::resume_directory(&self.invitation, env!("COURSE_ID"), self.scope, &self.guest)
+            let seat = self
+                .login
+                .as_ref()
+                .map_or(self.invitation.as_path(), |l| l.path(&self.invitation));
+            Client::resume_directory(seat, env!("COURSE_ID"), self.scope, &self.guest)
         } else {
             Client::connect_in(&self.invitation, env!("COURSE_ID"), self.scope)
         }
@@ -281,6 +300,29 @@ impl Room {
     pub fn notice(&self) -> Option<&'static str> {
         self.notice.map(|(_, s)| s)
     }
+    // Resolve against current membership, not a cached menu row. A short
+    // name must be unambiguous; never retarget a message on a collision.
+    fn recipient(&self, typed: String) -> String {
+        let Some(client) = self.client.as_ref().filter(|_| self.login.is_some()) else {
+            return typed;
+        };
+        let roster = || {
+            client
+                .members()
+                .iter()
+                .map(|m| m.name())
+                .chain(client.name())
+        };
+        for name in client.members().iter().map(|m| m.name()) {
+            if name.eq_ignore_ascii_case(&typed)
+                || crate::console::browser::display_alias(name, roster())
+                    .eq_ignore_ascii_case(&typed)
+            {
+                return name.to_owned();
+            }
+        }
+        typed
+    }
     pub fn frame(&mut self, game: &Game, c: &mut Console, now: Instant) {
         if self
             .notice
@@ -297,6 +339,9 @@ impl Room {
         while let Some(action) = c.room_actions.pop_front() {
             let warning = match action {
                 Action::Leave => {
+                    if let Some(login) = &mut self.login {
+                        login.cancel();
+                    }
                     self.leave();
                     continue;
                 }
@@ -307,11 +352,17 @@ impl Room {
                         .is_none_or(|p| p.status() == Status::Offline) =>
                 {
                     self.leave();
+                    if let Some(login) = &mut self.login
+                        && !login.pending()
+                    {
+                        login.start(self.invitation.clone());
+                    }
                     self.join_requested = true;
                     "Rejoining room..."
                 }
                 Action::Join => "Already connected or joining",
                 Action::Mute(name, mute) => {
+                    let name = self.recipient(name);
                     if self.client.as_mut().is_some_and(|p| p.mute(&name, mute)) {
                         if mute { "Chat muted" } else { "Chat unmuted" }
                     } else {
@@ -335,6 +386,7 @@ impl Room {
                     "Map message not sent"
                 }
                 Action::Tell(name, text) => {
+                    let name = self.recipient(name);
                     if self.client.as_ref().is_some_and(|p| p.tell(&name, &text)) {
                         continue;
                     }
@@ -344,9 +396,11 @@ impl Room {
             };
             self.notice = Some((now, warning));
         }
+        self.identity(c);
         // A quick leave/join must neither block the game nor start two workers
         // using the same ticket. A second leave cancels even a pending join.
         if self.join_requested
+            && !self.login.as_ref().is_some_and(linked::Login::pending)
             && now >= self.retry_at
             && self.closing.as_ref().is_none_or(|t| t.is_finished())
         {
@@ -403,6 +457,62 @@ impl Room {
         c.can_chat = client.status() == Status::Online && !game.watching();
         if !c.can_chat {
             c.room_draft = None;
+        }
+    }
+    fn identity(&mut self, console: &mut Console) {
+        let Some(login) = &mut self.login else {
+            return;
+        };
+        let mut switch = false;
+        if let Some(b) = console.browser.as_mut() {
+            // F5 can retry an unavailable account, but must never rejoin after
+            // Leave. Do not disrupt a guest until a matching seat is available.
+            if std::mem::take(&mut b.account.refresh_seat)
+                && self
+                    .client
+                    .as_ref()
+                    .is_some_and(|c| c.status() != Status::Offline)
+                && !login.private()
+                && !login.pending()
+            {
+                login.start(self.invitation.clone());
+            }
+        }
+        let received = login.poll();
+        if received && login.private() && self.client.is_some() {
+            switch = true;
+        }
+        if let Some(b) = console.browser.as_mut() {
+            b.linked_lobby = true;
+            if received && let Some((id, pixels)) = login.take_portrait() {
+                b.link_portrait(id, pixels);
+            }
+            let raw = self
+                .client
+                .as_ref()
+                .filter(|p| p.status() == Status::Online && login.private() && !switch)
+                .and_then(Client::name);
+            if raw != b.room_name.as_deref() {
+                b.room_name = raw.map(str::to_owned);
+                b.changed();
+            }
+            let status = match self.client.as_ref() {
+                Some(client) if client.status() == Status::Offline => {
+                    "Disconnected · F6 to reconnect"
+                }
+                Some(client) if client.status() == Status::Online && login.private() && !switch => {
+                    b.display_name(client.name().unwrap_or("Connected"))
+                }
+                _ => login.note,
+            };
+            if b.account.multiplayer != status {
+                status.clone_into(&mut b.account.multiplayer);
+                b.changed();
+            }
+        }
+        if switch {
+            self.leave();
+            self.join_requested = true;
         }
     }
     pub fn directory(&self) -> bool {

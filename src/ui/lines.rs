@@ -166,7 +166,7 @@ struct Label {
 enum Text {
     /// Speed and energy, and what a ramp took.
     Numbers([String; 2], Option<String>),
-    Name(String, V),
+    Name(String, V, usize),
 }
 
 // In a pack, give the first visible rider the nameplate, not a pile of
@@ -247,20 +247,26 @@ impl Ui {
     pub(crate) fn room<'a>(
         &mut self,
         view: &View,
+        browser: Option<&crate::console::browser::Browser>,
         ghosts: impl Iterator<Item = (&'a str, V, surf_rooms::Ghost)>,
         mut queue: impl FnMut(V, surf_rooms::Ghost),
     ) {
         let eye = Eye::new(view, self.screen);
         let [w, h] = self.screen;
         let mut tags = RiderTags::default();
-        for (name, [r, g, b], ghost) in ghosts {
+        for (raw, [r, g, b], ghost) in ghosts {
             queue([r, g, b], ghost);
+            let name = browser.map_or(raw, |b| b.display_name(raw));
+            let width = self.width(15., name) + 22.;
             let lift = if ghost.pose.ducked { 61. } else { 84. };
             if let Some([x, y]) = eye.seen(add(ghost.pose.feet, [0., 0., lift]))
                 && (0.0..w).contains(&x)
                 && (16.0..h).contains(&y)
-                && tags.claim(x, y, self.width(15., name))
+                && tags.claim(x, y, width)
             {
+                let slot = browser.and_then(|b| b.avatar(b.room_avatar(raw)?));
+                self.player_icon([x - width * 0.5, y - 14., 17., 17.], raw, slot, ghost.alpha);
+                let x = x + 11.;
                 self.text(
                     x + 1.,
                     y + 1.,
@@ -479,7 +485,7 @@ impl Ui {
         let size = SIZE * px;
         let short = l.name.chars().take(NAME).collect::<String>();
         let name = format!("{} {}", l.place, short.trim_end());
-        let width = self.width(size, &name);
+        let width = self.width(size, &name) + size + 4. * px;
         let [w, h] = self.screen;
         // Not where the line is only just coming or going.
         let less = (to - from) / 12.;
@@ -510,7 +516,7 @@ impl Ui {
                 size: [width, size],
                 alpha,
                 far: far * 0.5,
-                text: Text::Name(name, colour),
+                text: Text::Name(name, colour, l.place.to_string().len() + 1),
             });
         }
     }
@@ -557,7 +563,9 @@ impl Ui {
         // Text stands on its base line.
         let base = y + size * 0.82;
         match &l.text {
-            Text::Name(name, colour) => {
+            Text::Name(name, colour, start) => {
+                self.player_icon([x, y, size, size], &name[*start..], None, alpha);
+                let x = x + size + 4. * px;
                 self.label(x + px, base + px, size, shadow, name);
                 self.label(x, base, size, with(*colour, alpha), name);
             }
@@ -668,8 +676,8 @@ mod tests {
             room.frame(&game, &mut console, now);
             instances.clear();
             ui.verts.clear();
-            ui.room_feed(&room);
-            ui.room(&view, room.ghosts(now, view.eye), |_, ghost| {
+            ui.room_feed(&room, None);
+            ui.room(&view, None, room.ghosts(now, view.eye), |_, ghost| {
                 queue_rider(
                     &mut instances,
                     &mut actors,

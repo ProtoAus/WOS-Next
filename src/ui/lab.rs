@@ -249,12 +249,13 @@ impl Ui {
             let base = (top + line * (i as f32 + 0.5)).round() + 5.;
             let time = clock(entry.ticks as f64 * STEP.as_secs_f64());
             self.label(x + 12., base, SMALL, DIM, &(i + 1).to_string());
+            self.player_icon([x + 40., base - 15., 19., 19.], &entry.player, None, 1.);
             self.clipped(
-                [x + 40., base],
+                [x + 65., base],
                 BODY,
                 INK,
                 &entry.player,
-                w - 68. - self.width(BODY, &time),
+                w - 93. - self.width(BODY, &time),
             );
             self.align_right(
                 x + w - 12.,

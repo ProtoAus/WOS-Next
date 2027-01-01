@@ -98,6 +98,8 @@ fn only_a_link_result_can_set_the_public_bookmark() {
     c.account_frame();
     let b = c.browser.as_ref().unwrap();
     assert_eq!(b.story.public.profile, "0123abcd4567");
+    assert!(b.account.refresh_seat);
+    assert!(b.account.panel([1280., 800.]).controls[2].is_none());
     assert_eq!(b.account.rows.len(), 2);
     assert_eq!(b.account.rows[0].ms, 135);
     assert_eq!(b.account.rows[0].route, "Stage 1 / saves");

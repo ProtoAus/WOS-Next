@@ -54,6 +54,10 @@ impl Ui {
         };
         let base = l.close[1] + 20.;
         let mut left = x + 14.;
+        if !w.own() {
+            self.player_icon([left, base - 17., 22., 22.], &w.player, None, 1.);
+            left += 29.;
+        }
         let room = l.slower[0] - 12. - left;
         let kind = match w.time.kind {
             Kind::Clean => String::new(),

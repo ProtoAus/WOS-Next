@@ -19,6 +19,14 @@ impl Public {
         self.bookmark = profile.to_ascii_lowercase();
         self.view(profile);
     }
+    /// A lobby mark isn't an avatar key. Use only the resolved public handle.
+    pub fn avatar(&self) -> Option<&String> {
+        #[cfg(feature = "menu-web")]
+        if let Some(s) = self.sync.iter().find(|s| !s.who.is_empty()) {
+            return Some(&s.who);
+        }
+        (self.profile.len() == 12).then_some(&self.profile)
+    }
     pub fn visiting(&self) -> bool {
         self.profile != self.bookmark
     }

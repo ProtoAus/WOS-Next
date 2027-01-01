@@ -225,7 +225,8 @@ impl<T: PartialEq> Pool<T> {
         } else {
             self.slots[i] = (id, valid)
         }
-        self.hand = (i + 1) % 128;
+        // Reserve slot 255 for the local Steam picture, even across F5.
+        self.hand = (i + 1) % if base == 128 { 127 } else { 128 };
     }
 }
 
@@ -252,6 +253,7 @@ pub(super) struct Assets {
     pub loaded: bool,
     tiles: Pool<Tile>,
     avatars: Pool<String>,
+    local_portrait: Option<String>,
     photo: Option<Photo>,
     failed_photo: Option<String>,
     photo_target: Option<String>,
@@ -277,6 +279,7 @@ impl Assets {
             loaded: false,
             tiles: Pool::new(),
             avatars: Pool::new(),
+            local_portrait: None,
             photo: None,
             failed_photo: None,
             photo_target: None,
@@ -302,7 +305,14 @@ impl Assets {
         self.tiles.find(&t)
     }
     pub fn avatar(&self, handle: &String) -> Option<usize> {
-        self.avatars.find(handle).map(|i| 128 + i)
+        if self.local_portrait.as_ref() == Some(handle) {
+            Some(255)
+        } else {
+            self.avatars.find(handle).map(|i| 128 + i)
+        }
+    }
+    fn has_portrait(&self, id: &String) -> bool {
+        self.local_portrait.as_ref() == Some(id) || self.avatars.contains(id)
     }
     pub fn photo(&self, uuid: &str, now: Instant) -> Option<(f32, f32)> {
         let image = self.photo.as_ref().filter(|p| p.id == uuid)?;
@@ -325,6 +335,21 @@ impl Assets {
     }
 }
 impl Browser {
+    #[cfg(feature = "rooms")]
+    pub(crate) fn link_portrait(&mut self, id: String, pixels: Option<Vec<u8>>) {
+        if pixels.is_some_and(|p| upload(255, 64, 64, &p)) {
+            self.io.local_portrait = Some(id.clone());
+        } else if self.io.local_portrait.as_ref() != Some(&id) {
+            self.io.local_portrait = None;
+        }
+        self.room_handle = Some(id);
+        self.changed();
+    }
+    pub(super) fn service_account(&mut self, now: Instant) {
+        if self.web {
+            self.service_inner(now, None);
+        }
+    }
     pub(super) fn service(&mut self, now: Instant) {
         self.mission_clock(now);
         if self.web && self.photo_id() != self.io.photo_target.as_deref() {
@@ -404,7 +429,7 @@ impl Browser {
                 .skip(first)
                 .take(count)
                 .filter_map(|row| row.avatar.as_ref())
-                .find(|id| !self.io.avatars.contains(id))
+                .find(|id| !self.io.has_portrait(id))
                 .map(|id| Command::Avatar(id.clone()))
         };
         let stage = || {
@@ -566,6 +591,18 @@ impl Browser {
             }
             self.changed();
         }
+        if self.account.open {
+            if online
+                && now >= self.io.next_web
+                && let Some(id) = self.account.linked.as_ref().or(self.room_handle.as_ref())
+                && !self.io.has_portrait(id)
+                && let Some(net) = self.io.net.as_mut().filter(|w| !w.busy)
+            {
+                net.send(Command::Avatar(id.clone()));
+                self.io.next_web = now + Duration::from_secs(1);
+            }
+            return;
+        }
         if self.io.scan
             && let Some(disk) = self.io.disk.as_mut().filter(|d| !d.busy)
         {
@@ -703,6 +740,13 @@ impl Browser {
             if let Some(photo) = self.photo_job() {
                 return Some(photo);
             }
+            if self.story.wos
+                && (self.missions() || self.page == super::ACCOUNT)
+                && let Some(id) = self.story.public.avatar()
+                && !self.io.has_portrait(id)
+            {
+                return Some(Command::Avatar(id.clone()));
+            }
             if self.missions()
                 && self.story.standings
                 && let Some(leader) = self
@@ -711,7 +755,7 @@ impl Browser {
                     .iter()
                     .skip(self.story.leader_first)
                     .take(self.layout.rows)
-                    .find(|l| !l.who.is_empty() && !self.io.avatars.contains(&l.who))
+                    .find(|l| !l.who.is_empty() && !self.io.has_portrait(&l.who))
             {
                 return Some(Command::Avatar(leader.who.clone()));
             }
@@ -723,7 +767,7 @@ impl Browser {
                     .skip(self.people_first)
                     .take(self.layout.people_rows)
                     .filter_map(|&i| self.players[i].avatar.as_ref())
-                    .find(|id| !self.io.avatars.contains(id))
+                    .find(|id| !self.io.has_portrait(id))
                     .map(|id| Command::Avatar(id.clone()));
             }
             return None;
@@ -763,7 +807,7 @@ impl Browser {
         {
             return Some(job);
         }
-        let missing = |id: &&String| !self.io.avatars.contains(id);
+        let missing = |id: &&String| !self.io.has_portrait(id);
         if !self.roster
             && let Some(Ok(board)) = self.board()
             && let Some(id) = board

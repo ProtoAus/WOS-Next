@@ -23,6 +23,8 @@ pub struct Account {
     drag: Option<f32>,
     pub rows: Vec<Row>,
     pub upload: bool,
+    pub multiplayer: String,
+    pub refresh_seat: bool,
     unlinked: bool,
     worker: Option<Receiver<String>>,
     expires: Option<Instant>,
@@ -85,39 +87,12 @@ impl Row {
 enum Action {
     Records,
     Link,
-    Relay,
-}
-
-#[cfg(feature = "rooms")]
-fn install_relay(id: &str) -> std::io::Result<bool> {
-    use std::{env, path::PathBuf};
-    let Some(token) = id.strip_prefix("relay-").filter(|s| hex(s, 16)) else {
-        return Ok(false);
-    };
-    let base = env::var_os("WOS_INBOX_KEYS")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/wos-inbox")));
-    let Some(base) = base else {
-        return Ok(false);
-    };
-    let folder = base.join(format!("relay-{token}"));
-    // Run admission through the same pinned-profile check as manual setup.
-    // Keep this off the game thread, and never pass the ticket as an argument.
-    Ok(Command::new(env::current_exe()?)
-        .arg("--set-online")
-        .arg(folder)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?
-        .success())
 }
 
 fn work(action: Action, tx: SyncSender<String>) -> std::io::Result<()> {
     let op = match action {
         Action::Records => "records",
         Action::Link => "link",
-        Action::Relay => "relay",
     };
     let mut child = Command::new("./sender")
         .args(["--account", op])
@@ -127,19 +102,12 @@ fn work(action: Action, tx: SyncSender<String>) -> std::io::Result<()> {
         .spawn()?;
     let out = child.stdout.take().expect("piped");
     let mut complete = false;
-    let mut relay = None;
     for line in BufReader::new(out.take(2 << 20)).lines().take(5400) {
         let Ok(line) = line else {
             break;
         };
         if line.len() > 256 {
             break;
-        }
-        if action == Action::Relay
-            && let Some(name) = line.strip_prefix("relay ")
-        {
-            relay = Some(name.to_owned());
-            continue;
         }
         let terminal = matches!(
             line.as_str(),
@@ -164,23 +132,10 @@ fn work(action: Action, tx: SyncSender<String>) -> std::io::Result<()> {
             break;
         }
     }
-    if !complete && relay.is_none() {
+    if !complete {
         let _ = child.kill();
     }
-    let success = child.wait()?.success();
-    #[cfg(feature = "rooms")]
-    if let Some(name) = relay
-        && success
-    {
-        let message = if install_relay(&name)? {
-            "installed"
-        } else {
-            "failed"
-        };
-        let _ = tx.send(message.into());
-    }
-    #[cfg(not(feature = "rooms"))]
-    let _ = success;
+    child.wait()?;
     Ok(())
 }
 
@@ -230,12 +185,7 @@ impl Account {
         let mut controls = [None; 4];
         let bottom = y + height - 58. * s;
         let mut right = x + width - 20. * s;
-        for (i, visible) in [
-            (3, true),
-            (2, linked && cfg!(feature = "rooms")),
-            (1, true),
-            (0, self.can_link()),
-        ] {
+        for (i, visible) in [(3, true), (1, true), (0, self.can_link())] {
             if visible {
                 let bw = if i == 0 {
                     150.
@@ -300,16 +250,13 @@ impl Account {
         self.status = match action {
             Action::Records => "Loading personal records...",
             Action::Link => "Opening Steam in your browser...",
-            Action::Relay => "Checking your relay invitation...",
         };
-        if action == Action::Records || action == Action::Link {
-            self.refresh_after = None;
-            self.unlinked = false;
-            self.linked = None;
-            self.scroll.jump(0.);
-            self.drag = None;
-            self.rows.clear();
-        }
+        self.refresh_after = None;
+        self.unlinked = false;
+        self.linked = None;
+        self.scroll.jump(0.);
+        self.drag = None;
+        self.rows.clear();
         self.expires = Some(
             Instant::now() + Duration::from_secs(if action == Action::Link { 325 } else { 35 }),
         );
@@ -352,14 +299,13 @@ impl Account {
                 self.unlinked = true;
                 "Use your original Steam account. This link is permanent."
             }
-            "setup" | "unavailable" => "Account or relay not configured. Ask your host for setup.",
+            "setup" | "unavailable" => {
+                "Account service not configured. Check your personal sender."
+            }
             "expired" => "Sign-in expired. Press F5 to start again.",
             "refused" | "revoked" => "Access refused. Check your invitation and sign-in code.",
             "taken" => "Account already paired. Use the original invitation or contact your host.",
             "busy" => "Please wait before retrying.",
-            "installed" => {
-                "Relay verified and saved. Restart the game to join with this invitation."
-            }
             _ => "Account service unavailable. Press F5 to retry.",
         };
     }
@@ -441,6 +387,7 @@ impl Console {
             && let Some(id) = b.account.linked.clone()
         {
             b.account.remember = false;
+            b.account.refresh_seat = true;
             let _ = self.set("wos_profile", &id, true);
         }
     }
@@ -504,14 +451,12 @@ impl Console {
                 a.open = false;
                 a.drag = None;
             } else if key == Some("f5") || mouse == Some(1) {
-                a.start(Action::Records);
+                if !a.busy() && a.enabled {
+                    a.refresh_seat = true;
+                    a.start(Action::Records);
+                }
             } else if (key == Some("return") || mouse == Some(0)) && a.can_link() {
                 a.start(Action::Link);
-            } else if (key == Some("r") || mouse == Some(2))
-                && a.linked.is_some()
-                && cfg!(feature = "rooms")
-            {
-                a.start(Action::Relay);
             } else if e.kind == 8 {
                 a.scroll.by(-3. * e.dy, max);
             } else {

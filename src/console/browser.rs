@@ -50,6 +50,34 @@ pub fn route_name((track, leg): Route, short: bool) -> String {
 pub fn handle(s: &str) -> Option<String> {
     (s.len() == 12 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| s.to_ascii_lowercase())
 }
+/// The automatic directory's display stem is never a new identity. If two
+/// players would look identical, show both complete aliases for safe targeting.
+pub fn display_alias<'a, 'b>(raw: &'a str, roster: impl Iterator<Item = &'b str>) -> &'a str {
+    fn stem(s: &str) -> &str {
+        if let Some((label, suffix)) = s.rsplit_once('-')
+            && (1..=10).contains(&label.len())
+            && suffix.len() == 5
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            label
+        } else {
+            s
+        }
+    }
+    let short = stem(raw);
+    if short != raw
+        && roster
+            .into_iter()
+            .any(|s| s != raw && stem(s).eq_ignore_ascii_case(short))
+    {
+        raw
+    } else {
+        short
+    }
+}
+
 #[derive(Clone)]
 pub struct Rank {
     pub rank: u32,
@@ -165,6 +193,10 @@ pub struct Browser {
     pub installed: bool,
     pub classes: usize,
     pub players: Vec<Player>,
+    // The wire alias is kept intact for joining, whispers, mutes and contacts.
+    pub room_name: Option<String>,
+    pub room_handle: Option<String>,
+    pub linked_lobby: bool,
     pub rail: bool,
     pub friends: bool,
     pub looking: bool,
@@ -224,6 +256,9 @@ impl Browser {
             installed: false,
             classes: 0,
             players: vec![],
+            room_name: None,
+            room_handle: None,
+            linked_lobby: false,
             rail: true,
             friends: false,
             looking: false,
@@ -610,6 +645,31 @@ impl Browser {
             }
         }
     }
+    pub fn room_avatar(&self, raw: &str) -> Option<&String> {
+        if self.room_name.as_deref() == Some(raw)
+            && let Some(id) = self.room_handle.as_ref().or(self.account.linked.as_ref())
+            && raw
+                .rsplit_once('-')
+                .is_some_and(|(_, suffix)| suffix.len() == 5 && id.starts_with(suffix))
+        {
+            return Some(id);
+        }
+        self.players.iter().find(|p| p.name == raw)?.avatar.as_ref()
+    }
+
+    pub fn display_name<'a>(&self, raw: &'a str) -> &'a str {
+        if !self.linked_lobby {
+            return raw;
+        }
+        display_alias(
+            raw,
+            self.players
+                .iter()
+                .map(|p| p.name.as_str())
+                .chain(self.room_name.as_deref()),
+        )
+    }
+
     #[cfg(any(feature = "rooms", test))]
     pub fn presence(&mut self, status: Connection, players: Vec<Player>) {
         if self.status == status && self.players == players {
@@ -1317,6 +1377,7 @@ impl Console {
             b.resize(screen);
             let now = Instant::now();
             if b.account.open {
+                b.service_account(now);
                 if b.account.animate(screen, now) {
                     b.changed();
                 }

@@ -28,13 +28,23 @@ impl Ui {
         } else {
             "WOS profile"
         };
-        self.title([x + 14. * s, y + 29. * s], 21. * s, INK, "Account", false);
+        let mut title_x = x + 14. * s;
+        if let Some(book) = player {
+            self.portrait(
+                b,
+                [title_x, y + 10. * s, 46. * s, 46. * s],
+                &book.player,
+                p.avatar(),
+            );
+            title_x += 58. * s;
+        }
+        self.title([title_x, y + 29. * s], 21. * s, INK, "Account", false);
         self.clipped(
-            [x + 14. * s, y + 53. * s],
+            [title_x, y + 53. * s],
             15. * s,
             ICE,
             player.map_or(label, |a| &a.player),
-            w - 26. * s,
+            x + w - title_x - 12. * s,
         );
         if b.account.enabled {
             self.button(b.records_button(), "Steam & records   F11", SELECTED, INK);
@@ -196,7 +206,7 @@ impl Ui {
         };
         let tint = if linked { MINT } else { ICE };
         let span = self.width(14. * s, indicator) + 38. * s;
-        if w > 460. * s {
+        if w > 275. * s + span {
             self.rect(
                 right - span,
                 y + 22. * s,
@@ -222,6 +232,28 @@ impl Ui {
             );
         }
         if linked {
+            if !a.multiplayer.is_empty() {
+                let available = right - span - 22. * s - (left + 253. * s);
+                let width = self.width(16. * s, &a.multiplayer).min(available - 40. * s);
+                if width > 0. {
+                    let x = right - span - 22. * s - width;
+                    if let Some(raw) = b.room_name.as_deref() {
+                        self.portrait(
+                            b,
+                            [x - 40. * s, y + 22. * s, 32. * s, 32. * s],
+                            b.display_name(raw),
+                            b.room_avatar(raw),
+                        );
+                    }
+                    self.clipped(
+                        [x, y + 44. * s],
+                        16. * s,
+                        ICE,
+                        &a.multiplayer.replace('·', "/"),
+                        width,
+                    );
+                }
+            }
             self.records_table(a, &panel);
         } else {
             self.steam_prompt(a, &panel);
@@ -245,7 +277,7 @@ impl Ui {
                 (HOVER, INK)
             };
             self.rect(bx, by, bw, bh, 7. * s, fill);
-            let caption = ["Link Steam", "Refresh", "Use relay", "Back"][i];
+            let caption = ["Link Steam", "Refresh", "", "Back"][i];
             let px = (15. * s).min(bw * 0.8 * 15. / self.width(15., caption));
             self.text(bx + bw * 0.5, mid(r, px), px, ink, caption, false, true);
         }

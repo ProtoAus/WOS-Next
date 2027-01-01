@@ -141,16 +141,15 @@ impl Ui {
             };
             self.label(left + PAD, y, SMALL, DIM, &rank.to_string());
             let mut from = left + PAD + RANK;
-            if ranked && let Some(browser) = browser {
-                let d = (r[3] - 2.).min(22.);
-                self.portrait(
-                    browser,
-                    [from, r[1] + (r[3] - d) / 2., d, d],
-                    &l.player,
-                    l.avatar.as_ref(),
-                );
-                from += d + 6.;
-            }
+            let d = (r[3] - 2.).min(22.);
+            let slot = l.avatar.as_ref().and_then(|id| browser?.avatar(id));
+            self.player_icon(
+                [from, r[1] + (r[3] - d) / 2., d, d],
+                &l.player,
+                slot,
+                faded(INK)[3],
+            );
+            from += d + 6.;
             let room = ends[0] - (if ranked { 128. } else { TIME }) - from;
             self.clipped([from, y], BODY, faded(INK), &l.player, room);
             self.align_right(ends[0], y, BODY, faded(first), &l.time);

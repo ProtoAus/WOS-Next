@@ -763,7 +763,17 @@ fn run() -> Result<()> {
         } else {
             "Room enabled: sharing poses and typed chat while connected. Type leave to disconnect."
         });
-        social::Room::open(dir, scope, directory)
+        // Only an ordinary default guest launch can upgrade itself. Explicit
+        // destinations, private tickets, diagnostic runs and LAN stay literal.
+        if !remember && !has("--factory") && directory && scope == surf_rooms::Scope::Internet
+            && std::env::var_os("WOS_ONLINE").is_none_or(|v| v.is_empty())
+            && std::path::Path::new(dir).join("guest").is_file()
+            && !std::path::Path::new(dir).join("ticket").try_exists().unwrap_or(true)
+            && std::path::Path::new("./sender").is_file() {
+            social::Room::automatic(dir)
+        } else {
+            social::Room::open(dir, scope, directory)
+        }
     });
     #[cfg(feature = "shadow")]
     if let Some(invitation) = shadow_dir {
@@ -1182,9 +1192,11 @@ fn run() -> Result<()> {
                     // Interpolate once; the HUD and mesh see the same transform.
                     let ghosts = room.ghosts(Instant::now(), view.eye);
                     if hud && c.on("cl_drawhud") {
-                        ui.room(&view, ghosts, |rgb, g| instances.push((rgb, g)));
+                        ui.room(&view, c.browser.as_deref(), ghosts, |rgb, g| {
+                            instances.push((rgb, g))
+                        });
                         if c.room_draft.is_none() {
-                            ui.room_feed(room);
+                            ui.room_feed(room, c.browser.as_deref());
                         }
                     } else {
                         instances.extend(ghosts.map(|(_, rgb, g)| (rgb, g)));
@@ -1196,7 +1208,7 @@ fn run() -> Result<()> {
         ui.foreground(&c, &g, t, &telemetry);
         #[cfg(feature = "rooms")]
         if let (Some(text), Some(room)) = (&c.room_draft, room.as_ref()) {
-            ui.room_chat(text, room);
+            ui.room_chat(text, room, c.browser.as_deref());
         }
         #[cfg(feature = "shadow")]
         if let Some(text) = recording.shadow.label {

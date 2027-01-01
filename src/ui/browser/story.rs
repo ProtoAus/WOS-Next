@@ -445,6 +445,7 @@ impl Ui {
         }
         let [_, y, _, h] = l.board;
         self.rect(left, y, width, 1., 0., HOVER);
+        let mut inset = 0.;
         let header = if story.wos {
             let status = &story.public.status[b.page - STORY];
             if !status.is_empty() {
@@ -453,8 +454,16 @@ impl Ui {
                 let rank = book
                     .rank
                     .map_or_else(|| "Unranked".into(), |r| format!("Ladder #{r}"));
+                let d = 23. * s;
+                self.portrait(
+                    b,
+                    [left, y + 9. * s, d, d],
+                    &book.player,
+                    story.public.avatar(),
+                );
+                inset = d + 7. * s;
                 format!(
-                    "{rank}    /    {}    /    {} trophies",
+                    "{}    /    {rank}    /    {} trophies",
                     book.player, book.trophies
                 )
             } else {
@@ -470,7 +479,13 @@ impl Ui {
         } else {
             "Clean finish  /  Main".into()
         };
-        self.clipped([left, y + 26. * s], 16. * s, ICE, &header, width);
+        self.clipped(
+            [left + inset, y + 26. * s],
+            16. * s,
+            ICE,
+            &header,
+            width - inset,
+        );
         let Some(m) = m else { return };
         let step = ((h - 104. * s) / m.goals.len().max(1) as f32).min(72. * s);
         let start = y + 39. * s;

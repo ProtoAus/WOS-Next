@@ -53,27 +53,48 @@ impl Ui {
         );
     }
     pub(super) fn portrait(&mut self, b: &Browser, r: Rect, name: &str, id: Option<&String>) {
+        self.player_icon(r, name, id.and_then(|s| b.avatar(s)), 1.);
+    }
+    // Never guess a photo by matching names. Guests and local recordings get
+    // a stable, high-contrast profile icon even when selected or offline.
+    pub(super) fn player_icon(&mut self, r: Rect, name: &str, slot: Option<usize>, alpha: f32) {
         let [x, y, d, _] = r;
-        if let Some(slot) = id.and_then(|s| b.avatar(s)) {
-            self.menu_image(r, slot, d / 2.);
+        if let Some(slot) = slot {
+            self.quad(
+                r,
+                [0., 0., 1., 1.],
+                [1., 1., 1., alpha],
+                [4., slot as f32, d * 0.5, 0.],
+            );
             return;
         }
-        let col = [
-            SELECTED,
-            [0.23, 0.29, 0.34, 1.],
-            [0.27, 0.22, 0.35, 1.],
-            [0.13, 0.3, 0.29, 1.],
-        ][name.bytes().next().unwrap_or_default() as usize % 4];
-        self.rect(x, y, d, d, d / 2., col);
-        let size = (d * 0.6).clamp(12., 19.);
-        self.text(
-            x + d / 2.,
-            mid(r, size),
-            size,
-            INK,
-            &name.get(..1).unwrap_or("?").to_ascii_uppercase(),
-            false,
-            true,
+        let hue = name
+            .bytes()
+            .fold(0u8, |v, b| v.wrapping_mul(31).wrapping_add(b));
+        let [red, green, blue] = [
+            [0.12, 0.38, 0.54],
+            [0.14, 0.47, 0.41],
+            [0.46, 0.29, 0.62],
+            [0.57, 0.31, 0.22],
+            [0.28, 0.36, 0.64],
+        ][hue as usize % 5];
+        let ink = [0.94, 0.97, 1., alpha];
+        self.rect(x, y, d, d, d * 0.5, [red, green, blue, alpha]);
+        self.rect(
+            x + d * 0.34,
+            y + d * 0.17,
+            d * 0.32,
+            d * 0.32,
+            d * 0.16,
+            ink,
+        );
+        self.rect(
+            x + d * 0.21,
+            y + d * 0.55,
+            d * 0.58,
+            d * 0.25,
+            d * 0.13,
+            ink,
         );
     }
     fn search_box(&mut self, r: Rect, text: &str, hint: &str, size: f32, active: bool) {
@@ -681,8 +702,9 @@ impl Ui {
                         p.avatar.as_ref(),
                     );
                     a += 19. * s;
-                    self.clipped([a, cy + 25. * s], 14. * s, INK, &p.name, cut - a - 3.);
-                    a += self.width(14. * s, &p.name) + 8.;
+                    let name = b.display_name(&p.name);
+                    self.clipped([a, cy + 25. * s], 14. * s, INK, name, cut - a - 3.);
+                    a += self.width(14. * s, name) + 8.;
                 }
                 if !podium {
                     continue;
@@ -732,7 +754,7 @@ impl Ui {
                         [cut + 23. * s, yc + 5. * s],
                         14. * s,
                         INK,
-                        &p.name,
+                        b.display_name(&p.name),
                         end - cut - 27. * s - self.width(13. * s, &stage),
                     );
                 }
@@ -958,10 +980,10 @@ impl Ui {
                 [left, mid(l.live, 14. * s)],
                 14. * s,
                 INK,
-                &p.name,
+                b.display_name(&p.name),
                 lx + lw - left - spare,
             );
-            left += self.width(14. * s, &p.name) + 10.;
+            left += self.width(14. * s, b.display_name(&p.name)) + 10.;
         }
         let [bx, by, bw, _] = l.board_list;
         let gap = bx + bw - 7. * s;
@@ -1090,7 +1112,13 @@ impl Ui {
             &p.name,
             p.avatar.as_ref(),
         );
-        self.clipped([x + 49. * s, cy - 2.], 16. * s, INK, &p.name, w - 132. * s);
+        self.clipped(
+            [x + 49. * s, cy - 2.],
+            16. * s,
+            INK,
+            b.display_name(&p.name),
+            w - 132. * s,
+        );
         let detail = if b.incompatible(level, p) {
             "Different map build"
         } else if !roster {

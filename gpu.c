@@ -224,6 +224,20 @@ static SDL_GPUTexture *menu_array(SDL_GPUTextureFormat format, Uint32 w,
                                        .num_levels = 1,
                                        .sample_count = SDL_GPU_SAMPLECOUNT_1});
 }
+// Local Steam portrait, decoded on the login worker. No SDL/GPU access here.
+int decode_avatar_png(const unsigned char *data, size_t len, unsigned char *out) {
+  png_image image = {.version = PNG_IMAGE_VERSION};
+  if (!png_image_begin_read_from_memory(&image, data, len))
+    return 0;
+  image.format = PNG_FORMAT_RGBA;
+  if (!image.width || image.width != image.height || image.width > 512) {
+    png_image_free(&image);
+    return 0;
+  }
+  int size = (int)image.width;
+  return png_image_finish_read(&image, NULL, out, 0, NULL) ? size : 0;
+}
+
 // Main thread, before gpu_render. Copy now; the caller only emits image quads
 // for accepted slots. A rejected replacement leaves the old slot intact.
 int gpu_menu_image(int slot, int width, int height, const unsigned char *data,
