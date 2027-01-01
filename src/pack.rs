@@ -18,7 +18,7 @@ pub(crate) fn configure_light_cache(mib: usize) -> Result<()> {
 }
 #[cfg(test)]
 mod sections_tests;
-pub(crate) use embedded::embedded_size;
+pub(crate) use embedded::{configure_vtf_cache, embedded_size, profile_vtf_cache};
 pub use embedded::{fetch_embedded, index_zip, unpack as read_embedded};
 use std::{
     collections::{BTreeMap, BTreeSet},

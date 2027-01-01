@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 // Bound metadata and the number of full comparisons even for tiny inputs.
 const SLOTS: usize = 8;
 
-pub(crate) struct ExactCache {
+pub(crate) struct ExactCache<const N: usize = SLOTS> {
     budget: usize,
     state: Mutex<State>,
 }
@@ -16,6 +16,8 @@ struct State {
     slots: Vec<Slot>,
     generation: usize,
     filling: bool,
+    hits: usize,
+    decoded_bytes_saved: usize,
 }
 
 struct Slot {
@@ -28,18 +30,27 @@ struct Entry {
     bytes: Vec<u8>, // source followed by decoded bytes
 }
 
-impl ExactCache {
+impl<const N: usize> ExactCache<N> {
     /// Byte budget covers key + payload buffers, including pinned readers and
     /// an in-progress fill. Small slot/Arc metadata and caller buffers are extra.
     pub(crate) const fn new(budget: usize) -> Self {
+        assert!(N > 0);
         Self {
             budget,
             state: Mutex::new(State {
                 slots: Vec::new(),
                 generation: 0,
                 filling: false,
+                hits: 0,
+                decoded_bytes_saved: 0,
             }),
         }
+    }
+
+    pub(crate) fn totals(&self) -> Option<(usize, usize, usize)> {
+        let state = self.state.lock().ok()?;
+        let retained = state.slots.iter().map(|s| s.entry.bytes.capacity()).sum();
+        Some((state.hits, state.decoded_bytes_saved, retained))
     }
 
     /// Call only after the ordinary header, range, budget and allocation checks.
@@ -74,11 +85,7 @@ impl ExactCache {
         Ok(())
     }
 
-    fn candidates(
-        &self,
-        key_len: usize,
-        cost: usize,
-    ) -> Option<(usize, [Option<Arc<Entry>>; SLOTS])> {
+    fn candidates(&self, key_len: usize, cost: usize) -> Option<(usize, [Option<Arc<Entry>>; N])> {
         let state = self.state.lock().ok()?;
         let entries = std::array::from_fn(|i| {
             let entry = &state.slots.get(i)?.entry;
@@ -98,6 +105,10 @@ impl ExactCache {
         {
             state.slots[..=i].rotate_right(1);
             state.slots[0].reused = true;
+            state.hits = state.hits.saturating_add(1);
+            state.decoded_bytes_saved = state
+                .decoded_bytes_saved
+                .saturating_add(entry.bytes.len() - entry.key_len);
         }
     }
 
@@ -106,14 +117,21 @@ impl ExactCache {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
-            // Racing misses may decode independently. Only one fill at a time;
-            // a newer publication invalidates this miss (possibly the same key).
-            if state.filling || generation != state.generation {
+            // Only one fill at a time. Parallel texture jobs usually have
+            // different sizes: another publication can only duplicate this
+            // miss if both the source and decoded lengths match.
+            if state.filling
+                || (generation != state.generation
+                    && state
+                        .slots
+                        .iter()
+                        .any(|s| s.entry.key_len == source.len() && s.entry.bytes.len() == cost))
+            {
                 return;
             }
             let mut keep = state.slots.len();
             let mut used: usize = state.slots.iter().map(|s| s.entry.bytes.capacity()).sum();
-            while keep == SLOTS || used > self.budget - cost {
+            while keep == N || used > self.budget - cost {
                 let victim = &state.slots[keep - 1].entry;
                 // A snapshot holds a strong reference until comparison/copy ends.
                 // Don't spend its space twice, or wait on a reader.

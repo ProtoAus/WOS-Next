@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::{ExactCache, SLOTS};
+use super::SLOTS;
 use std::{sync::Barrier, thread};
+type ExactCache = super::ExactCache;
 
 fn request(cache: &ExactCache, source: &[u8], n: usize) -> bool {
     let mut called = false;
@@ -132,6 +133,21 @@ fn racing_misses_publish_once_without_serializing_decoders() {
     });
     assert_eq!(cache.state.lock().unwrap().slots.len(), 1);
     assert!(request(&cache, b"a", 8));
+}
+
+#[test]
+fn unrelated_publication_during_decode_does_not_lose_the_fill() {
+    let cache = ExactCache::new(32);
+    cache
+        .decode_into(b"aa", &mut [0; 8], |out| {
+            assert!(!request(&cache, b"b", 8));
+            out.fill(b'a');
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    assert!(request(&cache, b"aa", 8));
+    assert!(request(&cache, b"b", 8));
+    assert_eq!(cache.totals(), Some((2, 16, 19)));
 }
 
 #[test]

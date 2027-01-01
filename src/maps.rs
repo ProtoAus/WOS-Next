@@ -473,6 +473,7 @@ fn resolve(f: &mut Files, reserved: usize) -> Result<()> {
     ) {
         eprintln!("mounts: {err}");
     }
+    crate::pack::profile_vtf_cache();
     let baked = f
         .keys()
         .any(|k| k.starts_with("@asset/sp_") && k.ends_with(".vhv"));

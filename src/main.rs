@@ -170,6 +170,13 @@ fn run() -> Result<()> {
         0
     };
     pack::configure_light_cache(light_cache_mib)?;
+    if has("--vtf-cache-mib") {
+        pack::configure_vtf_cache(
+            opt(&args, "--vtf-cache-mib")
+                .ok_or("missing --vtf-cache-mib size")?
+                .parse()?,
+        )?;
+    }
     let cache_mib = if has("--texture-cache-mib") {
         opt(&args, "--texture-cache-mib")
             .ok_or("missing --texture-cache-mib size")?
@@ -377,7 +384,7 @@ fn run() -> Result<()> {
             "4K map photography: --photo-queue [--menu-web] [--map NAME] [--list]  (see PHOTOS.md)"
         );
         println!(
-            "Run without a map for Lobbies / Maps. See MENU.md for [MAP] --online DIR, [MAP] --lobby DIR, [MAP] --lan-lobby DIR, --menu-web and --classic-menu. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --export-run RUN.run NEW.wosc [--stage N] | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound | --no-sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--light-cache-mib 0..256] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
+            "Run without a map for Lobbies / Maps. See MENU.md for [MAP] --online DIR, [MAP] --lobby DIR, [MAP] --lan-lobby DIR, --menu-web and --classic-menu. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --export-run RUN.run NEW.wosc [--stage N] | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound | --no-sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--light-cache-mib 0..256] [--vtf-cache-mib 0..256] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
         );
         #[cfg(feature = "shadow")]
         println!(
@@ -1414,6 +1421,9 @@ fn switch(level: &str, args: &[String]) -> Result<()> {
     }
     if let Some(mib) = opt(args, "--light-cache-mib") {
         cmd.args(["--light-cache-mib", mib]);
+    }
+    if let Some(mib) = opt(args, "--vtf-cache-mib") {
+        cmd.args(["--vtf-cache-mib", mib]);
     }
     if let Some(mib) = opt(args, "--texture-cache-mib") {
         cmd.args(["--texture-cache-mib", mib]);

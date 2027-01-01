@@ -1,5 +1,32 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::*;
+
+// Retain only expensive ZIP-LZMA texture expansions, never path resolution,
+// VTF interpretation or a scene's material and GPU bindings.
+type VtfCache = exact_cache::ExactCache<256>;
+static VTF_CACHE: std::sync::OnceLock<VtfCache> = std::sync::OnceLock::new();
+
+pub(crate) fn configure_vtf_cache(mib: usize) -> Result<()> {
+    check(mib <= 256, "--vtf-cache-mib expects 0..256")?;
+    if mib != 0 {
+        VTF_CACHE
+            .set(VtfCache::new(mib << 20))
+            .map_err(|_| "VTF cache already configured")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn profile_vtf_cache() {
+    if let Some(cache) = VTF_CACHE.get()
+        && crate::loading::config().1
+        && let Some((hits, bytes, retained)) = cache.totals()
+    {
+        eprintln!(
+            "load_vtf_cache total_hits={hits} total_decode_bytes_saved={bytes} retained_bytes={retained}"
+        );
+    }
+}
+
 /// BSP pak index. Each member stays compressed until referenced. The names
 /// are in-memory keys and are never used as host filesystem paths.
 pub fn index_zip(files: &mut Files, zip: Vec<u8>) -> Result<()> {
@@ -60,6 +87,9 @@ pub(crate) fn embedded_size(files: &Files, name: &str) -> Result<usize> {
 }
 /// Per-instance light records can be discarded as soon as the prop is built.
 pub fn unpack(files: &Files, name: &str) -> Result<Vec<u8>> {
+    unpack_with(files, name, VTF_CACHE.get())
+}
+fn unpack_with(files: &Files, name: &str, cache: Option<&VtfCache>) -> Result<Vec<u8>> {
     let (z, p, n) = directory(files, name)?;
     let local = z.u(p + 42)?;
     check(z.span(local, 4)? == b"PK\x03\x04", "ZIP member")?;
@@ -73,13 +103,27 @@ pub fn unpack(files: &Files, name: &str) -> Result<Vec<u8>> {
             check(src.h(2)? == 5, "ZIP LZMA properties")?;
             let mut out = vec![0; n];
             let data = &src[4..];
-            check(
-                unsafe { expand_lump(data.as_ptr(), data.len(), out.as_mut_ptr(), n) } == 1,
-                "embedded LZMA decode failed",
-            )?;
+            let decode = |out: &mut [u8]| {
+                check(
+                    unsafe { expand_lump(data.as_ptr(), data.len(), out.as_mut_ptr(), n) } == 1,
+                    "embedded LZMA decode failed",
+                )
+            };
+            if let Some(cache) = cache
+                && n >= 64 << 10
+                && name.ends_with(".vtf")
+            {
+                cache.decode_into(data, &mut out, decode)?;
+            } else {
+                decode(&mut out)?;
+            }
             out
         }
         _ => return Err("unsupported ZIP method".into()),
     };
     Ok(bytes)
 }
+
+#[cfg(test)]
+#[path = "embedded_tests.rs"]
+mod tests;
