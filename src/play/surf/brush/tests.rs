@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::*;
+mod sound;
 
 fn box_map(wide: bool) -> Files {
     let mut f = Files::new();
@@ -50,7 +51,8 @@ fn box_map(wide: bool) -> Files {
 fn translated_solid_and_trigger_have_distinct_swept_hulls() {
     for wide in [false, true] {
         let f = box_map(wide);
-        let mut b = Builder::new(&f).unwrap();
+        let sounds = Footings::default();
+        let mut b = Builder::new(&f, &sounds).unwrap();
         for i in 0..8 {
             b.model(0, [i as f32 * 256., 0., 0.], None).unwrap();
         }
@@ -75,7 +77,8 @@ fn contradictory_axial_sides_are_empty_not_player_sized_obstacles() {
     for wide in [false, true] {
         let mut f = box_map(wide);
         f.get_mut("1").unwrap()[12..16].copy_from_slice(&(-36f32).to_le_bytes());
-        let mut b = Builder::new(&f).unwrap();
+        let sounds = Footings::default();
+        let mut b = Builder::new(&f, &sounds).unwrap();
         b.model(0, ZERO, None).unwrap();
         assert!(b.hulls.solids.is_empty() && b.hulls.planes.is_empty());
         // All-empty maps still fail the world guard.
@@ -86,7 +89,8 @@ fn contradictory_axial_sides_are_empty_not_player_sized_obstacles() {
 #[test]
 fn moving_out_of_a_brush_is_not_an_all_solid_trace() {
     let f = box_map(false);
-    let mut builder = Builder::new(&f).unwrap();
+    let sounds = Footings::default();
+    let mut builder = Builder::new(&f, &sounds).unwrap();
     builder.model(0, ZERO, None).unwrap();
     let h = builder.finish().unwrap();
     let stuck = h.trace(ZERO, ZERO, STAND);
@@ -105,12 +109,13 @@ fn moving_out_of_a_brush_is_not_an_all_solid_trace() {
 fn contents_are_translated_and_nonsolid_volumes_do_not_block_walking() {
     for (bits, expected) in [(0x20_u32, WATER), (0x10, SLIME), (0x20000000, LADDER)] {
         let mut f = box_map(false);
-        let mut hulls = Builder::new(&f).unwrap();
+        let sounds = Footings::default();
+        let mut hulls = Builder::new(&f, &sounds).unwrap();
         hulls.model(0, [256., 0., 0.], None).unwrap();
         let mut h = hulls.finish().unwrap();
         assert_eq!(h.contents([256., 0., 0.]), SOLID);
         f.get_mut("18").unwrap()[8..12].copy_from_slice(&bits.to_le_bytes());
-        let mut volume = Builder::new(&f).unwrap();
+        let mut volume = Builder::new(&f, &sounds).unwrap();
         volume.model(0, ZERO, None).unwrap();
         // Add a separate solid to the same builder so the map can be admitted.
         let mut solid = h.solids.pop().unwrap();
@@ -118,6 +123,7 @@ fn contents_are_translated_and_nonsolid_volumes_do_not_block_walking() {
         solid.start += offset;
         solid.end += offset;
         volume.hulls.planes.extend(h.planes);
+        volume.hulls.sounds.extend(h.sounds);
         volume.hulls.solids.push(solid);
         let world = volume.finish().unwrap();
         assert_eq!(world.contents(ZERO), expected);
@@ -153,7 +159,7 @@ fn malformed_collision_data_cannot_reach_the_mover() {
             _ => f.get_mut("19").unwrap()[0] = 255,
         }
         assert!(
-            Builder::new(&f)
+            Builder::new(&f, &Footings::default())
                 .and_then(|mut b| b.model(0, [0.; 3], None))
                 .is_err(),
             "{bad}"
@@ -164,11 +170,12 @@ fn malformed_collision_data_cannot_reach_the_mover() {
 #[test]
 fn a_solid_on_a_train_blocks_where_the_train_is_now() {
     let f = box_map(false);
-    let mut b = Builder::new(&f).unwrap();
+    let sounds = Footings::default();
+    let mut b = Builder::new(&f, &sounds).unwrap();
     b.model(0, [0.; 3], None).unwrap();
     let mut h = b.finish().unwrap();
     let door = vec![("model", "*0"), ("origin", "256 0 0")];
-    h.add_rider(&f, &door, 5).unwrap();
+    h.add_rider(&f, &door, 5, &sounds).unwrap();
     let fall = |h: &Hulls, x: f32| h.trace([x, 0., 32.], [x, 0., 0.], 62.);
     let still = fall(&h, 0.);
     let first = fall(&h, 256.);

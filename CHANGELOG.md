@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Surface sounds**: footsteps, jumps and hard landings now follow the floor material and water depth. Walls and ramps have distinct wood, metal and concrete sounds. Clips are preloaded and contact checks use the collision tree, not a scan of the map.
+
 - **Local TAS leaderboard**: choose **Submit TAS** after a checked Surf Finder finish. Tap Tab → **TAS** to replay your best lines. The TAS viewer now uses the demo timeline, speed and camera controls. Player times stay separate.
 
 - **[Surf Finder](SURF-FINDER.md)**: tap Tab or enter `surfline menu` to try the main course, a stage or a bonus. Watch an animated rider, switch to the bot’s first-person view, or fly the camera yourself. Green means a replayed finish; amber means a partial route. **Play** returns to your rider; **Practise** starts a fresh unranked drill.

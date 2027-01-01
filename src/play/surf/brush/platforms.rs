@@ -9,13 +9,16 @@ impl Hulls {
         &mut self,
         files: &Files,
         models: bool,
+        surfaces: &Footings,
     ) -> Result<()> {
         let mut mesh = Self::default();
         // Terrain can cover the whole level, but its raw vertices are already
         // in the BSP snapshot. Decode prop models only for unsupported starts.
-        crate::scene::terrain(files, BLOCK, |tri| mesh.floor_triangle(tri))?;
+        crate::scene::terrain(files, BLOCK, |tri, id, second| {
+            mesh.floor_triangle(tri, surfaces.get(id, second))
+        })?;
         if models && files.contains_key("props") {
-            crate::scene::platforms(files, |tri| mesh.floor_triangle(tri))?;
+            crate::scene::platforms(files, |tri, sound| mesh.floor_triangle(tri, sound))?;
         }
         if !mesh.solids.is_empty() {
             mesh.build(0, mesh.solids.len());
@@ -24,7 +27,7 @@ impl Hulls {
         }
         Ok(())
     }
-    fn floor_triangle(&mut self, tri: [V; 3]) {
+    fn floor_triangle(&mut self, tri: [V; 3], sound: Footing) {
         if !tri.iter().flatten().all(|x| x.abs() < WORLD) {
             return;
         }
@@ -54,6 +57,7 @@ impl Hulls {
             lo: from_fn(|i| a[i].min(b[i]).min(c[i])),
             hi: from_fn(|i| a[i].max(b[i]).max(c[i])),
         };
+        self.sounds.extend([sound; 4]);
         self.solids.push(Solid {
             bounds,
             start,
@@ -62,8 +66,15 @@ impl Hulls {
             contents: SOLID,
         });
     }
-    pub(super) fn floor_trace(&self, hull: Bounds, a: V, b: V, hit: &mut Hit) {
-        self.query(hull.sweep(a, b), false, |solid, planes| {
+    pub(super) fn floor_trace<const AUDIO: bool>(
+        &self,
+        hull: Bounds,
+        a: V,
+        b: V,
+        hit: &mut Hit,
+        budget: &mut Budget<AUDIO>,
+    ) {
+        self.visit(hull.sweep(a, b), false, budget, |solid, planes| {
             let n = planes[0].normal;
             let d = planes[0].expanded(hull);
             let x = dot(a, n) - d;
@@ -100,6 +111,9 @@ impl Hulls {
                 hit.contact = contact;
                 hit.distance = planes[0].dist;
                 hit.contents = SOLID;
+                if AUDIO {
+                    hit.sound = self.sounds[solid.start];
+                }
             }
         });
     }

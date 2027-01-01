@@ -30,6 +30,7 @@ fn world(triangles: &[Tri], boxes: &[BoxSpec]) -> Hulls {
                     normal[axis] = sign;
                     let dist = if sign < 0. { -lo[axis] } else { hi[axis] };
                     world.planes.push(Plane { normal, dist });
+                    world.sounds.push(Default::default());
                 }
             }
             world.solids.push(Solid {
@@ -50,7 +51,7 @@ fn world(triangles: &[Tri], boxes: &[BoxSpec]) -> Hulls {
     }
     let mut mesh = Hulls::default();
     for &tri in triangles {
-        mesh.floor_triangle(tri);
+        mesh.floor_triangle(tri, Default::default());
     }
     if !mesh.solids.is_empty() {
         mesh.build(0, mesh.solids.len());

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pub mod audit;
+mod footing;
 use crate::pack::*;
+pub(crate) use footing::{Footing, Footings};
 use std::{
     borrow::Cow,
     cell::RefCell,

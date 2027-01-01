@@ -34,6 +34,95 @@ fn ground_steps_are_tick_driven_and_require_input() {
 }
 
 #[test]
+fn contact_material_is_captured_on_the_correct_tick_before_mixer_submission() {
+    use crate::play::{Spawn, surf::Hulls};
+    let floor = Player {
+        grounded: 1,
+        pos: [0., 0., 16.],
+        vel: [200., 0., 0.],
+        ..Default::default()
+    };
+    let mut g = Game::spawn(Spawn::local(floor));
+    g.crash_map = Some(Box::new(Hulls::sound_fixture()));
+    let mut m = Movement::default();
+    g.prev = floor;
+    g.player = Player {
+        pos: [0., 0., 26.],
+        vel: [0., 0., 260.],
+        ..Default::default()
+    };
+    g.cmd.jump = 1;
+    assert!(m.observe(&g));
+    assert_eq!(m.pending, TAKEOFF);
+    assert_eq!(
+        m.surfaces().to_le_bytes(),
+        [6, 0, 0, 0, 0, 0, 0, 0],
+        "takeoff should have used previous panel floor"
+    );
+    g.ticks += 1;
+    g.prev = g.player;
+    assert!(m.observe(&g));
+    assert_eq!(
+        m.surfaces() & 255,
+        6,
+        "air tick should not recolor the pending jump"
+    );
+    g.prev.vel[2] = -500.;
+    g.player = floor;
+    g.ticks += 1;
+    m = Movement::default();
+    assert!(m.observe(&g));
+    assert_eq!((m.pending, m.surfaces()), (LAND, 6 << 8));
+    g.prev = Player {
+        pos: [53., 0., 0.],
+        vel: [-600., 0., 0.],
+        ..Default::default()
+    };
+    g.player = Player {
+        pos: [48.03125, 0., 0.],
+        ..Default::default()
+    };
+    g.ticks += 1;
+    assert!(m.observe(&g));
+    assert_eq!(m.pending, LAND | IMPACT);
+    assert_eq!(
+        m.surfaces().to_le_bytes(),
+        [0, 6, 0, 2, 0, 0, 0, 0],
+        "independent wall and foot"
+    );
+    g.ticks += 1;
+    g.prev = floor;
+    g.player = floor;
+    g.cmd.forward = 450.;
+    g.cmd.jump = 0;
+    m = Movement {
+        stride: 0.999,
+        ..Default::default()
+    };
+    assert!(m.observe(&g));
+    assert_eq!((m.pending, m.surfaces()), (STEP, 6 << 16));
+    // A render stall can coalesce two different foot cues.
+    g.cmd.dt = 0.015;
+    for _ in 0..9 {
+        g.ticks += 1;
+        assert!(m.observe(&g));
+    }
+    g.cmd.jump = 1;
+    g.prev.pos = [180., 0., 16.];
+    g.player = Player {
+        pos: [182., 0., 21.],
+        vel: [200., 0., 280.],
+        ..Default::default()
+    };
+    g.ticks += 1;
+    assert!(m.observe(&g));
+    assert_eq!((m.pending, m.surfaces()), (STEP | TAKEOFF, 6 << 16));
+    m.board_sound = Footing::Wood;
+    m.ramp_sound = Footing::Silent;
+    assert_eq!(m.surfaces().to_le_bytes(), [0, 0, 6, 0, 5, 255, 0, 0]);
+}
+
+#[test]
 fn stride_and_immediate_jump_do_not_stack_before_submit() {
     let mut m = Movement {
         stride: 0.99,
@@ -239,11 +328,44 @@ fn pcm_decodes_padded_chunks_mono_stereo_and_loops() {
     assert_eq!(&clip[240..245], &[-0.5, -0.25, 0., 0.25, 0.5]);
     assert_eq!((clip[0], clip[4799]), (0., 0.));
     let stereo = wave(16, 2, &[0, 0x40, 0, 0xe0].repeat(1200));
-    let ramp = pcm::decode(6, &stereo).unwrap();
+    let ramp = pcm::decode(sounds::SCRAPE, &stereo).unwrap();
     assert_eq!(ramp.len(), 4800 - 960);
     assert!(ramp.iter().all(|&x| x == 0.125));
-    let whoosh = pcm::decode(5, &wave(8, 1, &[192; 12000])).unwrap();
+    let whoosh = pcm::decode(sounds::WHOOSH, &wave(8, 1, &[192; 12000])).unwrap();
     assert_eq!((whoosh.len(), whoosh[0], whoosh[9599]), (9600, 0., 0.));
+}
+
+const BANK_LIMIT: usize = 6 * (1 << 20) + (1 << 19); // 6.5 MiB
+
+#[test]
+fn surface_bank_has_bounded_steps_impacts_and_loops() {
+    let short = wave(8, 1, &[192; 24000]);
+    let long = wave(8, 1, &[192; 72000]);
+    assert_eq!((sounds::STEPS, sounds::COUNT), (17 * 4, 76));
+    let mut frames = 0;
+    for i in 0..sounds::COUNT {
+        let bytes = if i < sounds::SCRAPE { &short } else { &long };
+        let clip = pcm::decode(i, bytes).unwrap();
+        frames += clip.capacity();
+        if i < sounds::SCRAPE {
+            let ms = if i < sounds::STEPS {
+                300
+            } else if i == sounds::WHOOSH {
+                200
+            } else {
+                500
+            };
+            assert_eq!(clip.len(), ms * 48);
+            assert_eq!((clip[0], clip[clip.len() - 1]), (0., 0.));
+            assert_eq!(clip[clip.len() / 2], 0.5);
+        } else {
+            let seconds = if i == sounds::AIR { 6 } else { 2 };
+            assert_eq!(clip.len(), seconds * 48000 - 960);
+            assert!(clip.iter().all(|&x| x == 0.5));
+        }
+    }
+    assert!(frames * 4 < BANK_LIMIT);
+    assert!(pcm::decode(sounds::COUNT, &short).is_none());
 }
 
 #[test]
@@ -260,7 +382,7 @@ fn malformed_or_oversized_wav_falls_back() {
     }
     assert!(pcm::decode(0, &wave(16, 1, &[0; 601])).is_none());
     assert!(pcm::decode(0, &wave(8, 1, &[0; 24001])).is_none());
-    assert!(pcm::decode(6, &wave(8, 1, &[0; 72001])).is_none());
+    assert!(pcm::decode(sounds::SCRAPE, &wave(8, 1, &[0; 72001])).is_none());
 }
 
 #[test]
@@ -273,14 +395,15 @@ fn steam_movement_bank() {
     });
     assert_eq!(calls, [1; sounds::COUNT]);
     let frames: usize = bank.iter().map(Vec::len).sum();
-    assert!(frames * 4 < 5 << 20);
+    assert!(bank.iter().map(Vec::capacity).sum::<usize>() * 4 < BANK_LIMIT);
     for clip in bank {
         assert!(clip.iter().all(|s| s.abs() <= 1.));
         assert!(clip.iter().any(|s| s.abs() > 0.01));
     }
     eprintln!(
-        "{} local effects: {} bytes decoded",
+        "{} local effects ({} footsteps): {} bytes decoded",
         sounds::COUNT,
+        sounds::STEPS,
         frames * 4
     );
 }

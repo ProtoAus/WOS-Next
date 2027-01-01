@@ -8,31 +8,72 @@ use super::{
 use std::path::PathBuf;
 
 // Clip order is shared with audio.c. These are the only audio members read.
+const STEP_DIR: &str = "sound/player/footsteps/";
+const FAMILIES: [&str; 17] = [
+    "concrete",
+    "metal",
+    "metalgrate",
+    "duct",
+    "chainlink",
+    "wood",
+    "woodpanel",
+    "dirt",
+    "grass",
+    "gravel",
+    "mud",
+    "sand",
+    "snow",
+    "tile",
+    "slosh",
+    "wade",
+    "ladder",
+];
 const EFFECTS: [&str; 8] = [
-    "sound/player/footsteps/concrete1.wav",
-    "sound/player/footsteps/concrete2.wav",
-    "sound/player/footsteps/concrete3.wav",
-    "sound/player/footsteps/concrete4.wav",
     "sound/physics/concrete/concrete_impact_soft1.wav",
+    "sound/physics/metal/metal_solid_impact_soft1.wav",
+    "sound/physics/wood/wood_plank_impact_soft1.wav",
     "sound/physics/nearmiss/whoosh_large1.wav",
     "sound/physics/concrete/concrete_scrape_smooth_loop1.wav",
+    "sound/physics/metal/metal_box_scrape_smooth_loop1.wav",
+    "sound/physics/wood/wood_plank_scrape_smooth_loop1.wav",
     "sound/ambient/wind/wind_tunnel1.wav",
 ];
-pub(crate) const COUNT: usize = EFFECTS.len();
+pub(crate) const STEPS: usize = FAMILIES.len() * 4;
+pub(crate) const WHOOSH: usize = STEPS + 3;
+pub(crate) const SCRAPE: usize = WHOOSH + 1;
+pub(crate) const COUNT: usize = STEPS + EFFECTS.len();
+pub(crate) const AIR: usize = COUNT - 1;
 
-fn effect_index(root: PathBuf, game: usize) -> Option<Index> {
+fn paths() -> [String; COUNT] {
+    std::array::from_fn(|i| {
+        if i < STEPS {
+            format!("{STEP_DIR}{}{}.wav", FAMILIES[i / 4], i % 4 + 1)
+        } else {
+            EFFECTS[i - STEPS].to_owned()
+        }
+    })
+}
+
+fn effect_index(root: PathBuf, game: usize, paths: &[String; COUNT]) -> Option<Index> {
     if root.parent()?.is_symlink() {
         return None;
     }
     let mut index = Index::default();
     index
-        .vpk_selected(root, game, |name| EFFECTS.contains(&name))
+        .vpk_selected(root, game, |name| {
+            if name.starts_with(STEP_DIR) {
+                paths[..STEPS].iter().any(|path| path == name)
+            } else {
+                EFFECTS.contains(&name)
+            }
+        })
         .ok()?;
     Some(index)
 }
 
 pub(crate) fn load(mut decode: impl FnMut(usize, &[u8]) -> Option<Vec<f32>>) -> [Vec<f32>; COUNT] {
-    let mut bank: [Vec<f32>; COUNT] = Default::default();
+    let paths = paths();
+    let mut bank = std::array::from_fn(|_| Vec::new());
     // CS:S ships both its own effects and a companion HL2 sound archive.
     // Identify each installation by its existing Source 1 mount, not an OS path.
     for (mount, archive) in [
@@ -50,10 +91,10 @@ pub(crate) fn load(mut decode: impl FnMut(usize, &[u8]) -> Option<Vec<f32>>) -> 
             continue;
         };
         for dir in Libraries::get().games(game) {
-            let Some(index) = effect_index(dir.join(archive), id) else {
+            let Some(index) = effect_index(dir.join(archive), id, &paths) else {
                 continue;
             };
-            for (i, path) in EFFECTS.iter().enumerate() {
+            for (i, path) in paths.iter().enumerate() {
                 if bank[i].is_empty()
                     && let Ok(bytes) = index.read(path, 1 << 20)
                     && let Some(clip) = decode(i, &bytes)
@@ -72,6 +113,7 @@ pub(crate) fn load(mut decode: impl FnMut(usize, &[u8]) -> Option<Vec<f32>>) -> 
 #[test]
 fn vpk_audio_selection_is_exact_bounded_and_separate_from_rendering() {
     use std::{env, fs, process};
+    let paths = paths();
     let dir = env::temp_dir().join(format!("wosnext-effects-{}", process::id()));
     fs::create_dir(&dir).unwrap();
     let root = dir.join("test");
@@ -79,7 +121,12 @@ fn vpk_audio_selection_is_exact_bounded_and_separate_from_rendering() {
     // Synthetic VPK v1: preload two bytes, then read the rest inline. A
     // broken non-allowlisted WAV must not even trigger chunk validation.
     let mut tree = b"wav\0Sound/Player/Footsteps\0".to_vec();
-    for (name, size) in [("Concrete1", 2u32), ("concrete1_extra", u32::MAX)] {
+    for (name, size) in [
+        ("Concrete1", 2u32),
+        ("Ladder4", 2),
+        ("metal5", u32::MAX),
+        ("concrete1_extra", u32::MAX),
+    ] {
         tree.extend(name.as_bytes());
         tree.push(0);
         tree.extend(0u32.to_le_bytes());
@@ -97,13 +144,14 @@ fn vpk_audio_selection_is_exact_bounded_and_separate_from_rendering() {
     vpk.extend(tree);
     vpk.extend(b"cd");
     fs::write(&file, &vpk).unwrap();
-    let index = effect_index(root.clone(), 0).unwrap();
-    assert_eq!(index.entries.len(), 1);
-    assert_eq!(index.read(EFFECTS[0], 4).unwrap(), b"abcd");
-    assert!(index.read(EFFECTS[0], 3).is_err());
-    assert!(!super::wanted(EFFECTS[0]));
+    let index = effect_index(root.clone(), 0, &paths).unwrap();
+    assert_eq!(index.entries.len(), 2);
+    assert_eq!(index.read(&paths[STEPS - 1], 4).unwrap(), b"abcd");
+    assert_eq!(index.read(&paths[0], 4).unwrap(), b"abcd");
+    assert!(index.read(&paths[0], 3).is_err());
+    assert!(!super::wanted(&paths[0]));
     fs::write(&file, &vpk[..vpk.len() - 1]).unwrap();
-    assert!(effect_index(root, 0).is_none());
+    assert!(effect_index(root, 0, &paths).is_none());
     fs::remove_file(file).unwrap();
     fs::remove_dir(dir).unwrap();
 }

@@ -265,6 +265,12 @@ fn steep_surface_reports_entry_velocity_and_continuous_ramp() {
         &[[[-96., -96., 8.], [96., -96., 392.], [0., 96., 200.]]],
         &[],
     );
+    map.hulls
+        .platforms
+        .as_mut()
+        .unwrap()
+        .sounds
+        .fill(crate::material::Footing::Metal);
     let above = |p: Player| Player {
         pos: [0., 0., 233.],
         vel: [0., 0., -200.],
@@ -284,6 +290,10 @@ fn steep_surface_reports_entry_velocity_and_continuous_ramp() {
     assert_eq!((p.boarding, p.grounded), (1, 0));
     assert!(p.incoming[2] < -199. && p.normal[0] < -0.8);
     assert_eq!(map.ramp_normal, p.normal);
+    assert_eq!(
+        map.hulls.ramp_sound(&p, p.normal),
+        Some(crate::material::Footing::Metal)
+    );
     assert!(p.vel[0] < 0. && p.vel[2] > -200.);
     map.step(&mut p, command(), None);
     assert_eq!(p.normal, ZERO);

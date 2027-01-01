@@ -56,7 +56,7 @@ fn terrain_rotates_the_grid_and_uses_the_rendered_diagonals() {
         p[12..16].copy_from_slice(&distance.to_le_bytes());
     }
     let mut tris = Vec::new();
-    crate::scene::terrain(&f, 1, |t| tris.push(t)).unwrap();
+    crate::scene::terrain(&f, 1, |t, _, _| tris.push(t)).unwrap();
     // A power-1 grid is a fan: exactly one triangle per perimeter edge.
     // Check its topology independently of emission order and face winding.
     let rim = [
@@ -80,6 +80,27 @@ fn terrain_rotates_the_grid_and_uses_the_rendered_diagonals() {
 }
 
 #[test]
+fn terrain_passes_the_face_texinfo_and_dominant_blend_layer() {
+    let mut f = terrain_quad(1, 0, 1);
+    f.get_mut("7").unwrap()[10..12].copy_from_slice(&301_u16.to_le_bytes());
+    for vert in f.get_mut("33").unwrap()[20..]
+        .as_chunks_mut::<20>()
+        .0
+        .iter_mut()
+        .take(4)
+    {
+        vert[16..20].copy_from_slice(&255f32.to_le_bytes());
+    }
+    let mut layers = [0; 2];
+    crate::scene::terrain(&f, 1, |_, info, second| {
+        assert_eq!(info, 301);
+        layers[second as usize] += 1;
+    })
+    .unwrap();
+    assert_eq!(layers, [5, 3]);
+}
+
+#[test]
 fn terrain_hull_flags_are_not_legacy_min_tess_or_ray_flags() {
     // minTess bit 31 opts into flags. Bit 2 blocks hulls; bits 1 and 3
     // disable physics objects and rays, not the player's movement hull.
@@ -92,7 +113,10 @@ fn terrain_hull_flags_are_not_legacy_min_tess_or_ray_flags() {
         (0, 0x10000, 0x10001, 32),
     ] {
         let mut count = 0;
-        crate::scene::terrain(&terrain_quad(2, flags, contents), mask, |_| count += 1).unwrap();
+        crate::scene::terrain(&terrain_quad(2, flags, contents), mask, |_, _, _| {
+            count += 1
+        })
+        .unwrap();
         assert_eq!(
             count, expected,
             "flags {flags:#x}, contents {contents:#x}, mask {mask:#x}"
@@ -104,15 +128,17 @@ fn terrain_hull_flags_are_not_legacy_min_tess_or_ray_flags() {
 fn terrain_grid_power_limits_and_short_vertex_lump() {
     for power in 1..=5 {
         let mut count = 0usize;
-        crate::scene::terrain(&terrain_quad(power, 0, 1), 1, |_| count += 1).unwrap();
+        crate::scene::terrain(&terrain_quad(power, 0, 1), 1, |_, _, _| count += 1).unwrap();
         assert_eq!(count, 2usize << (2 * power));
     }
     for bad in [0, 6, 255] {
         let mut f = terrain_quad(1, 0, 1);
         f.get_mut("26").unwrap()[20] = bad;
-        let _ = crate::scene::terrain(&f, 1, |_| panic!("invalid power {bad} generated a contact"));
+        let _ = crate::scene::terrain(&f, 1, |_, _, _| {
+            panic!("invalid power {bad} generated a contact")
+        });
     }
     let mut f = terrain_quad(2, 0, 1);
     f.get_mut("33").unwrap().truncate(25 * 20); // firstVert=1 leaves only 24/25
-    assert!(crate::scene::terrain(&f, 1, |_| {}).is_err());
+    assert!(crate::scene::terrain(&f, 1, |_, _, _| {}).is_err());
 }

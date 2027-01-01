@@ -7,6 +7,7 @@ mod tests;
 use crate::{
     console::Console,
     course::Course,
+    material::Footing,
     mounts::sounds,
     play::{Cmd, Game, Player},
 };
@@ -19,7 +20,7 @@ struct Clip {
 }
 unsafe extern "C" {
     fn sound_open(clips: *const Clip, count: usize) -> *mut c_void;
-    fn sound_submit(sound: *mut c_void, gain: u8, speed: u8, cues: u16);
+    fn sound_submit(sound: *mut c_void, gain: u8, speed: u8, cues: u16, surfaces: u64);
     fn sound_close(sound: *mut c_void);
     fn SDL_GetKeyboardFocus() -> *mut c_void;
 }
@@ -51,9 +52,94 @@ struct Movement {
     side: i8,
     strafe_delay: f32,
     impact_delay: f32,
+    takeoff_sound: Footing,
+    land_sound: Footing,
+    step_sound: Footing,
+    board_sound: Footing,
+    impact_sound: Footing,
+    ramp_sound: Footing,
+    ramp_sample_in: f32,
 }
 
 impl Movement {
+    fn observe(&mut self, g: &Game) -> bool {
+        // A rewind clears pending bits inside tick, including a previous
+        // occurrence of a cue which is emitted again at the new position.
+        let prior = match self.last {
+            Some((n, _)) if n.checked_add(1) == Some(g.ticks) => self.pending,
+            _ => 0,
+        };
+        if !self.tick(g.ticks, &g.prev, &g.player, &g.cmd) {
+            return false;
+        }
+        self.contacts(g, self.pending & !prior);
+        true
+    }
+
+    /// Only query on real sound events, not every physics or display frame.
+    /// Bind a pending jump to the old floor before airborne motion can move
+    /// the rider onto a different material in this same render batch.
+    fn contacts(&mut self, g: &Game, emitted: u16) {
+        if !self.riding {
+            self.ramp_sample_in = 0.;
+        } else {
+            self.ramp_sample_in -= g.cmd.dt;
+        }
+        let sample_ramp = self.riding && (self.ramp_sample_in <= 0. || emitted & BOARD != 0);
+        if !sample_ramp && emitted & (STEP | TAKEOFF | LAND | IMPACT) == 0 {
+            return;
+        }
+        let map = g.scenery();
+        if emitted & (STEP | TAKEOFF | LAND) != 0 {
+            let p = if emitted & TAKEOFF != 0 {
+                &g.prev
+            } else {
+                &g.player
+            };
+            let surface = map.map(|h| h.foot_sound(p)).unwrap_or_default();
+            if emitted & TAKEOFF != 0 {
+                self.takeoff_sound = surface;
+            }
+            if emitted & LAND != 0 {
+                self.land_sound = surface;
+            }
+            if emitted & STEP != 0 {
+                self.step_sound = surface;
+            }
+        }
+        if emitted & IMPACT != 0 {
+            self.impact_sound = map
+                .map(|h| h.impact_sound(&g.prev, &g.player, g.cmd.dt))
+                .unwrap_or_default();
+        }
+        if sample_ramp {
+            // Follow changes on long rides but hold through tiny brush gaps.
+            self.ramp_sample_in = 0.08;
+            if let Some(surface) = map.and_then(|h| h.ramp_sound(&g.player, g.ramp_normal()?)) {
+                self.ramp_sound = surface;
+            } else if emitted & BOARD != 0 {
+                self.ramp_sound = Footing::default();
+            }
+            if emitted & BOARD != 0 {
+                self.board_sound = self.ramp_sound;
+            }
+        }
+    }
+    // Each pending sound owns its own byte, even if a stall batches a step,
+    // takeoff and a ramp transition into the same submission. See audio.c.
+    fn surfaces(&self) -> u64 {
+        u64::from_le_bytes([
+            self.takeoff_sound as u8,
+            self.land_sound as u8,
+            self.step_sound as u8,
+            self.impact_sound as u8,
+            self.board_sound as u8,
+            self.ramp_sound as u8,
+            0,
+            0,
+        ])
+    }
+
     fn foot(&mut self, cue: u16) {
         // A stride or hard landing followed by an immediate jump is one contact.
         if self.foot_delay <= 0. {
@@ -190,7 +276,7 @@ impl Audio {
 
     pub fn silence(&mut self) {
         self.movement = Movement::default();
-        unsafe { sound_submit(self.device.as_ptr(), 0, 0, 0) };
+        unsafe { sound_submit(self.device.as_ptr(), 0, 0, 0, 0) };
     }
 
     pub fn tick(&mut self, g: &Game, before: Option<(usize, bool)>) {
@@ -198,7 +284,7 @@ impl Audio {
             self.movement = Movement::default();
             return;
         }
-        if !self.movement.tick(g.ticks, &g.prev, &g.player, &g.cmd) {
+        if !self.movement.observe(g) {
             return;
         }
         if let (Some((prior, false)), Some((current, finished))) =
@@ -234,7 +320,7 @@ impl Audio {
         } else {
             (m.speed, m.pending | if m.riding { RIDING } else { 0 })
         };
-        unsafe { sound_submit(self.device.as_ptr(), gain, speed, cues) };
+        unsafe { sound_submit(self.device.as_ptr(), gain, speed, cues, m.surfaces()) };
         m.pending = 0;
     }
 }

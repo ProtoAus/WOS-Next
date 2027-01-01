@@ -3,9 +3,13 @@
 //! snapshot as rendering. No disk offsets, VM references or BSP tree walks
 //! survive into a frame. Queries use a balanced, stackless bounding tree.
 use super::*;
-use crate::pack::{Bytes, check};
+use crate::{
+    material::{Footing, Footings},
+    pack::{Bytes, check},
+};
 use std::array::from_fn;
 mod platforms;
+mod sound;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "box3d")]
@@ -100,6 +104,8 @@ pub(crate) struct Hulls {
     nodes: Vec<Node>,
     solids: Vec<Solid>,
     planes: Vec<Plane>,
+    // One byte per plane, separate so physics retains its compact plane stride.
+    sounds: Vec<Footing>,
     gold: Option<super::gold::Clip>,
     event_root: usize,
     platforms: Option<Box<Hulls>>,
@@ -110,11 +116,13 @@ pub(crate) struct Hulls {
 struct Rider {
     train: usize,
     shift: V,
+    contact_shift: V,
     hulls: Hulls,
 }
 
 pub(super) struct Builder<'a> {
     f: &'a Files,
+    surfaces: &'a Footings,
     nodes: Vec<u32>,
     leaves: Vec<u32>,
     brushes: Vec<u32>,
@@ -125,7 +133,7 @@ pub(super) struct Builder<'a> {
     hulls: Hulls,
 }
 impl<'a> Builder<'a> {
-    pub fn new(f: &'a Files) -> Result<Self> {
+    pub fn new(f: &'a Files, surfaces: &'a Footings) -> Result<Self> {
         let wide = crate::maps::wide(f);
         let side = if f.contains_key("@wide19") { 16 } else { 8 };
         let index = if f.contains_key("@wide17") { 4 } else { 2 };
@@ -141,6 +149,7 @@ impl<'a> Builder<'a> {
         count("19", side, 4 << 20)?;
         Ok(Self {
             f,
+            surfaces,
             side,
             index,
             pass: 0,
@@ -214,6 +223,18 @@ impl<'a> Builder<'a> {
                 }
             }
             self.hulls.planes.push(Plane { normal, dist });
+            let texinfo = if self.side == 16 {
+                side.u(4)?
+            } else {
+                side.h(2)?
+            };
+            self.hulls
+                .sounds
+                .push(if bevel || (self.side == 8 && texinfo == 0xffff) {
+                    Footing::default()
+                } else {
+                    self.surfaces.get(texinfo, false)
+                });
         }
         let end = self.hulls.planes.len();
         for i in 0..3 {
@@ -241,12 +262,14 @@ impl<'a> Builder<'a> {
                 let mut normal = ZERO;
                 normal[i] = sign as f32;
                 self.hulls.planes.push(Plane { normal, dist });
+                self.hulls.sounds.push(Footing::default());
             }
             if bounds.lo[i] > bounds.hi[i] {
                 // Contradictory parallel planes enclose the empty set (seen
                 // in compiled bevel debris). Never swap them or widen a
                 // zero-volume remnant into a wall with the player's hull.
                 self.hulls.planes.truncate(start);
+                self.hulls.sounds.truncate(start);
                 return Ok(());
             }
         }
@@ -323,6 +346,9 @@ impl<'a> Builder<'a> {
                 let planes = &batch.planes[piece.planes];
                 let planes = planes.iter().map(|&(normal, dist)| Plane { normal, dist });
                 self.hulls.planes.extend(planes);
+                self.hulls
+                    .sounds
+                    .resize(self.hulls.planes.len(), piece.sound);
                 self.hulls.solids.push(Solid {
                     bounds: Bounds {
                         lo: piece.lo,
@@ -374,6 +400,7 @@ pub(super) struct Hit {
     pub contents: i32,
     pub stuck: bool,
     pub all_solid: bool,
+    pub(super) sound: Footing,
 }
 impl Default for Hit {
     fn default() -> Self {
@@ -385,6 +412,7 @@ impl Default for Hit {
             contents: 0,
             stuck: false,
             all_solid: false,
+            sound: Footing::default(),
         }
     }
 }
@@ -437,6 +465,15 @@ impl Hulls {
         &'a self,
         bounds: Bounds,
         events: bool,
+        visit: impl FnMut(&'a Solid, &'a [Plane]),
+    ) {
+        self.visit(bounds, events, &mut Budget::<false>(0), visit);
+    }
+    fn visit<'a, const AUDIO: bool>(
+        &'a self,
+        bounds: Bounds,
+        events: bool,
+        budget: &mut Budget<AUDIO>,
         mut visit: impl FnMut(&'a Solid, &'a [Plane]),
     ) {
         let (mut i, end) = if events {
@@ -444,7 +481,7 @@ impl Hulls {
         } else {
             (0, self.event_root)
         };
-        while i < end {
+        while i < end && budget.take(1) {
             let node = &self.nodes[i];
             if !bounds.overlaps(node.bounds) {
                 i = node.skip;
@@ -452,24 +489,34 @@ impl Hulls {
             }
             for b in &self.solids[node.first..node.first + node.count] {
                 if bounds.overlaps(b.bounds) {
+                    if !budget.take(b.end - b.start) {
+                        return;
+                    }
                     visit(b, &self.planes[b.start..b.end]);
                 }
             }
             i += 1;
         }
     }
-    pub(super) fn add_rider(&mut self, f: &Files, e: &Entity, train: usize) -> Result<()> {
+    pub(super) fn add_rider(
+        &mut self,
+        f: &Files,
+        e: &Entity,
+        train: usize,
+        surfaces: &Footings,
+    ) -> Result<()> {
         let id = field(e, "model").strip_prefix('*').map(str::parse);
         if let Some(Ok(id)) = id
             && field(e, "solidity") != "1"
             && field(e, "StartDisabled") != "1"
         {
-            let mut builder = Builder::new(f)?;
+            let mut builder = Builder::new(f, surfaces)?;
             builder.model(id, vector(e, "origin").unwrap_or(ZERO), None)?;
             if !builder.hulls.solids.is_empty() {
                 self.riders.push(Rider {
                     train,
                     shift: ZERO,
+                    contact_shift: ZERO,
                     hulls: builder.finish()?,
                 });
             }
@@ -477,11 +524,21 @@ impl Hulls {
         Ok(())
     }
     pub(super) fn ride(&mut self, trains: impl Iterator<Item = (usize, V)>) {
+        self.position_trains(trains, false);
+    }
+    // Audio observes the completed tick. Keep the transform used in movement,
+    // not the one that logic just advanced to for the next tick.
+    pub(super) fn position_trains(
+        &mut self,
+        trains: impl Iterator<Item = (usize, V)>,
+        moved: bool,
+    ) {
         if self.riders.is_empty() {
             return;
         }
         for (train, shift) in trains {
             for r in self.riders.iter_mut().filter(|r| r.train == train) {
+                r.contact_shift = if moved { r.shift } else { shift };
                 r.shift = shift;
             }
         }
@@ -517,17 +574,29 @@ impl Hulls {
     }
     // The mover can ask for a full hull, a single foot quadrant, or a point.
     pub(super) fn sweep(&self, a: V, b: V, lo: V, hi: V, ladder: bool) -> Hit {
+        self.sweep_with(a, b, Bounds { lo, hi }, ladder, &mut Budget::<false>(0))
+    }
+    fn sweep_with<const AUDIO: bool>(
+        &self,
+        a: V,
+        b: V,
+        hull: Bounds,
+        ladder: bool,
+        budget: &mut Budget<AUDIO>,
+    ) -> Hit {
         let mut hit = Hit::default();
         if let Some(gold) = &self.gold {
-            return gold.trace(a, b, hi[2], hit);
+            if AUDIO {
+                return hit;
+            } // No Source materials on legacy hulls.
+            return gold.trace(a, b, hull.hi[2], hit);
         }
-        let hull = Bounds { lo, hi };
         let bounds = hull.sweep(a, b);
         if let Some(platforms) = &self.platforms {
-            platforms.floor_trace(hull, a, b, &mut hit);
+            platforms.floor_trace(hull, a, b, &mut hit, budget);
         }
         let mask = if ladder { SOLID | LADDER } else { SOLID };
-        self.query(bounds, false, |solid, planes| {
+        self.visit(bounds, false, budget, |solid, planes| {
             if solid.contents & mask == 0 || hit.all_solid {
                 return;
             }
@@ -537,7 +606,8 @@ impl Hulls {
             let mut distance = 0.;
             let mut inside = true;
             let mut ends_inside = true;
-            for plane in planes {
+            let mut side = 0;
+            for (index, plane) in planes.iter().enumerate() {
                 let n = plane.normal;
                 let d = plane.expanded(hull);
                 let (x, y) = (dot(a, n) - d, dot(b, n) - d);
@@ -561,6 +631,7 @@ impl Hulls {
                         };
                         normal = n;
                         distance = plane.dist;
+                        side = index;
                     }
                 } else {
                     ends_inside = false;
@@ -590,15 +661,27 @@ impl Hulls {
                 hit.normal = normal;
                 hit.distance = distance;
                 hit.contents = solid.contents;
+                if AUDIO {
+                    hit.sound = self.sounds[solid.start + side];
+                }
             }
         });
         for r in &self.riders {
+            if !budget.take(1) {
+                break;
+            }
+            let shift = if AUDIO { r.contact_shift } else { r.shift };
             let other = r
                 .hulls
-                .sweep(sub(a, r.shift), sub(b, r.shift), lo, hi, ladder);
-            hit.nearer(other, r.shift);
+                .sweep_with(sub(a, shift), sub(b, shift), hull, ladder, budget);
+            hit.nearer(other, shift);
         }
-        hit
+        // A closer support might still be in the unvisited subtree.
+        if AUDIO && budget.0 == 0 {
+            Hit::default()
+        } else {
+            hit
+        }
     }
     pub fn events(&self, pos: V, height: f32, indices: &mut Vec<usize>) {
         indices.clear();
@@ -613,6 +696,18 @@ impl Hulls {
         });
         indices.sort_unstable();
         indices.dedup();
+    }
+}
+/// Audio cannot stall a tick on thousands of overlapping solids. Physics
+/// and renderer traversals compile without the limit or material reads.
+struct Budget<const AUDIO: bool>(usize);
+impl<const AUDIO: bool> Budget<AUDIO> {
+    fn take(&mut self, work: usize) -> bool {
+        if !AUDIO {
+            return true;
+        }
+        self.0 = self.0.saturating_sub(work);
+        self.0 != 0
     }
 }
 impl Plane {

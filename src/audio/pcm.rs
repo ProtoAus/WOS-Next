@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Fixed-rate mono bank. Decode only the uncompressed PCM used by the selected
 //! Source effects. No codec, sample conversion or loop stitching in the mixer.
-use crate::pack::{Bytes, Result, check};
+use crate::{
+    mounts::sounds::{AIR, SCRAPE, STEPS, WHOOSH},
+    pack::{Bytes, Result, check},
+};
 
 const RATE: usize = 48_000;
-const SWISH: usize = 5;
-const FIRST_LOOP: usize = 6;
 
-fn pcm(bytes: &[u8], seconds: usize) -> Result<Vec<f32>> {
+fn pcm(bytes: &[u8], seconds: usize, limit: usize) -> Result<Vec<f32>> {
     check(
         bytes.starts_with(b"RIFF") && bytes.span(8, 4)? == b"WAVE",
         "WAV header",
@@ -60,6 +61,7 @@ fn pcm(bytes: &[u8], seconds: usize) -> Result<Vec<f32>> {
         }
     };
     let len = (frames as u64 * RATE as u64 / rate as u64) as usize;
+    let len = len.min(limit);
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
         let phase = i as u64 * rate as u64;
@@ -71,10 +73,19 @@ fn pcm(bytes: &[u8], seconds: usize) -> Result<Vec<f32>> {
     Ok(out)
 }
 
-// Six one-shots <= 2 s, two loops <= 6 s: < 5 MiB of decoded samples.
+// At most 300 ms per step, 500 ms per impact, 200 ms for the whoosh,
+// 2 s per scrape and 6 s for wind: under 6.5 MiB for all 76 effects.
 pub(super) fn decode(slot: usize, bytes: &[u8]) -> Option<Vec<f32>> {
-    let looping = slot >= FIRST_LOOP;
-    let mut out = pcm(bytes, if looping { 6 } else { 2 }).ok()?;
+    let limit = match slot {
+        0..STEPS => RATE * 3 / 10,
+        STEPS..WHOOSH => RATE / 2,
+        WHOOSH => RATE * 2, // crop after skipping the run-in
+        SCRAPE..AIR => RATE * 2,
+        AIR => RATE * 6,
+        _ => return None,
+    };
+    let looping = slot >= SCRAPE;
+    let mut out = pcm(bytes, if looping { 6 } else { 2 }, limit).ok()?;
     if looping {
         // Blend the tail into the first 20 ms, then start after that overlap.
         let n = (RATE / 50).min(out.len() / 4);
@@ -85,17 +96,29 @@ pub(super) fn decode(slot: usize, bytes: &[u8]) -> Option<Vec<f32>> {
         }
         out.drain(..n);
     } else {
-        if slot == SWISH {
+        if slot == WHOOSH {
             // A direction change needs just the close pass, not the long run-in.
             out.drain(..(RATE * 3 / 10).min(out.len() / 4));
             out.truncate(RATE / 5);
+            out.shrink_to_fit();
         }
-        let n = (if slot == SWISH { RATE / 20 } else { RATE / 500 }).min(out.len() / 2);
-        let last = out.len() - 1;
-        for i in 0..n {
-            let t = i as f32 / n as f32;
-            out[i] *= t;
-            out[last - i] *= t;
+        let attack = (if slot == WHOOSH {
+            RATE / 20
+        } else {
+            RATE / 500
+        })
+        .min(out.len() / 2);
+        // Keep the transient, but fade any clipped-off footstep/impact tail.
+        let tail = if out.len() == limit {
+            RATE / 50
+        } else {
+            attack
+        };
+        for (i, sample) in out.iter_mut().take(attack).enumerate() {
+            *sample *= i as f32 / attack as f32;
+        }
+        for (i, sample) in out.iter_mut().rev().take(tail).enumerate() {
+            *sample *= i as f32 / tail as f32;
         }
     }
     Some(out)

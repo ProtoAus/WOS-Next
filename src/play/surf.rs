@@ -140,6 +140,11 @@ impl Surf {
     fn geometry(files: &Files, ents: &[Entity]) -> Result<(Hulls, Logic, Vec<Trigger>, Vec<Door>)> {
         let legacy = crate::maps::version(files) == 30;
         let (logic, mut deeds) = Logic::read(ents);
+        let surfaces = if legacy {
+            Default::default()
+        } else {
+            crate::material::Footings::compile(files)
+        };
         let (mut hulls, events, doors) = if legacy {
             (
                 Hulls::from_gold(gold::Clip::read(files, ents)?),
@@ -147,7 +152,7 @@ impl Surf {
                 vec![],
             )
         } else {
-            let mut builder = Builder::new(files)?;
+            let mut builder = Builder::new(files, &surfaces)?;
             builder.model(0, ZERO, None)?;
             let riders = logic.riders(ents);
             let moving: Vec<_> = riders.iter().map(|r| r.0).collect();
@@ -155,13 +160,17 @@ impl Surf {
             builder.props();
             let mut hulls = builder.finish()?;
             for (at, train) in riders {
-                hulls.add_rider(files, &ents[at], train)?;
+                hulls.add_rider(files, &ents[at], train, &surfaces)?;
             }
             hulls.ride(logic.trains(1.));
             (hulls, events, doors)
         };
         if !legacy {
-            hulls.add_platforms(files, spawn::needs_platforms(&hulls, ents, &events))?;
+            hulls.add_platforms(
+                files,
+                spawn::needs_platforms(&hulls, ents, &events),
+                &surfaces,
+            )?;
         }
         Ok((hulls, logic, events, doors))
     }
@@ -216,7 +225,7 @@ impl Surf {
         let height = if p.ducked == 0 { STAND } else { DUCK };
         self.triggers(from, p, height, &c);
         self.logic.tick(c.dt, p.pos);
-        self.hulls.ride(self.logic.trains(1.));
+        self.hulls.position_trains(self.logic.trains(1.), true);
         jumped
     }
 }

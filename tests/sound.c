@@ -9,18 +9,18 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { CLIPS = 8 };
+enum { STEPS = 17 * 4, HIT = STEPS, WHOOSH = HIT + 3, SCRAPE, AIR = SCRAPE + 3, CLIPS };
 typedef struct Sound Sound;
 typedef struct { const float *samples; size_t frames; } Clip;
 Sound *sound_open(const Clip *, size_t);
-void sound_submit(Sound *, uint8_t, uint8_t, uint16_t);
+void sound_submit(Sound *, uint8_t, uint8_t, uint16_t, uint64_t);
 void sound_close(Sound *);
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "sound:%d: %s (%s)\n", __LINE__, #x, SDL_GetError()); exit(1); } } while (0)
 
 // The niced mixer can start late on a busy machine. Advance on actual disk
 // driver frames, not just elapsed wall time on the submitting thread.
-static void wait_audio(const char *path, SDL_AudioSpec spec, unsigned ms) {
+static uint64_t wait_audio(const char *path, SDL_AudioSpec spec, unsigned ms) {
     SDL_PathInfo info;
     CHECK(SDL_GetPathInfo(path, &info));
     uint64_t target = info.size + SDL_AUDIO_FRAMESIZE(spec) * (uint64_t)spec.freq * ms / 1000;
@@ -29,6 +29,15 @@ static void wait_audio(const char *path, SDL_AudioSpec spec, unsigned ms) {
         SDL_Delay(4);
         CHECK(SDL_GetTicks() < deadline && SDL_GetPathInfo(path, &info));
     } while (info.size < target);
+    return info.size / SDL_AUDIO_FRAMESIZE(spec);
+}
+
+static bool read_frame(FILE *file, SDL_AudioSpec spec, float sample[2]) {
+    if (spec.format == SDL_AUDIO_F32) return fread(sample, 2 * sizeof(float), 1, file) == 1;
+    int16_t raw[2];
+    if (fread(raw, sizeof(raw), 1, file) != 1) return false;
+    for (int j = 0; j < 2; ++j) sample[j] = raw[j] / 32768.f;
+    return true;
 }
 
 static void capture(const char *path, uint8_t speed, uint16_t mask, const Clip *bank) {
@@ -38,21 +47,24 @@ static void capture(const char *path, uint8_t speed, uint16_t mask, const Clip *
     CHECK(SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL));
     CHECK(spec.channels == 2 && (spec.format == SDL_AUDIO_F32 || spec.format == SDL_AUDIO_S16));
     wait_audio(path, spec, 80);
-    sound_submit(s, 255, speed, mask);
+    // Missing wood families must fall back to concrete, then to synthesis.
+    // An explicitly silent surface should not mute unrelated cues.
+    uint64_t surfaces = (mask & (1 | 2 | 4 | 256 | 512 | 4096)) ? 0x050505050505ull : UINT64_MAX;
+    sound_submit(s, 255, speed, mask, surfaces);
     bool crash = mask == 64 || mask == 128;
     if (crash) {
         wait_audio(path, spec, 550); // let all three pulses and the clinks finish
-        sound_submit(s, 255, speed, mask);
+        sound_submit(s, 255, speed, mask, surfaces);
     }
     wait_audio(path, spec, 140);
     if (mask == 4096) {
-        sound_submit(s, 255, 0, 0); // ramp level must fall even without a mute
+        sound_submit(s, 255, 0, 0, 0); // ramp level must fall even without a mute
         wait_audio(path, spec, 280);
     }
     // Muting must suppress both a fresh cue and a previous envelope/wind.
-    sound_submit(s, 0, 255, 0x1fff);
+    sound_submit(s, 0, 255, 0x1fff, 0x010105);
     wait_audio(path, spec, 60);
-    sound_submit(s, 255, 0, 0); // don't resume the cancelled third pulse
+    sound_submit(s, 255, 0, 0, 0); // don't resume the cancelled third pulse
     wait_audio(path, spec, 160);
     sound_close(s);
     CHECK(!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO));
@@ -64,13 +76,7 @@ static void capture(const char *path, uint8_t speed, uint16_t mask, const Clip *
     float attack[256], variation = 0, peak = 0, prev = 0, snap[3] = {0};
     for (;;) {
         float sample[2];
-        if (spec.format == SDL_AUDIO_F32) {
-            if (fread(sample, sizeof(sample), 1, file) != 1) break;
-        } else {
-            int16_t raw[2];
-            if (fread(raw, sizeof(raw), 1, file) != 1) break;
-            for (int j = 0; j < 2; ++j) sample[j] = raw[j] / 32768.f;
-        }
+        if (!read_frame(file, spec, sample)) break;
         for (int j = 0; j < 2; ++j) CHECK(isfinite(sample[j]) && fabsf(sample[j]) < .951f);
         if (fabsf(sample[0]) + fabsf(sample[1]) > .0002f) {
             if (first == SIZE_MAX) first = frames;
@@ -126,6 +132,78 @@ static void capture(const char *path, uint8_t speed, uint16_t mask, const Clip *
     }
 }
 
+// Give each mounted slot a unique constant amplitude. Measure an entire
+// one-shot's area, so submits split across callbacks still give the same sum.
+static void surface_cues(const char *path) {
+    static float markers[CLIPS][960];
+    Clip bank[CLIPS];
+    for (int i = 0; i < CLIPS; ++i) {
+        for (int j = 0; j < 960; ++j) markers[i][j] = (i + 1) * .01f;
+        bank[i] = (Clip){markers[i], 960};
+    }
+    // Switch from a long negative loop to a one-sample positive one. Reusing
+    // the old cursor here would immediately read outside the new buffer.
+    static float metal[48000];
+    static const float wood[] = {.75f};
+    for (size_t i = 0; i < SDL_arraysize(metal); ++i) metal[i] = -.5f;
+    bank[SCRAPE + 1] = (Clip){metal, SDL_arraysize(metal)};
+    bank[SCRAPE + 2] = (Clip){wood, 1};
+    Sound *s = sound_open(bank, CLIPS);
+    CHECK(s && !strcmp(SDL_GetCurrentAudioDriver(), "disk"));
+    SDL_AudioSpec spec;
+    CHECK(SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL));
+    CHECK(spec.channels == 2 && (spec.format == SDL_AUDIO_F32 || spec.format == SDL_AUDIO_S16));
+    wait_audio(path, spec, 80);
+    struct { uint64_t end; float level; } shots[STEPS + 3];
+    for (int i = 0; i < STEPS; ++i) {
+        sound_submit(s, 255, 0, 256, (i / 4) << 16);
+        sound_submit(s, 255, 0, 0, UINT64_MAX); // no new contact
+        shots[i].end = wait_audio(path, spec, 70);
+        shots[i].level = .8f * markers[i][0];
+    }
+    sound_submit(s, 255, 0, 1 | 2 | 4 | 512, 0x0602000105ull);
+    sound_submit(s, 255, 0, 4096, 255ull << 40); // a silent ride must not replace BOARD
+    shots[STEPS].end = wait_audio(path, spec, 100);
+    shots[STEPS].level = .38f * markers[20][0] + .95f * markers[4][0] +
+                         .2f * markers[HIT + 2][0] + .52f * markers[HIT + 1][0];
+    // Invalid bytes (even the internal silent code) mean concrete, not silence.
+    sound_submit(s, 128, 0, 256 | 512 | 4, 0xfe1f110000ull);
+    shots[STEPS + 1].end = wait_audio(path, spec, 100);
+    shots[STEPS + 1].level = (.8f * markers[0][0] + .72f * markers[HIT][0]) * 128 / 255;
+    sound_submit(s, 255, 0, 1 | 2 | 4 | 256 | 512 | 4096, UINT64_MAX);
+    shots[STEPS + 2].end = wait_audio(path, spec, 100);
+    shots[STEPS + 2].level = 0;
+
+    const unsigned surfaces[] = {16, 5, 255, 31};
+    const float levels[] = {-.5f, .75f, 0, markers[SCRAPE][0]};
+    uint64_t ends[SDL_arraysize(surfaces)];
+    for (size_t i = 0; i < SDL_arraysize(surfaces); ++i) {
+        sound_submit(s, 255, 0, 4096, (uint64_t)surfaces[i] << 40);
+        ends[i] = wait_audio(path, spec, 150);
+    }
+    sound_close(s);
+    FILE *file = fopen(path, "rb");
+    CHECK(file);
+    uint64_t frame = 0;
+    float sample[2];
+    for (size_t i = 0; i < SDL_arraysize(shots); ++i) {
+        double sum = 0;
+        for (; frame < shots[i].end; ++frame) {
+            CHECK(read_frame(file, spec, sample) && sample[0] == sample[1]);
+            sum += sample[0];
+        }
+        CHECK(fabs(sum * 50 / spec.freq - shots[i].level) < .0005);
+    }
+    for (size_t i = 0; i < SDL_arraysize(ends); ++i) {
+        for (; frame < ends[i]; ++frame) {
+            CHECK(read_frame(file, spec, sample));
+            if (ends[i] - frame <= (unsigned)spec.freq / 100)
+                CHECK(fabsf(sample[0] - levels[i] * .09f) < .001f);
+        }
+    }
+    CHECK(!fclose(file) && !unlink(path));
+}
+
 int main(void) {
     const char *dir = getenv("TMPDIR");
     char temp[1024], path[sizeof temp + 8];
@@ -136,6 +214,7 @@ int main(void) {
     CHECK(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DISK_OUTPUT_FILE, path, SDL_HINT_OVERRIDE));
     CHECK(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DISK_TIMESCALE, "1", SDL_HINT_OVERRIDE));
     sound_close(NULL);
+    surface_cues(path);
     capture(path, 0, 0, NULL);
     for (int bit = 0; bit < 13; ++bit) capture(path, 0, 1u << bit, NULL);
     capture(path, 255, 0, NULL);
@@ -152,13 +231,12 @@ int main(void) {
     capture(path, 0, 1, bank);
     capture(path, 0, 2, bank);
     capture(path, 0, 256, bank);
-    for (size_t i = 4; i < SDL_arraysize(bank); ++i)
-        bank[i] = bank[3];
+    bank[HIT] = bank[WHOOSH] = bank[SCRAPE] = bank[AIR] = bank[3];
     capture(path, 0, 4, bank);
     for (int bit = 9; bit < 13; ++bit) capture(path, 0, 1u << bit, bank);
     capture(path, 255, 0, bank);
     CHECK(!rmdir(temp));
     SDL_Quit();
-    puts("PASS SDL disk: synth + PCM cues, crashes and arcs, panned strafe, ramp and wind loops, mute and reopen");
+    puts("PASS SDL disk: 68 steps, merged contacts, surface loops + silence, synth + PCM cues, crashes and arcs, panned strafe, ramp and wind loops, mute and reopen");
     return 0;
 }

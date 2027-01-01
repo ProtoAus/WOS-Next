@@ -7,6 +7,7 @@ pub(crate) struct Piece {
     pub lo: V,
     pub hi: V,
     pub planes: std::ops::Range<usize>,
+    pub sound: Footing,
 }
 #[derive(Default)]
 pub(crate) struct Pieces {
@@ -90,7 +91,7 @@ impl Pieces {
     /// All faces, the box around them, and planes along the edges. With these
     /// a box that slides past an edge does not catch on empty space: together
     /// they bound exactly where its centre cannot be.
-    fn place(&mut self, hull: &Hull, place: &crowd::Place, points: &mut Vec<V>) {
+    fn place(&mut self, hull: &Hull, place: &crowd::Place, points: &mut Vec<V>, sound: Footing) {
         points.clear();
         points.extend(hull.points.iter().map(|&p| place.apply(p)));
         let far = |n: V| points.iter().map(|&p| dot(n, p)).fold(f32::MIN, f32::max);
@@ -156,6 +157,7 @@ impl Pieces {
             lo,
             hi,
             planes: start..self.planes.len(),
+            sound,
         });
     }
 }
@@ -179,8 +181,9 @@ pub(crate) fn pieces(f: &Files) -> Result<Vec<Pieces>> {
             hulls(phy)
                 .inspect_err(|e| eprintln!("{name} is not solid: {e}"))
                 .ok()
+                .map(|hulls| (hulls, Footing::model(f, name)))
         });
-        if let Some(hulls) = hulls {
+        if let Some((hulls, _)) = hulls {
             total += hulls.len();
             check(total <= MOST, "too many solid pieces of props")?;
             let size = prop_scale(p, table.version)?;
@@ -195,8 +198,10 @@ pub(crate) fn pieces(f: &Files) -> Result<Vec<Pieces>> {
     loading::batches(workers, jobs, |(out, placed)| {
         let mut points = vec![];
         for (name, place) in placed {
-            for hull in models[name].iter().flatten() {
-                out.place(hull, place, &mut points);
+            if let Some((hulls, sound)) = &models[name] {
+                for hull in hulls {
+                    out.place(hull, place, &mut points, *sound);
+                }
             }
         }
         Ok(())
@@ -288,7 +293,7 @@ mod tests {
         };
         let mut out = Pieces::default();
         let here = crowd::Place::new([0.; 3], [0.; 3], [1.; 3]);
-        out.place(&sheet, &here, &mut vec![]);
+        out.place(&sheet, &here, &mut vec![], Footing::Wood);
         let planes = &out.planes[out.list[0].planes.clone()];
         assert!(planes.contains(&([0., 0., 1.], 8.)));
         assert!(planes.contains(&([0., 0., -1.], -8.)));
@@ -316,15 +321,31 @@ mod tests {
     fn a_straight_box_needs_six_planes_and_a_turned_one_its_edges() {
         let mut out = Pieces::default();
         let place = |angles, size| crowd::Place::new([100., 0., 8.], angles, size);
-        out.place(&cube(16.), &place([0.; 3], [2., 1., 1.]), &mut vec![]);
+        out.place(
+            &cube(16.),
+            &place([0.; 3], [2., 1., 1.]),
+            &mut vec![],
+            Footing::Metal,
+        );
+        assert_eq!(out.list[0].sound, Footing::Metal);
         assert_eq!(out.list[0].planes.len(), 6);
         assert_eq!(out.list[0].lo, [68., -16., -8.]);
         assert_eq!(out.list[0].hi, [132., 16., 24.]);
-        out.place(&cube(16.), &place([0., 45., 0.], [1.; 3]), &mut vec![]);
+        out.place(
+            &cube(16.),
+            &place([0., 45., 0.], [1.; 3]),
+            &mut vec![],
+            Footing::Metal,
+        );
         // Upright sides, and the box around them.
         assert_eq!(out.list[1].planes.len(), 10);
         assert!((out.list[1].hi[0] - 100. - 16. * 2f32.sqrt()).abs() < 1e-3);
-        out.place(&cube(16.), &place([20., 30., 10.], [1.; 3]), &mut vec![]);
+        out.place(
+            &cube(16.),
+            &place([20., 30., 10.], [1.; 3]),
+            &mut vec![],
+            Footing::Metal,
+        );
         // No plane may cut off a corner, and each must touch one.
         let piece = &out.list[2];
         assert!(piece.planes.len() > 12);

@@ -527,7 +527,7 @@ impl<'a> PropTable<'a> {
 /// Fallback for courses built from solid models instead of world brushes.
 /// Reuse the checked render decoder. Group instances so fallback collision
 /// decodes each model at most once, with its own triangle budget.
-pub(crate) fn platforms(f: &Files, mut emit: impl FnMut([V; 3])) -> Result<()> {
+pub(crate) fn platforms(f: &Files, mut emit: impl FnMut([V; 3], Footing)) -> Result<()> {
     let table = PropTable::read(f)?;
     let mut groups = BTreeMap::new();
     for p in table.iter() {
@@ -543,6 +543,7 @@ pub(crate) fn platforms(f: &Files, mut emit: impl FnMut([V; 3])) -> Result<()> {
         let Ok(meshes) = model(f, &name, &mut vec![]) else {
             continue;
         };
+        let sound = Footing::model(f, &name);
         for p in instances {
             let origin = p.vec3(0)?;
             let rot = world::rotation(p.vec3(12)?);
@@ -554,10 +555,13 @@ pub(crate) fn platforms(f: &Files, mut emit: impl FnMut([V; 3])) -> Result<()> {
                 }
                 triangle_budget -= tris.len();
                 for tri in tris {
-                    emit(tri.map(|i| {
-                        let pos = mesh.verts[i as usize].pos;
-                        add(origin, rot(from_fn(|k| pos[k] * factors[k])))
-                    }));
+                    emit(
+                        tri.map(|i| {
+                            let pos = mesh.verts[i as usize].pos;
+                            add(origin, rot(from_fn(|k| pos[k] * factors[k])))
+                        }),
+                        sound,
+                    );
                 }
             }
         }

@@ -69,7 +69,11 @@ impl<'a> Grid<'a> {
     }
 }
 
-pub(crate) fn terrain(f: &Files, block: usize, mut emit: impl FnMut([V; 3])) -> Result<()> {
+pub(crate) fn terrain(
+    f: &Files,
+    block: usize,
+    mut emit: impl FnMut([V; 3], usize, bool),
+) -> Result<()> {
     if f.get("26").is_none_or(Vec::is_empty) {
         return Ok(());
     }
@@ -98,17 +102,21 @@ pub(crate) fn terrain(f: &Files, block: usize, mut emit: impl FnMut([V; 3])) -> 
             break;
         }
         remaining -= 2 * n * n;
+        let texinfo = face.h(10)?;
         points.clear();
         for y in 0..=n {
             for x in 0..=n {
-                let (base, delta, _, _) = grid.sample(x, y)?;
-                points.push(add(base, delta));
+                let (base, delta, blend, _) = grid.sample(x, y)?;
+                points.push((add(base, delta), blend));
             }
         }
         for y in 0..n {
             for x in 0..n {
                 for tri in grid.cell(x, y).as_chunks::<3>().0 {
-                    emit(tri.map(|v| points[v as usize]));
+                    let samples = tri.map(|v| points[v as usize]);
+                    // Pick the dominant layer at this collision triangle's centre.
+                    let secondary = samples.iter().map(|p| p.1).sum::<f32>() > 1.5;
+                    emit(samples.map(|p| p.0), texinfo, secondary);
                 }
             }
         }
