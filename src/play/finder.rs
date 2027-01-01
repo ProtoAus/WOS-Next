@@ -1,34 +1,111 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Ephemeral coaching. This lives on the map's Game, outside saves, records,
-//! history and the live timer. Finding a line never moves the player.
+//! Ephemeral coaching. Nothing here injects a command into the player's run.
+mod camera;
 mod job;
-use super::Game;
+#[cfg(test)]
+mod tests;
+use super::{Game, watch::Camera};
 use crate::console::Console;
+pub use camera::Mode;
 use wosnext::{
     Result, check,
     commands::Map,
     labfeed::{Batch, Phase},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Main,
+    Stage(usize),
+    Bonus(usize),
+}
+impl Target {
+    pub fn leg(self) -> (usize, usize) {
+        match self {
+            Self::Main => (0, 0),
+            Self::Stage(n) => (0, n),
+            Self::Bonus(n) => (n, 0),
+        }
+    }
+    pub fn token(self) -> String {
+        match self {
+            Self::Main => "main".into(),
+            Self::Stage(n) => n.to_string(),
+            Self::Bonus(n) => format!("b{n}"),
+        }
+    }
+    pub fn label(self) -> String {
+        match self {
+            Self::Main => "Main".into(),
+            Self::Stage(n) => format!("Stage {n}"),
+            Self::Bonus(n) => format!("Bonus {n}"),
+        }
+    }
+    fn parse(arg: &str, staged: bool, (track, now): (usize, usize)) -> Result<Self> {
+        let index = |s: &str| {
+            s.parse::<usize>()
+                .ok()
+                .filter(|&i| i > 0)
+                .ok_or("Expected a positive route number.")
+        };
+        Ok(match arg {
+            "main" => Self::Main,
+            "" if track != 0 => Self::Bonus(track),
+            "" if staged => Self::Stage(now),
+            "" => Self::Main,
+            _ if arg.starts_with('b') => {
+                Self::Bonus(index(arg.strip_prefix("bonus ").unwrap_or(&arg[1..]))?)
+            }
+            _ => match index(arg.strip_prefix("stage ").unwrap_or(arg))? {
+                1 if !staged => Self::Main,
+                n => Self::Stage(n),
+            },
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Finder {
     job: Option<job::Job>,
-    pub stage: usize,
+    pub target: Option<Target>,
     pub frame: Option<Batch>,
+    pub camera: Mode,
+    free: Option<Camera>,
+    spectator: Option<Camera>,
+    pub(crate) avatar: crate::rider::Guide,
     pub cursor: f32,
     pub paused: bool,
     pub slow: bool,
     last: Option<f32>,
 }
-
 impl Finder {
     pub fn active(&self) -> bool {
-        self.stage != 0
+        self.target.is_some()
     }
     pub fn searching(&self) -> bool {
         self.job.is_some()
     }
+    pub fn show_line(&mut self, target: Target, batch: Batch) {
+        *self = Self {
+            target: Some(target),
+            camera: Mode::Chase,
+            frame: Some(batch),
+            ..Self::default()
+        };
+    }
     fn control(&mut self, arg: &str) -> Result<()> {
+        if let Some(name) = arg.strip_prefix("camera ") {
+            let camera = if name == "next" {
+                self.camera.next()
+            } else {
+                Mode::ALL
+                    .into_iter()
+                    .find(|m| m.id() == name)
+                    .ok_or("Use surfline camera player|first|chase|start|free|next")?
+            };
+            self.set_camera(camera);
+            return Ok(());
+        }
         check(
             self.frame.as_ref().is_some_and(Batch::final_line),
             "Wait for a line first.",
@@ -40,7 +117,12 @@ impl Finder {
                 self.paused = false;
                 self.cursor = 0.;
             }
-            _ => unreachable!(),
+            "back" | "step" => {
+                self.paused = true;
+                self.cursor = (self.cursor.floor() + if arg == "step" { 1. } else { -1. })
+                    .clamp(0., (self.frame.as_ref().unwrap().lead.len() - 1) as f32);
+            }
+            _ => return Err("Unknown playback control.".into()),
         }
         Ok(())
     }
@@ -51,20 +133,29 @@ impl Finder {
             self.cursor = (frame.lead.len() - 1) as f32;
             let mut message = None;
             if frame.final_line() {
-                self.job = None;
-                self.cursor = 0.;
-                let stage = self.stage;
+                let target = self.target.ok_or("missing route")?;
                 let ticks = frame.lead.len() - frame.zero - 1;
                 message = Some(if frame.phase == Phase::Verified {
+                    let kind = if matches!(target, Target::Bonus(_)) {
+                        "local bonus replay"
+                    } else {
+                        "verified finish"
+                    };
                     format!(
-                        "Stage {stage}: verified guide, {:.3} s. Tab > Practise to ride it.",
+                        "{}: {kind}, {:.3} s. Tab > Practise to ride it.",
+                        target.label(),
                         ticks as f64 * 0.015
                     )
                 } else {
-                    format!("Stage {stage}: partial guide only. No finish found.")
+                    format!("{}: partial guide only. No finish found.", target.label())
                 });
+                let (mode, free) = (self.camera, self.free);
+                self.show_line(target, frame);
+                self.camera = mode;
+                self.free = free;
+            } else {
+                self.frame = Some(frame);
             }
-            self.frame = Some(frame);
             self.last = Some(t);
             return Ok(message);
         }
@@ -79,46 +170,59 @@ impl Finder {
         Ok(None)
     }
 }
-
 impl Game {
-    fn line_command(&mut self, c: &Console, arg: &str) -> Result<()> {
+    fn line_command(&mut self, c: &mut Console, arg: &str) -> Result<()> {
         if arg == "off" {
             self.finder = Finder::default();
+            c.release();
             return Ok(());
         }
-        if matches!(arg, "pause" | "slow" | "replay") {
-            return self.finder.control(arg);
+        if arg == "menu" {
+            check(
+                Map::named(&c.level).is_some() && self.course.is_some(),
+                "Surf Finder needs a supported timed map.",
+            )?;
+            c.finder_menu();
+            return Ok(());
+        }
+        if arg.starts_with("camera ")
+            || matches!(arg, "pause" | "slow" | "replay" | "back" | "step")
+        {
+            check(self.finder.active(), "Find a line first (surfline menu).")?;
+            self.finder.control(arg)?;
+            c.release();
+            return Ok(());
         }
         let map = Map::named(&c.level).ok_or("Surf Finder needs a supported practice map.")?;
         let course = self
             .course
             .as_ref()
             .ok_or("Surf Finder needs a timed course.")?;
-        let (track, now) = course.attempt().leg();
-        let stage = if arg.is_empty() {
-            check(track == 0, "Select a main stage, not a bonus.")?;
-            now
-        } else {
-            arg.parse::<usize>()
-                .map_err(|_| "Use surfline [stage | off | pause | slow | replay]")?
-        };
+        let target = Target::parse(arg, course.staged(), course.attempt().leg())?;
         check(
-            (1..=map.stages as usize).contains(&stage),
-            "No such stage on this map.",
+            course.legs().contains(&target.leg()),
+            "No such route on this map.",
         )?;
-        if self.finder.stage == stage && self.finder.searching() {
+        if self.finder.target == Some(target) && self.finder.searching() {
             return Ok(());
         }
+        let camera = if self.finder.active() {
+            self.finder.camera
+        } else {
+            Mode::Chase
+        };
         self.finder = Finder::default();
         self.finder = Finder {
-            stage,
-            job: Some(job::Job::start(map, stage)?),
+            target: Some(target),
+            camera,
+            job: Some(job::Job::start(map, target)?),
             ..Finder::default()
         };
+        c.release();
         Ok(())
     }
     pub(super) fn find_line(&mut self, c: &mut Console, arg: &str) {
-        match self.line_command(c, arg) {
+        match self.line_command(c, arg.trim()) {
             Err(e) => {
                 let text = format!("Surf Finder: {e}");
                 c.log(&text);
@@ -126,15 +230,15 @@ impl Game {
                 self.saves.news(&text, true);
             }
             Ok(()) => {
-                let text = if !self.finder.active() {
-                    "Guide hidden.".into()
-                } else if self.finder.searching() {
-                    format!(
-                        "Searching stage {} from rest. You can keep surfing.",
-                        self.finder.stage
-                    )
-                } else {
-                    "Guide playback updated.".into()
+                if arg == "menu" {
+                    return;
+                }
+                let text = match self.finder.target {
+                    None => "Guide hidden.".into(),
+                    Some(target) if self.finder.searching() => {
+                        format!("Searching {} from rest. Tab for cameras.", target.label())
+                    }
+                    _ => "Guide playback updated.".into(),
                 };
                 c.log(&format!("Surf Finder: {text}"));
                 c.board_note(&text);
@@ -145,7 +249,18 @@ impl Game {
         if !self.finder.active() {
             return;
         }
-        let (text, error) = match self.finder.update(t) {
+        if !self.watching() {
+            let dt = (t - self.finder.last.unwrap_or(t)).clamp(0., 0.1);
+            self.finder.fly(c, dt);
+        }
+        let result = self.finder.update(t);
+        if !self.watching() {
+            self.finder.spectator = self.finder.camera_at(self.scenery());
+            if self.finder.camera == Mode::Free {
+                self.finder.free = self.finder.spectator;
+            }
+        }
+        let (text, error) = match result {
             Ok(None) => return,
             Ok(Some(text)) => (text, false),
             Err(e) => {

@@ -77,6 +77,7 @@ impl Controls {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Local {
     instance: Instance,
     pose: rig::Pose,
@@ -157,7 +158,7 @@ impl Crashes {
         if !c.on("rider_crashcam") {
             c.chase.dismiss();
         }
-        if g.watching() || c.level.is_empty() {
+        if g.watching() || g.finder.observing() || c.level.is_empty() {
             c.chase.dismiss();
             *self = Self::default();
             scene.local_rider(None);
@@ -184,6 +185,47 @@ impl Crashes {
     }
 }
 
+/// A visual-only rider. Use the guide clock for all motion (including
+/// blinking); neither pause nor a change of camera advances the stride.
+#[derive(Default)]
+pub struct Guide {
+    motion: playback::Motion,
+    last: Option<(f32, V, Local)>,
+    phase: f32,
+}
+impl Guide {
+    pub fn animate(&mut self, d: wosnext::labfeed::Dot, cursor: f32, c: &Console) -> Local {
+        use wosnext::labfeed::{BOARD, CUT, DUCK, GROUND};
+        let t = cursor * 0.015;
+        let gear = c.num("rider_gear") as u8;
+        if let Some((last, prev, local)) = self.last {
+            if last == t && local.gear == gear {
+                return local;
+            }
+            let dt = t - last;
+            if !(0. ..0.24).contains(&dt) || d.flags & CUT != 0 {
+                *self = Self::default();
+            } else if d.flags & (BOARD | GROUND) == GROUND {
+                self.phase = (self.phase
+                    + super::stride::advance((prev[0] - d.pos[0]).hypot(prev[1] - d.pos[1]), dt))
+                .rem_euclid(6.);
+            }
+        }
+        let facing = d.yaw.to_radians().sin_cos();
+        let keys = gait(d.vel, facing, d.flags & DUCK != 0, self.phase);
+        let lean = ((facing.1 * d.vel[1] - facing.0 * d.vel[0]) / 550.).clamp(-1., 1.);
+        let pose = self.motion.evaluate(keys, t, d.pitch, lean, gear);
+        let mut instance = Instance::new(d.pos, facing, keys, paint(c), 0.94);
+        instance.light(0.94, playback::aperture(t, 0));
+        let local = Local {
+            instance,
+            pose,
+            gear,
+        };
+        self.last = Some((t, d.pos, local));
+        local
+    }
+}
 impl Boom {
     fn place(
         &mut self,

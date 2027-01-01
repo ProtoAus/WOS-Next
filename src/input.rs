@@ -147,7 +147,7 @@ impl Input {
                 // same press still reaches the recording and the normal bind.
                 let captured = c.captured();
                 let press = self.presses.fresh(&e) && !captured;
-                if e.kind != 5 && !captured {
+                if e.kind != 5 && !captured && !g.finder.observing() {
                     g.record_input(&e, c);
                 }
                 if (9..=14).contains(&e.kind) {
@@ -170,12 +170,14 @@ impl Input {
                     if e.dx.is_finite() && e.dy.is_finite() {
                         // An orbit is not player look: neither the mover nor
                         // its recorded mouse stream should receive this sample.
-                        if !g.watching() && c.chase.orbiting() {
+                        if !g.watching() && !g.finder.observing() && c.chase.orbiting() {
                             let settings = crate::play::look_settings(c);
                             c.chase.orbit([e.dx, e.dy], settings);
                             continue;
                         }
-                        g.record_input(&e, c);
+                        if !g.finder.observing() {
+                            g.record_input(&e, c);
+                        }
                         c.dx = e.dx;
                         c.dy = e.dy;
                         g.look(c);

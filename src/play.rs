@@ -468,21 +468,22 @@ impl Game {
                 }
                 "surfline" => self.find_line(c, args),
                 "guide_practice" => {
-                    let stage = self.finder.stage;
-                    if stage > 0
+                    if let Some(target) = self.finder.target
                         && let Some(course) = self.course.as_mut()
                     {
                         // A retry on the same leg normally preserves a running
                         // main. This button explicitly starts a fresh drill.
-                        let single = course.staged();
+                        let (track, stage) = target.leg();
                         course.reset();
-                        match self.place(0, stage, single) {
+                        self.finder.set_camera(finder::Mode::Player);
+                        match self.place(track, stage.max(1), track != 0 || stage > 0) {
                             Ok(()) => {
                                 self.course.as_mut().unwrap().at_best(Kind::Practice);
                                 self.finder.cursor = 0.;
                                 self.finder.paused = false;
                                 c.log(&format!(
-                                    "Surf Finder: practising stage {stage} (unranked)."
+                                    "Surf Finder: practising {} (unranked).",
+                                    target.label()
                                 ));
                             }
                             Err(e) => c.log(&e.to_string()),
@@ -742,6 +743,12 @@ impl Game {
             (c.dx, c.dy) = (0., 0.);
             return;
         }
+        if self.finder.observing() {
+            let [s, y, p] = look_settings(c);
+            self.finder.look([c.dy * s * p, -c.dx * s * y]);
+            (c.dx, c.dy) = (0., 0.);
+            return;
+        }
         if self.parked(c) {
             c.dx = 0.;
             c.dy = 0.;
@@ -762,17 +769,31 @@ impl Game {
             return None;
         }
         self.record_boundary();
-        let held = |k: &str| c.down(k) as i32;
+        // Keep the real clock running. Camera input never drives the player.
+        let observing = self.finder.observing();
+        let held = |k: &str| (!observing && c.down(k)) as i32;
         let dt = self.cmd.dt;
         let key_turn = (held("+left") - held("+right")) as f32 * c.num("cl_yawspeed") * dt;
         self.player.yaw = (self.player.yaw + key_turn) % 360.;
-        let [turn, tilt] = self.gamepad.look();
+        let [turn, tilt] = if observing {
+            [0.; 2]
+        } else {
+            self.gamepad.look()
+        };
         if turn != 0. || tilt != 0. {
             self.player.yaw = (self.player.yaw - turn * 180. * dt) % 360.;
             self.player.pitch = (self.player.pitch + tilt * 120. * dt).clamp(-89., 89.);
         }
-        let [strafe, back] = self.gamepad.movement();
-        let [jump, duck] = self.gamepad.buttons();
+        let [strafe, back] = if observing {
+            [0.; 2]
+        } else {
+            self.gamepad.movement()
+        };
+        let [jump, duck] = if observing {
+            [false; 2]
+        } else {
+            self.gamepad.buttons()
+        };
         let forward_speed = c.num("cl_forwardspeed");
         let back_speed = c.num("cl_backspeed");
         let forward = held("+forward") as f32 * forward_speed - held("+back") as f32 * back_speed;
@@ -783,7 +804,7 @@ impl Game {
                 .clamp(-back_speed, forward_speed),
             side: (side + strafe).clamp(-1., 1.) * c.num("cl_sidespeed"),
             up: (held("+moveup") - held("+movedown")) as f32 * 450.,
-            jump: held("+jump").max((c.wheel || jump) as i32),
+            jump: held("+jump").max((!observing && (c.wheel || jump)) as i32),
             duck: held("+duck").max(duck as i32),
             walk: held("+speed"),
             noclip: self.noclip as i32,

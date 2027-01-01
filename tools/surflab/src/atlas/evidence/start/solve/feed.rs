@@ -15,6 +15,7 @@ use wosnext::{
 pub(super) struct Trail {
     pub dots: Vec<Dot>,
     pub step: usize,
+    teleports: Option<i32>,
     width: usize,
     round: usize,
 }
@@ -25,10 +26,12 @@ impl Trail {
         Self { dots, ..*self }
     }
     fn tail(&self) -> Vec<V> {
-        self.dots[self.dots.len().saturating_sub(TAIL)..]
+        let tail = &self.dots[self.dots.len().saturating_sub(TAIL)..];
+        let last = tail
             .iter()
-            .map(|d| d.pos)
-            .collect()
+            .rposition(|d| d.flags & wosnext::labfeed::CUT != 0)
+            .unwrap_or(0);
+        tail[last..].iter().map(|d| d.pos).collect()
     }
 }
 
@@ -53,7 +56,11 @@ impl Feed {
     }
     pub fn note(&self, t: &mut Trail, p: &Player, step: usize) {
         if self.enabled {
-            t.dots.push(Dot::sample(p, false, false));
+            let cut = t
+                .teleports
+                .replace(p.teleports)
+                .is_some_and(|n| n != p.teleports);
+            t.dots.push(Dot::sample(p, cut, false));
             t.step = step;
             t.width = self.width;
             t.round = self.round;

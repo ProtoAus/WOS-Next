@@ -18,7 +18,7 @@ pub(super) struct Job {
 }
 
 impl Job {
-    pub(super) fn start(map: &Map, stage: usize) -> Result<Self> {
+    pub(super) fn start(map: &Map, target: super::Target) -> Result<Self> {
         let root = crate::paths::course_maps(map.name);
         // A game can mount the BSP and zones from different roots, but the
         // offline checker needs one canonical pair. Never show a guide for
@@ -33,7 +33,7 @@ impl Job {
             .current_dir(root)
             .arg("--surf-worker")
             .arg(map.name)
-            .arg(stage.to_string())
+            .arg(target.token())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()?;

@@ -118,7 +118,7 @@ impl Ui {
             let mut right = x + 12.;
             for (r, hit, text) in &buttons {
                 let on = b.hover == *hit;
-                let primary = matches!(hit, Hit::Guide(0 | 2));
+                let primary = matches!(hit, Hit::Guide(0 | 2)) || b.guide.selected(*hit);
                 self.button(
                     *r,
                     text,
@@ -131,18 +131,18 @@ impl Ui {
                     },
                     if primary || on { ICE } else { INK },
                 );
-                right = r[0] + r[2] + 12.;
+                if r[1] + 45. >= y + h - 40. {
+                    right = r[0] + r[2] + 12.;
+                }
             }
             let tip = if !b.pinned {
                 "Tap Tab for Surf Finder controls."
-            } else if buttons.is_empty() {
-                "Choose a main stage to find a practice line."
-            } else if b.guide.shown == 0 {
-                "Surf Finder   /   F to search from rest. No demo needed."
+            } else if b.guide.shown.is_none() {
+                "Surf Finder    /    Pick a route, then F to find a line."
             } else if b.guide.searching {
-                "Finding a line..."
+                "Searching..."
             } else {
-                "Guide only"
+                "C   Camera"
             };
             if right < x + w - 72. {
                 self.clipped([right, y + h - 56.], SMALL, DIM, tip, x + w - right - 16.);

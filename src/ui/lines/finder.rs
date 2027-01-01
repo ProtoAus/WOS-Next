@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::{Console, Ui, View};
 use crate::{
-    play::finder::Finder,
-    ui::{DIM, GOLD, ICE, INK},
+    play::finder::{Finder, Target},
+    ui::{CARD, DIM, GOLD, ICE, INK, WELL, alpha, watch::GREEN},
 };
 use wosnext::labfeed::Phase;
 
 impl Ui {
     pub(super) fn finder_overlay(&mut self, c: &Console, view: &View, f: &Finder) {
-        let stage = f.stage;
+        let Some(route) = f.target else {
+            return;
+        };
         let mut progress = 0.;
         let (colour, status, detail) = if let Some(b) = &f.frame {
             self.lab_paths(view, b, f.cursor);
@@ -17,7 +19,12 @@ impl Ui {
                 let at = (f.cursor as usize).min(b.lead.len() - 1);
                 progress = f.cursor / b.lead.len() as f32;
                 let (col, phase) = if b.phase == Phase::Verified {
-                    ([0.35, 1., 0.71, 1.], format!("Verified  {elapsed:.3}s"))
+                    let kind = if matches!(route, Target::Bonus(_)) {
+                        "Local"
+                    } else {
+                        "Finish"
+                    };
+                    (GREEN, format!("{kind}  {elapsed:.3}s"))
                 } else {
                     (GOLD, "Partial  /  no finish".into())
                 };
@@ -25,15 +32,22 @@ impl Ui {
                     "Paused"
                 } else if f.slow {
                     "0.5x"
-                } else if at < b.zero {
-                    "Approach"
                 } else {
-                    "Guide"
+                    "1x"
                 };
                 (
                     col,
                     phase,
-                    format!("{state}   {:.0} u/s     Tab  /  controls", b.lead[at].speed),
+                    format!(
+                        "{}    {state}    {:.0} u/s    {}    Tab / controls",
+                        f.camera.label(),
+                        f.sample().map_or(0., |p| p.speed),
+                        if at < b.zero {
+                            "Run-up".to_owned()
+                        } else {
+                            format!("{:.2} s", (at - b.zero) as f32 * 0.015)
+                        }
+                    ),
                 )
             } else {
                 progress = b.round as f32 / 96.;
@@ -54,7 +68,7 @@ impl Ui {
             )
         };
         let scale = self.line_scale().min(1.35);
-        let w = (320. * scale).min(self.screen[0] - 20.);
+        let w = (376. * scale).min(self.screen[0] - 20.);
         let x = (self.screen[0] - w) * 0.5;
         let [tx, ty, tw, th] = self.place(c).spot(crate::ui::Part::Timer).rect;
         let y = if c.on("hud_timer") && tx < x + w && tx + tw > x && ty < 14. + 63. * scale {
@@ -62,14 +76,7 @@ impl Ui {
         } else {
             14.
         };
-        self.rect(
-            x,
-            y,
-            w,
-            63. * scale,
-            8. * scale,
-            [0.023, 0.039, 0.074, 0.93],
-        );
+        self.rect(x, y, w, 63. * scale, CARD, alpha(WELL, 0.94));
         self.rect(
             x + 12. * scale,
             y + 53. * scale,
@@ -86,17 +93,38 @@ impl Ui {
             1.,
             colour,
         );
+        if let Some(b) = &f.frame
+            && b.final_line()
+        {
+            let at = |i: f32| x + 12. * scale + (w - 24. * scale) * i / b.lead.len() as f32;
+            self.rect(
+                at(b.zero as f32),
+                y + 50. * scale,
+                2. * scale,
+                9. * scale,
+                0.,
+                GOLD,
+            );
+            self.rect(
+                at(f.cursor) - 3. * scale,
+                y + 51. * scale,
+                7. * scale,
+                7. * scale,
+                3.5 * scale,
+                INK,
+            );
+        }
         self.text(
             x + 13. * scale,
             y + 21. * scale,
             15. * scale,
             INK,
-            &format!("Surf Finder   S{stage}"),
+            &format!("Surf Finder    {}", route.label()),
             false,
             false,
         );
         self.text(
-            x + 148. * scale,
+            x + 212. * scale,
             y + 21. * scale,
             15. * scale,
             colour,

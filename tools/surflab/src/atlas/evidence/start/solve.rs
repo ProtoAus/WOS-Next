@@ -2,6 +2,7 @@
 //! Bounded search from rest. Geometry suggests actions, never player states.
 //! Every child extends one exact prefix, including its timer and native events.
 mod feed;
+mod itinerary;
 mod landing;
 mod pilot;
 mod rank;
@@ -12,7 +13,7 @@ use crate::{
     sim::{Sample, Snapshot},
 };
 use pilot::{Action, Target};
-use std::path::Path;
+use std::{num::NonZeroUsize, path::Path};
 use wosnext::{
     Result, check,
     checker::Checker,
@@ -76,6 +77,7 @@ struct Stats {
 
 struct Search<'a> {
     world: TrialWorld<'a>,
+    bonus: Option<NonZeroUsize>,
     target: Target,
     cmd: Cmd,
     stats: Stats,
@@ -85,6 +87,9 @@ struct Search<'a> {
 impl Search<'_> {
     fn reset(&mut self) -> Result<Player> {
         let w = &mut self.world;
+        if let Some(track) = self.bonus {
+            return itinerary::restart_bonus(w, track);
+        }
         let p = w.checker.start_pose(w.route)?;
         w.course.reset();
         if w.route != Route::MAIN {
@@ -129,12 +134,7 @@ impl Search<'_> {
                 break;
             }
             path.push(input);
-            if p.teleports != 0
-                || !matches!(
-                    self.world.route.finished(false, &self.world.course),
-                    Ok(false)
-                )
-            {
+            if p.teleports != 0 || !matches!(self.finished(false), Ok(false)) {
                 break;
             }
             if self.world.course.attempt().running() {
@@ -167,19 +167,21 @@ impl Search<'_> {
             let input = action.control(p, i)?;
             let before = p;
             self.tick(&mut p, input)?;
-            let Ok(done) = self.world.route.finished(true, &self.world.course) else {
+            let Ok(done) = self.finished(true) else {
                 return Ok(None);
             };
             // A valid handover is itself often a teleport. Accept that exact tick,
             // never a later arrival, before cutting other warp/reset branches.
-            if !done && p.teleports != before.teleports {
+            let advanced = self.world.course.attempt().leg() != node.state.attempt.leg();
+            let warp = p.teleports != before.teleports;
+            if !done && !advanced && warp {
                 return Ok(None);
             }
             path.push(input);
             self.feed.note(&mut vis, &p, self.stats.steps);
             let elapsed = node.elapsed + i as u32 + 1;
             let off = contact.update(before, Sample::read(p));
-            if done || off || i + 1 == HOP {
+            if done || advanced || off || i + 1 == HOP {
                 check(
                     self.world.course.attempt().clock()
                         == Some(f64::from(elapsed) * f64::from(self.cmd.dt)),
@@ -240,6 +242,9 @@ impl Search<'_> {
             if next.is_empty() {
                 break;
             }
+            if self.advance(&beam, &mut next)? {
+                best = None;
+            }
             let candidates = self.feed.candidates(&next);
             beam = rank::keep(next, self.target, width, &forecast);
             self.publish(&beam, candidates)?;
@@ -272,9 +277,8 @@ impl Search<'_> {
     }
 
     fn report(&mut self, node: Node) -> Result<()> {
-        let world = &mut self.world;
-        let map = world.map;
-        let route = world.route;
+        let map = self.world.map;
+        let route = self.world.route;
         let elapsed = node.elapsed;
         let done = node.state.attempt.over() || node.state.attempt.handed_over();
         let mut frames = Vec::new();
@@ -282,7 +286,7 @@ impl Search<'_> {
         // With a timer step() reports only the FIRST jump. Replay just the
         // approach without one to count every native acceptance, including
         // the tick which crossed the start. Compare it against timed replay.
-        let mut p = world.checker.start_pose(route)?;
+        let mut p = self.reset()?;
         let mut prefix = Vec::with_capacity(zero + 1);
         let mut launch_jump = None;
         for (tick, input) in node.path[..=zero].iter().enumerate() {
@@ -298,7 +302,7 @@ impl Search<'_> {
             )?;
             prefix.push(p);
         }
-        let mut audit = world.chart.attempt_audit();
+        let mut audit = self.world.chart.attempt_audit();
         let mut observe = |p: Player| -> Result<()> {
             if !(done && frames.len() == zero + elapsed as usize)
                 && let Some(tick) = frames.len().checked_sub(zero)
@@ -308,7 +312,7 @@ impl Search<'_> {
             frames.push(p);
             Ok(())
         };
-        if done {
+        if done && self.bonus.is_none() {
             // Re-decode, reset and replay every input, not just the last fork.
             let tape = Tape {
                 map,
@@ -317,25 +321,11 @@ impl Search<'_> {
                 inputs: node.path,
                 elapsed_ticks: elapsed,
             };
-            world
+            self.world
                 .checker
                 .verify_observed(&Tape::decode(&tape.encode()?)?, |_, _, p, _| observe(*p))?;
         } else {
-            let mut p = self.reset()?;
-            for input in node.path {
-                let was = self.world.course.attempt().running();
-                self.tick(&mut p, input)?;
-                check(
-                    !route.finished(was, &self.world.course)?,
-                    "unexpected finish in prefix",
-                )?;
-                observe(p)?;
-            }
-            check(
-                self.world.course.attempt().text() == node.state.attempt.text()
-                    && self.world.course.attempt().running(),
-                "prefix clock diverged",
-            )?;
+            self.replay_local(&node, zero, done, observe)?;
         }
         check(
             frames.last() == Some(&node.state.p),
@@ -408,24 +398,8 @@ impl Chart {
         width: Option<usize>,
         draw: bool,
     ) -> Result<()> {
-        let mut world = TrialWorld {
-            checker: Checker::open(maps, map)?,
-            course: Course::load(maps, map.name)?,
-            route,
-            map,
-            chart: self,
-        };
-        let start = world.checker.start_pose(route)?;
-        let target = Target::from_map(self, &world, start)?;
-        let mut cmd = Cmd::native_defaults();
-        cmd.maxvelocity = world.course.max_velocity();
-        let mut search = Search {
-            world,
-            target,
-            cmd,
-            stats: Stats::default(),
-            feed: feed::Feed::new(draw),
-        };
+        let (mut search, start) = Search::open(self, maps, map, route, draw, None)?;
+        let target = search.target;
         if !draw {
             println!(
                 "{} {route} from rest; no reference input; aim={:?}",

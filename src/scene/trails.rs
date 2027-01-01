@@ -277,6 +277,7 @@ pub(super) struct Trails {
     #[cfg(feature = "rooms")]
     probe_limit: f32,
     local: Option<crate::rider::Local>,
+    finder: Option<crate::rider::Local>,
     debris: Option<Box<crate::rider::Debris>>,
     local_skid: Option<crate::rider::Skid>,
     #[cfg(feature = "rooms")]
@@ -395,6 +396,9 @@ impl Scene {
     pub(crate) fn riders(&self) -> &crate::rider::Batch {
         &self.trails.riders
     }
+    pub(crate) fn finder_rider(&mut self, rider: Option<crate::rider::Local>) {
+        self.trails.finder = rider;
+    }
     pub(crate) fn local_rider(&mut self, rider: Option<crate::rider::Local>) {
         self.trails.local = rider;
     }
@@ -461,6 +465,9 @@ impl Scene {
         #[cfg(not(feature = "rooms"))]
         let _ = (now, terrain);
         // Don't let the room crosshair probe hit our own model.
+        if let Some(guide) = &t.finder {
+            guide.draw(&mut t.riders);
+        }
         if let Some(local) = &t.local {
             local.draw(&mut t.riders);
         }

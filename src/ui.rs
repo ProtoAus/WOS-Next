@@ -419,7 +419,8 @@ impl Ui {
         }
         let p = g.player;
         if hud && c.on("cl_drawhud") {
-            if c.chase.crashed() && !c.captured() {
+            let spectating = g.finder.observing() && !g.watching() && !c.hud.open;
+            if c.chase.crashed() && !spectating && !c.captured() {
                 self.text(
                     self.screen[0] * 0.5,
                     self.screen[1] - 34.,
@@ -429,7 +430,8 @@ impl Ui {
                     false,
                     true,
                 );
-            } else if ((!c.chase.following() && !c.chase.orbiting()) || g.watching())
+            } else if (!spectating || g.finder.camera == crate::play::finder::Mode::First)
+                && ((!c.chase.following() && !c.chase.orbiting()) || g.watching())
                 && c.on("crosshair")
                 && c.on("hud_crosshair")
             {
@@ -439,8 +441,9 @@ impl Ui {
             }
             // Leave a clear view of the model during orbit or a crash.
             // Keep the actual run timer visible: the simulation hasn't paused.
-            if c.chase.orbiting() && !g.watching() && !c.hud.open {
+            if spectating || c.chase.orbiting() && !g.watching() && !c.hud.open {
                 if let Some(course) = &g.course
+                    && (!spectating || course.attempt().running())
                     && !g.noclip
                     && c.on("hud_timer")
                 {
@@ -451,7 +454,7 @@ impl Ui {
                 self.strafe(c, g);
                 self.keys(c, g, t);
             }
-            if g.noclip {
+            if g.noclip && !spectating {
                 // The level is fixed for the lifetime of this UI.
                 self.cached(
                     |ui| &mut ui.flight,

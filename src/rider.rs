@@ -5,7 +5,7 @@ use crate::console::Console;
 mod breakup;
 mod camera;
 mod crash;
-pub use camera::{Controls as Chase, Local};
+pub use camera::{Controls as Chase, Guide, Local};
 mod oil;
 pub use skid::Fleck;
 #[cfg(feature = "box3d")]

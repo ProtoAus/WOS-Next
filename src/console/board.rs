@@ -243,7 +243,7 @@ impl Board {
         self.panel = panel;
         let (left, right) = (x + INSET, x + w - INSET);
         let top = y + HEAD;
-        let bottom = y + h - FOOTER - if self.guide.stages > 0 { 40. } else { 0. };
+        let bottom = y + h - FOOTER - self.guide.height();
         self.side
             .place([left, top, SIDE - 14., (bottom - top).max(1.)]);
         let from = left + SIDE + 8.;

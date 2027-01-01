@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::{Chart, Node, TrialWorld, angle, heading, steering};
+use super::{Chart, Node, angle, heading, steering};
 use wosnext::{
     Result, V,
     commands::Input,
-    course::Zone,
+    course::{Course, Zone},
     simulation::{Cmd, Player},
 };
 
 #[derive(Clone, Copy)]
 pub(super) struct Target(pub V);
 impl Target {
-    pub fn from_map(chart: &Chart, w: &TrialWorld<'_>, p: Player) -> Result<Self> {
+    pub fn from_map(
+        chart: &Chart,
+        course: &Course,
+        (track, stage): (usize, usize),
+        p: Player,
+    ) -> Result<Self> {
         let mut candidates = Vec::new();
-        if w.route.start() > 0
-            && let Some(name) = w.course.restart_target(0, w.route.start() + 1)
-        {
+        if let Some(name) = course.restart_target(track, stage + 1) {
             for g in &chart.gates {
                 // A thin, upright gate facing the approach is more likely a
                 // handover than a wide reset floor in the destination room.
@@ -25,8 +28,14 @@ impl Target {
                 }
             }
         } else {
-            w.course.outlines(|kind, bonus, xy, z| {
-                if !bonus && matches!(kind, Zone::End) && !xy.is_empty() {
+            // Each track's start precedes all its other rings, including
+            // alternate end polygons. A stage boundary isn't a new track.
+            let mut current = 0;
+            course.outlines(|kind, bonus, xy, z| {
+                if bonus && matches!(kind, Zone::Start) {
+                    current += 1;
+                }
+                if current == track && matches!(kind, Zone::End) && !xy.is_empty() {
                     let avg = |i: usize| xy.iter().map(|p| p[i]).sum::<f32>() / xy.len() as f32;
                     candidates.push((false, [avg(0), avg(1), z[0] + 32.]));
                 }

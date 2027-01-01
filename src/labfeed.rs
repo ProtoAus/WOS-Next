@@ -8,10 +8,11 @@ pub const BOARD: u8 = 1;
 pub const GROUND: u8 = 2;
 pub const CUT: u8 = 4;
 pub const JUMP: u8 = 8;
+pub const DUCK: u8 = 16;
 pub const LAST: usize = 1600;
 pub const PATHS: usize = 24;
 pub const TAIL: usize = 96;
-const MAGIC: &[u8] = b"@surf7\n";
+const MAGIC: &[u8] = b"@surf8\n";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Phase {
@@ -23,6 +24,10 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dot {
     pub pos: V,
+    pub vel: V,
+    pub eye: f32,
+    pub pitch: f32,
+    pub yaw: f32,
     pub speed: f32,
     pub flags: u8,
 }
@@ -30,11 +35,16 @@ impl Dot {
     pub fn sample(p: &Player, cut: bool, jump: bool) -> Self {
         Self {
             pos: p.pos,
+            vel: p.vel,
+            eye: p.eye,
+            pitch: p.pitch,
+            yaw: p.yaw,
             speed: p.speed(),
             flags: (u8::from(p.boarding != 0) * BOARD)
                 | (u8::from(p.grounded != 0) * GROUND)
                 | (u8::from(cut) * CUT)
-                | (u8::from(jump) * JUMP),
+                | (u8::from(jump) * JUMP)
+                | (u8::from(p.ducked != 0) * DUCK),
         }
     }
 }
@@ -102,9 +112,15 @@ impl Batch {
             "bad lead length",
         )?;
         check(
-            self.lead
-                .iter()
-                .all(|p| p.flags < 16 && valid(p.pos) && (0.0..=100_000.).contains(&p.speed)),
+            self.lead.iter().all(|p| {
+                p.flags < 32
+                    && valid(p.pos)
+                    && valid(p.vel)
+                    && p.yaw.abs() <= 1e6
+                    && p.pitch.abs() <= 180.
+                    && (0.0..=128.).contains(&p.eye)
+                    && (0.0..=100_000.).contains(&p.speed)
+            }),
             "bad preview sample",
         )?;
         for group in [&self.paths, &self.pruned] {
@@ -135,6 +151,8 @@ impl Batch {
         }
         for d in &self.lead {
             put(&mut buf, d.pos)?;
+            put(&mut buf, d.vel)?;
+            put(&mut buf, [d.eye, d.pitch, d.yaw])?;
             buf.extend_from_slice(&d.speed.to_le_bytes());
             buf.push(d.flags);
         }
@@ -188,11 +206,17 @@ impl Batch {
         let mut lead = Vec::with_capacity(len);
         for _ in 0..len {
             let pos = point(r)?;
+            let vel = point(r)?;
+            let [eye, pitch, yaw] = point(r)?;
             let speed = f32::from_bits(number(r)?);
             let mut flags = [0];
             r.read_exact(&mut flags)?;
             lead.push(Dot {
                 pos,
+                vel,
+                eye,
+                pitch,
+                yaw,
                 speed,
                 flags: flags[0],
             });
@@ -226,7 +250,11 @@ mod tests {
             lead: vec![
                 Dot {
                     pos: [1., 2., 3.],
-                    flags: JUMP,
+                    vel: [100., 0., -38.],
+                    eye: 64.,
+                    pitch: -5.,
+                    yaw: 359.,
+                    flags: JUMP | DUCK,
                     speed: 100.
                 };
                 2
@@ -259,6 +287,12 @@ mod tests {
         b.lead[0].pos[2] = f32::NAN;
         assert!(b.write_to(vec![]).is_err());
         b.lead[0].pos[2] = 0.;
+        b.lead[1].yaw = f32::NAN;
+        assert!(b.validate().is_err());
+        b.lead[1].yaw = 0.;
+        b.lead[0].eye = -1.;
+        assert!(b.validate().is_err());
+        b.lead[0].eye = 46.;
         b.zero = b.lead.len();
         assert!(b.validate().is_err());
     }

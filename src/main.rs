@@ -1081,6 +1081,9 @@ fn run() -> Result<()> {
         }
         if poses.is_empty() && replay.is_none() {
             crashes.present(&g, &mut c, &mut view, &mut scene);
+            if !g.watching() {
+                g.finder.apply(&mut view);
+            }
         }
         let browser_only = c.front_browser().is_some()
             && (!gpu.blur || gpu.fitting.is_some())
@@ -1109,6 +1112,14 @@ fn run() -> Result<()> {
         if !browser_only {
             scene.configure_zones(&c, hud && poses.is_empty());
             scene.configure_trails(&c, &mut g, hud && poses.is_empty());
+            let guide = if !g.watching() && poses.is_empty() && replay.is_none() {
+                g.finder
+                    .rider(view.eye)
+                    .map(|d| g.finder.avatar.animate(d, g.finder.cursor, &c))
+            } else {
+                None
+            };
+            scene.finder_rider(guide);
         }
         if hud && poses.is_empty() {
             ui.over_world(&c, &g, &view, t);
