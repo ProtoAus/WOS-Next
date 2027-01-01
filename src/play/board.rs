@@ -336,8 +336,8 @@ impl Game {
         self.record.writer.finish();
         self.new_times(c)
     }
-    /// Once a frame: what the disk threads have finished. Whether a run with a
-    /// time is on the disk since the last call.
+    /// Once a frame: what the disk threads have finished. Wake the sender
+    /// only after native runs or local command tapes reach disk.
     pub fn new_times(&mut self, c: &mut Console) -> bool {
         self.poll_tas(c);
         let mut kept = false;
@@ -361,6 +361,7 @@ impl Game {
         while let Some(said) = self.record.writer.done() {
             match said {
                 Said::Failed(e) => c.log(&format!("error: {e}")),
+                Said::Local => kept = true,
                 Said::Saved(ticket, done) => {
                     if let Some(text) = self.saves.written(ticket, done) {
                         c.log(&text);

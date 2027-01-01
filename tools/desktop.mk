@@ -25,6 +25,15 @@ $(call objects,$(PLATFORM)): FLAGS := -I/usr/include/freetype2 -O2 -Wall -Wextra
 $(D)/libplatform.a: $(call objects,$(PLATFORM)) $(CONFIG)
 	$(call archive,$(PLATFORM))
 
+# The CPU replay tool uses only the BSP codec. Honor the cross sysroot.
+.PHONY: local-checker
+local-checker: $(D)/libmap_io.a $(D)/rider.bin
+$(D)/libmap_io.a: $(D)/io.o $(CONFIG)
+	$(call archive,io.c)
+ifneq ($(filter local-checker,$(MAKECMDGOALS)),)
+$(D)/io.o: FLAGS := $(CPPFLAGS) -O2 -Wall -Wextra -g -ffp-contract=off
+endif
+
 BOX :=
 ifdef CARGO_FEATURE_BOX3D
 all: $(D)/librider_physics.a

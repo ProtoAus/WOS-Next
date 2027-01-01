@@ -28,6 +28,7 @@ use std::{
 pub enum Job {
     /// A run for the leaderboard. Without a folder it stays in memory.
     Keep(Run, Option<PathBuf>),
+    Local(Box<super::local::Candidate>),
     Save(Box<ToSave>),
     /// Resolve each recording after any earlier jobs for this entry.
     Forget(PathBuf, Vec<(u32, Publication)>),
@@ -59,6 +60,7 @@ pub struct ToSave {
 /// What became of a job.
 pub enum Said {
     Kept(Box<Listed>),
+    Local,
     Saved(u64, Result<bool, String>),
     Failed(String),
 }
@@ -82,7 +84,14 @@ fn keep(run: Run, dir: Option<PathBuf>) -> Result<Listed, String> {
         })
         .find(|p| !p.exists())
         .unwrap();
-    match run.write(&path) {
+    let result = if run.motion == "local-time" {
+        // A time-only local row needs neither raw events nor a mouse inventory.
+        run.file(&[], None)
+            .and_then(|bytes| Ok(file::put(&path, &bytes)?))
+    } else {
+        run.write(&path)
+    };
+    match result {
         Ok(()) => Ok(Listed::written(path, run)),
         Err(e) => Err(format!("run recording {}: {e}", path.display())),
     }
@@ -315,6 +324,11 @@ impl Writer {
                             live.only |= done.is_err();
                             Some(done.map_or_else(Said::Failed, |f| Said::Kept(f.into())))
                         }
+                        Job::Local(candidate) => match candidate.keep() {
+                            Ok(true) => Some(Said::Local),
+                            Ok(false) => None,
+                            Err(e) => Some(Said::Failed(format!("local run recording: {e}"))),
+                        },
                         Job::Save(s) => {
                             let ticket = s.ticket;
                             let done = save(*s).map_err(|e| e.to_string());

@@ -13,6 +13,7 @@ desktop = []
 box3d = ["desktop"]
 menu-web = ["desktop"]
 checker = []
+local-checker = ["checker"]
 # Ahead-of-time native loader kernels only. No compiler needed by default.
 goose = ["desktop"]
 
@@ -25,6 +26,13 @@ required-features = ["desktop"]
 name = "wos-check"
 path = "src/bin/wos-check.rs"
 required-features = ["checker"]
+
+[[bin]]
+name = "wos-local-check"
+path = "src/local_check.rs"
+required-features = ["local-checker"]
+test = false
+bench = false
 
 [profile.release]
 debug = 1

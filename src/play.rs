@@ -9,6 +9,8 @@ pub mod finder;
 mod history;
 #[cfg(test)]
 mod history_tests;
+pub(crate) mod local_job;
+pub(crate) mod local_tape;
 pub mod record;
 pub mod saves;
 pub mod tas;
@@ -161,10 +163,14 @@ impl Drop for Spawn {
 
 impl Drop for Game {
     fn drop(&mut self) {
-        self.close_watch();
-        // Stages of a run that ends here still count. Without leave_map() this
-        // is an error or a panic: the copy on the disk stays for the next start.
-        self.record.leave();
+        // The headless replay process must never start a recorder or a disk writer.
+        #[cfg(not(local_replay_only))]
+        {
+            self.close_watch();
+            // Stages of a run that ends here still count. Without leave_map() this
+            // is an error or a panic: the copy on the disk stays for the next start.
+            self.record.leave();
+        }
         if self.camera.is_none() && self.surf.is_none() {
             unsafe { motion_shutdown() }
         }
@@ -304,6 +310,7 @@ impl Game {
                 if let Some(p) = world.course_start(course, &self.points, track, stage) {
                     self.player = p;
                     course.restart();
+                    self.record.restart_local(course, self.hud_revision);
                 } else {
                     // A missing destination must not start a clock back at spawn.
                     course.reset();
@@ -331,6 +338,7 @@ impl Game {
         self.prev = self.player;
         self.reset_readouts(None);
         self.noclip = self.camera.is_some();
+        #[cfg(not(local_replay_only))]
         self.record_retry();
     }
     pub fn time(&self) -> f32 {
@@ -438,6 +446,7 @@ impl Game {
         }
     }
     pub fn actions(&mut self, c: &mut Console) {
+        self.local_consent(c);
         while let Some(action) = c.actions.pop_front() {
             let (cmd, args) = action.split_once(' ').unwrap_or((&action, ""));
             let mut p = self.player;
@@ -823,6 +832,7 @@ impl Game {
     /// Sample the actual movement view. `prev` is render history and may
     /// already have been replaced by the landing pose on a teleport tick.
     pub fn tick_with_view(&mut self, c: &mut Console) -> Option<[f32; 2]> {
+        self.local_consent(c);
         if self.watching() || self.parked(c) {
             return None;
         }

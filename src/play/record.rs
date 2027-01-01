@@ -10,6 +10,7 @@ pub mod check;
 mod data;
 pub(super) mod export;
 pub mod file;
+pub(super) mod local;
 pub mod snap;
 #[cfg(test)]
 pub(in crate::play) mod tests;
@@ -91,9 +92,12 @@ fn recoverable(a: &Attempt) -> bool {
 #[derive(Default)]
 pub struct Recorder {
     map: String,
-    // The per-map local mover has no verifier or replayable input format.
-    // Keep its time-only files out of the sender's runs/<map>/*.run queue.
+    // Local times stay out of the native runs/<map>/*.run queue. Only the
+    // separate, command-only recorder can make a local submission candidate.
     local: bool,
+    evidence: Option<local::Session>,
+    // Spawn can place the player before open_runs enables recording.
+    local_start: Option<(u64, (usize, usize))>,
     pub map_bytes: u64,
     pub dir: Option<PathBuf>,
     /// The clock of the event or tick being handled, in SDL's nanoseconds.
@@ -350,6 +354,7 @@ impl Recorder {
     pub(super) fn open_map(&mut self, map: &str, disk: bool, local: bool) {
         self.stop(0);
         self.local = local;
+        self.evidence = None;
         self.old.clear();
         self.last = None;
         self.known.clear();
@@ -716,8 +721,14 @@ impl Game {
             r.since.forget();
             return;
         };
-        let reset = self.course_reset == Some(self.hud_revision);
-        r.since.tick((self.hud_revision, tick), reset, cmd, course);
+        if self.surf.is_some() {
+            if let Some(session) = &mut r.evidence {
+                session.tick(self.hud_revision, course, &self.player, cmd, c);
+            }
+        } else {
+            let reset = self.course_reset == Some(self.hud_revision);
+            r.since.tick((self.hud_revision, tick), reset, cmd, course);
+        }
         let a = course.attempt();
         r.before = a;
         if r.player != c.player() {
@@ -846,6 +857,9 @@ impl Game {
                 let tick = t.run.ticks;
                 t.run.splits.push(Split { time, tick });
                 t.state.split = t.run.data.len();
+                if let Some(session) = &r.evidence {
+                    session.submit(time, &mut r.writer);
+                }
             }
             if a.kinds()[1] == Kind::Clean {
                 t.run.clean = t.run.ticks;
@@ -881,6 +895,9 @@ impl Game {
         });
         t.kept = t.run.splits.len();
         t.state.done = true;
+        if let (Some(session), Some(time)) = (&r.evidence, run.time) {
+            session.submit(time, &mut r.writer);
+        }
         // Publish the edge the timer actually recorded, before any disk or
         // network round trip. Playback and restoring a finished save skip it.
         if self.surf.is_none()

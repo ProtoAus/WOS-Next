@@ -315,6 +315,7 @@ pub struct View {
     pub water_rate: f32,
 }
 impl Video {
+    #[cfg(not(local_replay_only))]
     pub fn new(
         s: &mut Scene,
         validation: bool,

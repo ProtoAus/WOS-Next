@@ -6,7 +6,7 @@ mod display;
 #[cfg(any(test, feature = "desktop"))]
 #[doc(hidden)]
 pub mod display_tests;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "local-checker"))]
 mod local;
 mod region;
 mod saved;

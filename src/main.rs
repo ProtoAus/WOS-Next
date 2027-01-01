@@ -68,6 +68,10 @@ fn stats(timings: &[f64]) -> String {
 }
 fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Inbox mode: no player config, auto-join, network or GPU initialization.
+    if args.first().is_some_and(|s| s.starts_with("--local-job")) {
+        return play::local_job::command(&args);
+    }
     if let [option, name, stage] = args.as_slice()
         && option == "--surf-worker"
     {
@@ -396,6 +400,7 @@ fn run() -> Result<()> {
     )?;
     let load_start = Instant::now();
     let moving = playable && !has("--inventory") && !has("--load-check") && !has("--import");
+    let mut local_id = [0; 32];
     let (mut files, bsp) = if menu {
         (Files::new(), vec![])
     } else if anubis {
@@ -411,10 +416,12 @@ fn run() -> Result<()> {
         };
         (files, if moving { bsp } else { vec![] })
     } else {
-        maps::load_level(
+        let local = moving && mode == transition::Mode::Surf;
+        maps::load_identified(
             &level,
             moving && mode.native(),
-            moving && mode == transition::Mode::Surf,
+            local,
+            local.then_some(&mut local_id),
         )?
     };
     if profile_load {
@@ -464,6 +471,7 @@ fn run() -> Result<()> {
     let setup = transition::Start::read(&files, &level, mode, live_anubis)?;
     let motion_start = Instant::now();
     let spawn = setup.stage(bsp)?;
+    let zone_id = setup.zone_id;
     let mut g = setup.spawn(spawn, &mut c);
     let recording_requested = capture.is_some();
     let mut recording = capture
@@ -780,10 +788,10 @@ fn run() -> Result<()> {
     let mut crashes = rider::Crashes::default();
     let mut pace = pace::Pace::default();
     let mut waited = Duration::ZERO;
-    let mut sender = sender::Sender::open(
-        playing && !capture && !has("--factory") && !has("--offline"),
-        &mut c,
-    );
+    let mut sender = sender::Sender::open(allow_tas && !has("--exec"), &mut c);
+    if sender.available() {
+        g.enable_submissions(&level, local_id, zone_id);
+    }
     // A run with a time was saved that the sender does not know of.
     let mut kept = false;
     while !g.quit && frames < limit {
@@ -1019,6 +1027,7 @@ fn run() -> Result<()> {
                     scene = prepared.scene;
                     let practice = prepared.start.practice;
                     c.enter_level(&level, practice);
+                    let zone_id = prepared.start.zone_id;
                     g = prepared.start.spawn(spawn, &mut c);
                     g.gamepad = gamepad;
                     if practice || (level == "surf_anubis" && !has("--preview")) {
@@ -1026,6 +1035,9 @@ fn run() -> Result<()> {
                     }
                     g.open_saves(&level, !has("--factory"), &mut c);
                     g.open_runs(&level, !has("--factory"), &mut c);
+                    if sender.available() {
+                        g.enable_submissions(&level, prepared.identity, zone_id);
+                    }
                     g.tas.allowed = allow_tas;
                     ui.reset_level();
                     telemetry = telemetry::Telemetry::default();

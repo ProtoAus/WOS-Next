@@ -59,6 +59,7 @@ impl Mode {
 
 pub struct Start {
     pub practice: bool,
+    pub zone_id: Option<[u8; 32]>,
     camera: Option<(V, V)>,
     surf: Option<Box<Surf>>,
     crash_map: Option<Box<crate::play::surf::Hulls>>,
@@ -71,6 +72,7 @@ impl Start {
         if level.is_empty() {
             return Ok(Self {
                 practice: false,
+                zone_id: None,
                 surf: None,
                 crash_map: None,
                 camera: Some(([0.; 3], [0.; 3])),
@@ -100,6 +102,7 @@ impl Start {
             vec![]
         };
         let mut warning = None;
+        let mut zone_id = None;
         let course = if practice || live_anubis {
             let courses = crate::paths::course_maps(level);
             match Course::load(&courses, level).and_then(|course| {
@@ -132,9 +135,10 @@ impl Start {
             // published list of verified maps on the strength of a zone file.
             let id = level.to_ascii_lowercase();
             let root = crate::paths::course_maps(&id);
-            match Course::load_local(&root, &id) {
-                Ok(course) => {
-                    warning = Some("Local timer only: times are not submitted. R retry, main, stage <n>, bonus <n>.".into());
+            match Course::local_identified(&root, &id) {
+                Ok((course, zone)) => {
+                    zone_id = Some(zone);
+                    warning = Some("Local timer. Next replay submissions require a matching server build. R retry, main, stage <n>, bonus <n>.".into());
                     Some(course)
                 }
                 Err(e) => {
@@ -155,6 +159,7 @@ impl Start {
         };
         Ok(Self {
             practice,
+            zone_id,
             camera,
             surf,
             crash_map: if mode.native() {
@@ -274,7 +279,6 @@ pub struct Prepared {
     pub scene: Scene,
     pub files: Files,
     pub report: String,
-    #[cfg(feature = "rooms")]
     pub identity: [u8; 32],
     bsp: Vec<u8>,
 }
@@ -286,7 +290,7 @@ impl Prepared {
             level,
             mode.native(),
             mode == Mode::Surf,
-            directory.then_some(&mut identity),
+            (directory || mode == Mode::Surf).then_some(&mut identity),
         )?;
         let start = Start::read(&files, level, mode, mode == Mode::Hallway)?;
         let mut scene = Scene::load(&files)?;
@@ -300,7 +304,6 @@ impl Prepared {
             scene,
             files,
             report,
-            #[cfg(feature = "rooms")]
             identity,
             bsp,
         })

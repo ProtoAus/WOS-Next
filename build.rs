@@ -69,6 +69,7 @@ fn contract(motion: u64) -> (String, String) {
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(local_replay_only)");
     let out = env::var("OUT_DIR").unwrap();
     let motion = motion_id();
     let (contract, sources) = contract(motion);
@@ -123,7 +124,8 @@ fn native(out: &str) {
         println!("cargo:rerun-if-env-changed={var}");
         config.push_str(&format!(";{var}={:?}", env::var_os(var)));
     }
-    if env::var_os("CARGO_FEATURE_DESKTOP").is_some() {
+    let desktop_build = env::var_os("CARGO_FEATURE_DESKTOP").is_some();
+    if desktop_build {
         desktop(out, &config, &mut job());
     }
 
@@ -155,6 +157,30 @@ fn native(out: &str) {
     for var in ["LD", "OBJCOPY", "CFLAGS", "CPPFLAGS"] {
         println!("cargo:rerun-if-env-changed={var}");
         config.push_str(&format!(";{var}={:?}", env::var_os(var)));
+    }
+    if !desktop_build && env::var_os("CARGO_FEATURE_LOCAL_CHECKER").is_some() {
+        // Keep the BSP decompressor and the shared Rust mover but no desktop
+        // platform libraries or shader compiler on headless Linux servers.
+        println!("cargo:rustc-cfg=local_replay_only");
+        for path in [
+            "tools/desktop.mk",
+            "tools/bake_rider.py",
+            "tools/rider_source.py",
+            "io.c",
+        ] {
+            println!("cargo:rerun-if-changed={path}");
+        }
+        stamp(&format!("{out}/desktop.toolchain"), &config);
+        let mut parser = job();
+        parser.args(["-r", "-f", "tools/desktop.mk", "local-checker"]);
+        // Reuse the target tools selected above, never the host archiver.
+        parser.args(
+            make.get_args()
+                .filter(|arg| arg.as_encoded_bytes().contains(&b'=')),
+        );
+        run(&mut parser);
+        println!("cargo:rustc-link-search=native={out}");
+        println!("cargo:rustc-link-lib=static=map_io");
     }
     let movement = format!("{out}/motion");
     fs::create_dir_all(&movement).expect("motion output directory");

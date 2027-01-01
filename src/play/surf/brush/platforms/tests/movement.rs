@@ -348,3 +348,218 @@ fn steep_surface_reports_entry_velocity_and_continuous_ramp() {
     assert_eq!(p.boarding, 1);
     assert!(map.ramp_normal[2] > 0.4);
 }
+
+mod local_evidence {
+    use super::{ZERO, course};
+    use crate::{
+        console::Console,
+        course::display_tests::fixture,
+        play::{
+            Game, Spawn,
+            local_tape::{self, Build, Tape},
+            record::tests::Folder,
+        },
+    };
+    use std::fs;
+    use wosnext::commands::LONGEST_TICKS;
+
+    fn game() -> Game {
+        let map = course(&[], &[([500., -500., -16.], [1800., 500., 0.], None)]);
+        let mut g = Game::spawn(Spawn::local(map.spawn));
+        g.begin_surf(Box::new(map));
+        g.course = Some(fixture());
+        g.points = [0., 200., 400., 1000.]
+            .map(|x| (format!("p{x}"), [x, 0., 0.], ZERO))
+            .into();
+        g.restart();
+        g
+    }
+
+    fn session(dir: &Folder) -> (Game, Console) {
+        let mut g = game();
+        let mut c = Console::new("synthetic", false);
+        g.open_saves("synthetic", false, &mut c);
+        g.open_runs("synthetic", false, &mut c);
+        g.record.dir = Some(dir.0.join("synthetic"));
+        g.record.enable_local(Build {
+            map: "synthetic".into(),
+            bsp: [1; 32],
+            zone: [2; 32],
+        });
+        c.run("+forward");
+        (g, c)
+    }
+
+    fn finish(g: &mut Game, c: &mut Console) {
+        for _ in 0..220 {
+            g.tick(c);
+            if g.course.as_ref().unwrap().finished() {
+                return;
+            }
+        }
+        panic!("{} at {:?}", g.course_label, g.player.pos);
+    }
+
+    fn tapes(dir: &Folder) -> Vec<Tape> {
+        fs::read_dir(dir.0.join("synthetic"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "wosl"))
+            .map(|p| local_tape::decode(&fs::read(p).unwrap(), LONGEST_TICKS).unwrap())
+            .collect()
+    }
+
+    // No native world, save state or device events: play just the serialized commands.
+    fn replay(t: &Tape) {
+        crate::play::local_job::replay(&mut game(), t).unwrap();
+        let mut g = game();
+        let (track, stage) = t.origin;
+        g.place(track, stage.max(1), t.origin != (0, 0)).unwrap();
+        for (i, input) in t.inputs.iter().enumerate() {
+            if input.restarts() {
+                g.restart();
+            }
+            let before = g.course.as_ref().unwrap().attempt();
+            let mut cmd = g.cmd;
+            input.apply(&mut g.player, &mut cmd);
+            assert_eq!((cmd.forward, cmd.jump), (450., 0));
+            g.step(cmd);
+            if i + 1 == t.inputs.len() {
+                let c = g.course.as_ref().unwrap();
+                let a = c.attempt();
+                let seconds = if t.route.1 > 0 && !a.single() {
+                    let (n, seconds) = a.stage_done(&before).unwrap();
+                    assert_eq!(t.route, (0, n));
+                    seconds
+                } else {
+                    assert!(c.finished() && before.running());
+                    assert_eq!(t.route, crate::play::record::file::leg(&a));
+                    a.clock().unwrap()
+                };
+                assert_eq!(seconds, f64::from(t.elapsed) * f64::from(cmd.dt));
+            }
+        }
+    }
+
+    #[test]
+    fn main_split_immediately_then_retry_and_exit_on_last_tick() {
+        let dir = Folder::new("local-split");
+        let (mut g, mut c) = session(&dir);
+        for _ in 0..100 {
+            g.tick(&mut c);
+            if g.course.as_ref().unwrap().attempt().leg() == (0, 2) {
+                break;
+            }
+        }
+        assert!(g.last_times(&mut c));
+        assert!(!g.new_times(&mut c));
+        let first = tapes(&dir);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].route, (0, 1));
+        g.restart();
+        finish(&mut g, &mut c);
+        g.leave_map();
+        assert!(g.last_times(&mut c));
+        let mut all = tapes(&dir);
+        all.sort_by_key(|t| t.route);
+        assert_eq!(all.len(), 4);
+        for (i, t) in all.iter().enumerate() {
+            assert_eq!((t.origin, t.route, t.parts), ((0, 0), (0, i), 1));
+            assert_eq!(
+                t.inputs.iter().filter(|x| x.restarts()).count(),
+                usize::from(i != 1)
+            );
+            replay(t);
+        }
+    }
+
+    #[test]
+    fn segmented_main_bonus_and_standalone_stage_use_only_the_saved_prefix() {
+        let dir = Folder::new("local-branch");
+        let (mut g, mut c) = session(&dir);
+        for origin in [(0, 0), (1, 0), (0, 2)] {
+            for parts in [1, 3] {
+                g.place(origin.0, origin.1.max(1), origin != (0, 0))
+                    .unwrap();
+                for _ in 0..24 {
+                    g.tick(&mut c);
+                }
+                for _ in 1..parts {
+                    g.save_command("savepos", "", false).unwrap();
+                    c.run("+jump");
+                    for _ in 0..5 {
+                        g.tick(&mut c);
+                    }
+                    c.run("-jump; +forward");
+                    g.save_command("loadpos", "", false).unwrap();
+                    g.tick(&mut c);
+                }
+                finish(&mut g, &mut c);
+                let _ = g.last_times(&mut c);
+                let all = tapes(&dir);
+                let tape = all
+                    .iter()
+                    .find(|t| t.route == origin && t.parts == parts)
+                    .unwrap();
+                replay(tape);
+                if origin == (0, 0) {
+                    let split = all
+                        .iter()
+                        .find(|t| t.route == (0, 1) && t.parts == parts)
+                        .unwrap();
+                    replay(split);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opt_out_revokes_live_and_saved_inputs_until_restart() {
+        let dir = Folder::new("local-consent");
+        let (mut g, mut c) = session(&dir);
+        for switch in ["run_record", "run_send"] {
+            g.place(0, 1, true).unwrap();
+            c.run(&format!("{switch} 0"));
+            g.tick(&mut c);
+            c.run(&format!("{switch} 1"));
+            finish(&mut g, &mut c);
+            assert!(!g.last_times(&mut c));
+
+            g.place(0, 1, true).unwrap();
+            for _ in 0..24 {
+                g.tick(&mut c);
+            }
+            g.save_command("savepos", "", false).unwrap();
+            c.run(&format!("{switch} 0"));
+            g.actions(&mut c);
+            c.run(&format!("{switch} 1"));
+            g.tick(&mut c);
+            g.save_command("loadpos", "", false).unwrap();
+            finish(&mut g, &mut c);
+            assert!(!g.last_times(&mut c));
+        }
+        g.place(0, 1, true).unwrap();
+        for _ in 0..24 {
+            g.tick(&mut c);
+        }
+        g.save_command("savepos", "", false).unwrap();
+        g.saves.forget_memory();
+        g.save_command("loadpos", "", false).unwrap();
+        finish(&mut g, &mut c);
+        assert!(!g.last_times(&mut c));
+        assert!(tapes(&dir).is_empty());
+        g.place(0, 1, true).unwrap();
+        finish(&mut g, &mut c);
+        assert!(g.last_times(&mut c));
+        assert_eq!(tapes(&dir).len(), 1);
+        for entry in fs::read_dir(dir.0.join("synthetic")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "run") {
+                let text = fs::read_to_string(path).unwrap();
+                for key in ["connected ", "device ", "key "] {
+                    assert!(!text.lines().any(|line| line.starts_with(key)));
+                }
+            }
+        }
+    }
+}

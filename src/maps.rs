@@ -510,12 +510,22 @@ pub fn load_identified(
     digest: Option<&mut [u8; 32]>,
 ) -> Result<(Files, Vec<u8>)> {
     let (_, path) = find(id)?;
+    read_bsp(id, &path, collision, local, digest)
+}
+
+pub(crate) fn read_bsp(
+    id: &str,
+    path: &std::path::Path,
+    collision: bool,
+    local: bool,
+    digest: Option<&mut [u8; 32]>,
+) -> Result<(Files, Vec<u8>)> {
     check(
-        fs::symlink_metadata(&path)?.is_file(),
+        fs::symlink_metadata(path)?.is_file(),
         "expected regular BSP",
     )?;
     if id.eq_ignore_ascii_case("surf_anubis") {
-        let (files, bsp) = crate::pack::open_identified(&path, digest)?;
+        let (files, bsp) = crate::pack::open_identified(path, digest)?;
         return Ok((files, if collision { bsp } else { vec![] }));
     }
     let b = bounded(path, 512 << 20)?;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! The two calls of the zstd library this game needs.
-#[link(name = "zstd")]
+#[cfg_attr(not(local_replay_only), link(name = "zstd"))]
 unsafe extern "C" {
     fn ZSTD_compress(dst: *mut u8, room: usize, src: *const u8, len: usize, level: i32) -> usize;
     fn ZSTD_decompress(dst: *mut u8, room: usize, src: *const u8, len: usize) -> usize;

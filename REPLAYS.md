@@ -102,9 +102,25 @@ nothing.
 
 ## Local timers and automatic submissions
 
-A downloaded zone document on another map gives you an **unranked local timer**, not a new checker target. Times live in `runs/local/<map>/` and are not input replays. The local BSP mover doesn't use the native verifier. Some legacy checkpoint and movement rules differ; see [Maps](MENU.md#hosted-map-downloads).
+On a configured installation leave `run_record 1` and `run_send 1` on. Start a route normally, or use `main`, `stage N` or `bonus N`. An eligible personal best (PB) starts the sender in the background. It also checks for unfinished submissions shortly after launch. A saved time is **not** a confirmation. The public WOS leaderboard is read-only; TAS posting still needs separate confirmation.
 
-On a configured installation, `run_record 1` and `run_send 1` allow a sender to submit eligible clean and segmented PBs on supported mains and stages for Next verification. Restart before the attempt. The original public WOS leaderboard is read-only, and TAS posting needs separate confirmation. Use `--offline` for a local session.
+- The six pinned native layouts retain their own checker and `.wosc` format. Downloading a zone file does not add a native layout.
+- Other playable timed layouts use the local BSP mover. Their time-only rows stay in `runs/local/<map>/`. With a sender installed, an interactive session can also keep a `.wosl` command replay there. It contains the route, movement commands, view angles, clock, declared segment count and exact map and zone identities, not BSPs, zone files, save states or raw keystrokes. Old time-only rows can't be submitted retroactively.
+- The updated sender checks which builds its server accepts **before** uploading these replays. Until the server supports your exact build and recording length, your times stay local. Eligible main finishes, stage splits, standalone stages and bonuses are replayed separately from native courses. A confirmed placement appears under **Next local** for a linked account. Checkpoint and movement rules can differ from WOS; see [Maps](MENU.md#hosted-map-downloads).
+- Clean and declared segmented PBs are separate. For segments, use a save from the same attempt in this session. The recorder needs a continuous input path from a valid start; a position restored only from disk, practice or missing history is not sufficient. Restart after enabling recording or returning to standard movement. A successful replay confirms the clock, not who produced the inputs or whether saves were used.
+
+Use `run_send 0` to stop automatic sending, or `--offline` for local play. Previously saved eligible recordings can be picked up when sending resumes.
+
+### Checking local timer inputs (Linux)
+
+```sh
+cargo build --release --locked --no-default-features --features local-checker
+./target/release/wos-local-check --local-job-info
+./target/release/wos-local-check --local-job-build /path/to/maps map_name
+./target/release/wos-local-check --local-job /path/to/maps /path/to/run.wosl 60000
+```
+
+This CPU-only target uses the same build tools as the native checker plus Python 3. Use trusted, read-only `<map>.bsp` and `zones/local/<map>.json` (or `zones/dl/<map>.json`) files. The last argument limits commands, including run-up. A server must pin the checker and approved layouts, authenticate senders and isolate replay jobs. Don't accept a client-supplied map or treat a file digest as a verdict. `WOSLOC01` identifies the local replay rules as well as the encoding; change it if local movement or timer semantics change incompatibly without changing the shared course ID.
 
 ## Send times to a group by yourself
 

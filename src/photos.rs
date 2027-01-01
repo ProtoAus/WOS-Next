@@ -534,6 +534,7 @@ fn folder(drafts: bool) -> PathBuf {
     Path::new(paths::screenshots()).join(if drafts { "photo-drafts" } else { "map-photos" })
 }
 
+#[cfg(not(local_replay_only))]
 pub(super) fn run(args: &[String], budget: usize) -> Result<()> {
     let options = Options::parse(args)?;
     let root = folder(options.drafts);

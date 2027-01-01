@@ -97,6 +97,10 @@ fn ask(program: &Path, told: &To<Told>) -> io::Result<bool> {
 }
 
 impl Sender {
+    pub fn available(&self) -> bool {
+        self.work.is_some()
+    }
+
     /// Only for a player at the keys: not for a test or a picture.
     pub fn open(playing: bool, c: &mut Console) -> Self {
         let program = Path::new(".").join(FILE);

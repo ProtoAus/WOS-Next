@@ -2,6 +2,7 @@
 // Reuse the exact application assets and native libraries from the offline
 // crate. No second native build and no symlinks or generated source copies.
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(local_replay_only)");
     for (name, metadata) in [
         ("MOTION_ID", "DEP_WOSNEXT_MOTION_ID"),
         ("COURSE_ID", "DEP_WOSNEXT_COURSE_ID"),

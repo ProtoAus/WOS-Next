@@ -54,7 +54,7 @@ impl Row {
         };
         if !matches!(
             *source,
-            "next" | "ranked" | "momentum" | "ksf" | "community" | "wos"
+            "next" | "local" | "ranked" | "momentum" | "ksf" | "community" | "wos"
         ) || !atom(map, 128)
             || !atom(style, 24)
         {
@@ -68,10 +68,10 @@ impl Row {
             return None;
         }
         Some(Self {
-            source: if *source == "next" {
-                "Next".into()
-            } else {
-                format!("WOS {source}")
+            source: match *source {
+                "next" => "Next".into(),
+                "local" => "Next local".into(),
+                _ => format!("WOS {source}"),
             },
             map: map.to_string(),
             route: format!("{} / {style}", super::route_name((track, leg), false)),

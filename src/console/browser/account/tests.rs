@@ -3,6 +3,18 @@ use super::*;
 use crate::console::browser::Browser;
 
 #[test]
+fn separate_placements_for_local_layouts() {
+    let mut a = Account::default();
+    a.line("linked 0123abcd4567");
+    a.line("row local example 2 0 1230 3 clean");
+    a.line("row next example 0 2 1230 1 saves");
+    a.line("done");
+    assert_eq!(a.rows.len(), 2);
+    assert_eq!(a.rows[0].source, "Next local");
+    assert_eq!(a.rows[1].source, "Next");
+}
+
+#[test]
 fn personal_scroll_is_smooth_clamped_and_drag_matches_thumb() {
     let mut c = Console::new("", false);
     let mut b = Browser::new(false);

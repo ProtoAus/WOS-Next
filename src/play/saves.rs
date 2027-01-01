@@ -53,6 +53,8 @@ pub struct Save {
     ticket: u64,
     pub head: file::Head,
     exact: Option<(Exact, Local)>,
+    // Never serialized: only this session's exact Surf moment can use it.
+    pub(super) prefix: Option<record::local::Prefix>,
     // None: read it from its file when this save is loaded.
     tape: Option<Tape>,
     /// The recording does not lead to this moment. No need to try again.
@@ -215,6 +217,7 @@ impl Saves {
                     ticket: 0,
                     head,
                     exact: None,
+                    prefix: None,
                     tape: None,
                     astray: false,
                     line: None,
@@ -598,6 +601,10 @@ impl Game {
             publication,
             ticket,
             head,
+            prefix: match &exact {
+                Some((Exact::Free(..), _)) => self.record.local_prefix(self.hud_revision),
+                _ => None,
+            },
             exact,
             tape,
             astray: false,
@@ -678,6 +685,10 @@ impl Game {
             };
         }
         let more = self.enter(&head, exact.as_ref(), tape);
+        if matches!(exact, Some((Exact::Free(..), _))) {
+            let prefix = self.saves.list[i].prefix.as_ref();
+            self.record.resume_local(prefix, self.hud_revision);
+        }
         if !more.is_empty() {
             note = more;
         }
@@ -752,6 +763,7 @@ impl Game {
         exact: Option<&(Exact, Local)>,
         tape: Option<Tape>,
     ) -> &'static str {
+        self.record.resume_local(None, self.hud_revision);
         let mut note = "";
         let tape = tape.map(|t| t.in_practice(head.attempt));
         // A slot of an earlier map activation refuses; the pose still works.
@@ -894,7 +906,7 @@ impl Saves {
     /// Only the files are left, as after a new start.
     pub(crate) fn forget_memory(&mut self) {
         for s in &mut self.list {
-            (s.exact, s.tape) = (None, None);
+            (s.exact, s.tape, s.prefix) = (None, None, None);
         }
     }
     /// A list to look at, for tests of the window.
@@ -914,6 +926,7 @@ impl Saves {
                     ..file::Head::default()
                 },
                 exact: None,
+                prefix: None,
                 tape: None,
                 astray: false,
                 line: Some(Line::default()),

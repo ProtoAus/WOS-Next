@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Automatic submissions**: with a configured sender, timed local layouts can now submit clean and segmented bests for separate Next replay checks. Only exact builds enabled by the server are sent. No change to native course pins, original WOS rankings or TAS consent.
+
 - **Maps and times**: ordinary launches open the public catalogue when web support is built. Solo starts in Maps. Get & play supports Surf, Bhop and their editions, including local timers on zoned maps beyond the six verified courses. Tab preloads the original WOS ranked board, separate from your local times. `--offline` skips the network.
 - **Rooms**: `--no-sound` no longer skips a configured Internet relay. Operators can run the authenticated relay behind IPv4 port forwarding. Public profiles are still supplied separately.
 

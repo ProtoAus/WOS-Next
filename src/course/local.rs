@@ -17,9 +17,13 @@ use std::path::Path;
 const MAX_BYTES: usize = 256 * 1024;
 
 impl Course {
-    /// Unranked practice, never a substitute for `load` in the checker.
-    /// The host must resolve the restart destinations against the loaded BSP.
+    /// Local movement rules only; never a substitute for `load` on a native route.
     pub fn load_local(maps: &Path, name: &str) -> Result<Self> {
+        Self::local_identified(maps, name).map(|(course, _)| course)
+    }
+
+    /// Identify the exact bytes that were parsed, not a later read of the same path.
+    pub fn local_identified(maps: &Path, name: &str) -> Result<(Self, [u8; 32])> {
         check(
             (1..=64).contains(&name.len())
                 && name
@@ -40,7 +44,7 @@ impl Course {
         };
         check(metadata.is_file(), "not a local zone file")?;
         let bytes = bounded(path, MAX_BYTES)?;
-        decode(std::str::from_utf8(&bytes)?)
+        Ok((decode(std::str::from_utf8(&bytes)?)?, crate::digest(&bytes)))
     }
 }
 
