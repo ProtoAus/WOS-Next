@@ -143,7 +143,7 @@ fn inventory(options: &Options, root: &Path) -> Result<Vec<Entry>> {
     entries.sort_by_key(|m| !m.local);
     check(
         !entries.is_empty(),
-        "No matching maps. Install trusted BSPs or add --menu-web to the photo queue",
+        "No matching maps. Install trusted BSPs or try photos online (--menu-web for the CLI).",
     )?;
     Ok(entries)
 }
@@ -206,9 +206,23 @@ fn action(e: &Event) -> Option<Action> {
         _ => None,
     }
 }
-struct Studio {
-    gpu: Video,
-    ui: Ui,
+struct Events<'a> {
+    gamepad: &'a mut crate::input::Gamepad,
+    quit: &'a mut bool,
+}
+impl Events<'_> {
+    fn next(&mut self, gpu: &Video) -> Option<Event> {
+        let e = gpu.event()?;
+        // Esc leaves the tool; closing the native window leaves the game.
+        *self.quit |= e.kind == 1;
+        self.gamepad.loading_event(&e);
+        Some(e)
+    }
+}
+struct Studio<'a> {
+    gpu: &'a mut Video,
+    ui: &'a mut Ui,
+    events: Events<'a>,
     root: PathBuf,
     count: usize,
     done: usize,
@@ -218,7 +232,7 @@ struct Studio {
     drafts: bool,
     index: storage::Index,
 }
-impl Studio {
+impl Studio<'_> {
     fn status(&mut self, id: &str, text: &str) -> Result<()> {
         self.ui.resize(self.gpu.canvas());
         self.ui
@@ -226,9 +240,9 @@ impl Studio {
         self.gpu.render_browser(true, &self.ui.verts)?;
         Ok(())
     }
-    fn during_load(&self) -> Option<Action> {
+    fn during_load(&mut self) -> Option<Action> {
         let mut action_requested = None;
-        while let Some(e) = self.gpu.event() {
+        while let Some(e) = self.events.next(self.gpu) {
             match action(&e) {
                 Some(Action::Quit) => return Some(Action::Quit),
                 Some(a @ (Action::Skip | Action::Back | Action::Retry | Action::Sheet)) => {
@@ -350,7 +364,7 @@ impl Studio {
             let now = Instant::now();
             let mut shoot =
                 self.drafts && shown && now.duration_since(armed) >= Duration::from_millis(350);
-            while let Some(e) = self.gpu.event() {
+            while let Some(e) = self.events.next(self.gpu) {
                 match action(&e) {
                     Some(Action::Shoot) => {
                         shoot = shown && now.duration_since(armed) >= Duration::from_millis(250)
@@ -416,7 +430,7 @@ impl Studio {
                                 Ok::<_, String>(take)
                             })?;
                         while !worker.is_finished() {
-                            while let Some(e) = self.gpu.event() {
+                            while let Some(e) = self.events.next(self.gpu) {
                                 match action(&e) {
                                     Some(Action::Quit) => quit = true,
                                     Some(Action::Sheet) => review = true,
@@ -513,55 +527,20 @@ fn reorder(queue: &mut VecDeque<usize>, entries: &[Entry], to: usize) {
     );
 }
 
+fn folder(drafts: bool) -> PathBuf {
+    Path::new(paths::screenshots()).join(if drafts { "photo-drafts" } else { "map-photos" })
+}
+
 pub(super) fn run(args: &[String], budget: usize) -> Result<()> {
     let options = Options::parse(args)?;
-    let root = Path::new(paths::screenshots()).join(if options.drafts {
-        "photo-drafts"
-    } else {
-        "map-photos"
-    });
-    let mut entries = inventory(&options, &root)?;
-    let count = entries.len();
-    let done = entries.iter().filter(|e| e.done).count();
-    let remote = entries.iter().filter(|e| !e.local && !e.done).count();
-    let mut queue: VecDeque<_> = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(i, e)| (!e.done || options.map.is_some()).then_some(i))
-        .collect();
-    eprintln!(
-        "Photo queue: {done}/{count} complete, {remote} to download. Review: {}/index.html",
-        root.display()
-    );
-    if options.list {
-        for e in entries {
-            println!(
-                "{}\t{}",
-                if e.done {
-                    "DONE"
-                } else if e.local {
-                    "NEXT"
-                } else {
-                    "GET"
-                },
-                e.id
-            );
-        }
+    let root = folder(options.drafts);
+    let entries = inventory(&options, &root)?;
+    let Some(session) = Session::prepare(options, root, entries)? else {
         return Ok(());
-    }
-    storage::directory(Path::new(paths::screenshots()))?;
-    storage::directory(&root)?;
-    let lock = fs::File::open(&root)?;
-    lock.try_lock()
-        .map_err(|_| "This photo queue is already open")?;
-    let index = storage::index(&root)?;
-    storage::gallery(&root, &index)?;
-    if queue.is_empty() && !options.review {
-        return Ok(());
-    }
+    };
     let mut gpu = Video::new(
         &mut Scene::menu(),
-        options.validate,
+        session.options.validate,
         4,
         true,
         true,
@@ -569,62 +548,212 @@ pub(super) fn run(args: &[String], budget: usize) -> Result<()> {
         false,
     )?;
     gpu.photo_begin();
-    let ui = Ui::new(std::mem::take(&mut gpu.glyphs));
-    let mut studio = Studio {
-        gpu,
-        ui,
-        root,
-        count,
-        done,
-        status: String::new(),
-        guides: false,
-        hidden: false,
-        drafts: options.drafts,
-        index,
-    };
-    if options.review {
-        match studio.sheet(&entries, None)? {
-            Action::Jump(i) => reorder(&mut queue, &entries, i),
-            _ => return Ok(()),
+    let mut ui = Ui::new(std::mem::take(&mut gpu.glyphs));
+    session.play(
+        &mut gpu,
+        &mut ui,
+        Events {
+            gamepad: &mut Default::default(),
+            quit: &mut false,
+        },
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Request {
+    Local,
+    Online,
+    Drafts,
+}
+impl Request {
+    pub fn parse(arg: &str) -> Result<Self> {
+        match arg.trim().to_ascii_lowercase().as_str() {
+            "" | "local" => Ok(Self::Local),
+            "online" if cfg!(feature = "menu-web") => Ok(Self::Online),
+            "online" => {
+                Err("Hosted maps need a menu-web build. Use photos for installed maps.".into())
+            }
+            "drafts" => Ok(Self::Drafts),
+            _ => Err("Usage: photos [local | online | drafts]".into()),
         }
     }
-    let mut history = Vec::new();
-    while let Some(i) = queue.pop_front() {
-        let mut action = studio.show(&mut entries, i)?;
-        if action == Action::Sheet {
-            action = studio.sheet(&entries, Some(i))?;
+    pub fn open(
+        self,
+        gpu: &mut Video,
+        ui: &mut Ui,
+        gamepad: &mut crate::input::Gamepad,
+        quit: &mut bool,
+    ) -> Result<()> {
+        let options = Options {
+            #[cfg(feature = "menu-web")]
+            web: self == Self::Online,
+            drafts: self == Self::Drafts,
+            map: None,
+            list: false,
+            review: true,
+            validate: false,
+        };
+        let root = folder(options.drafts);
+        let mut events = Events { gamepad, quit };
+        gpu.with_photos(|gpu| {
+            gpu.focus(true);
+            // Scanning the catalogue (including a network request only with
+            // explicit opt-in) must not stall the window's event queue.
+            let scan = std::thread::Builder::new()
+                .name("photo-index".into())
+                .spawn(move || {
+                    inventory(&options, &root)
+                        .map(|entries| (options, root, entries))
+                        .map_err(|e| e.to_string())
+                })?;
+            while !scan.is_finished() {
+                while let Some(e) = events.next(gpu) {
+                    if matches!(action(&e), Some(Action::Quit | Action::Sheet)) {
+                        // Read-only worker. No downloads or gallery writes can follow cancellation.
+                        return Ok(());
+                    }
+                }
+                ui.resize(gpu.canvas());
+                ui.photo_loading("Map photos", "Reading catalogue", "", 0, 0);
+                gpu.render_browser(true, &ui.verts)?;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let (options, root, entries) = scan.join().map_err(|_| "Photo scan stopped")??;
+            if let Some(session) = Session::prepare(options, root, entries)? {
+                session.play(gpu, ui, events)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+struct Session {
+    options: Options,
+    entries: Vec<Entry>,
+    root: PathBuf,
+    queue: VecDeque<usize>,
+    done: usize,
+    index: storage::Index,
+    _lock: fs::File,
+}
+impl Session {
+    fn prepare(options: Options, root: PathBuf, entries: Vec<Entry>) -> Result<Option<Self>> {
+        let count = entries.len();
+        let done = entries.iter().filter(|e| e.done).count();
+        let remote = entries.iter().filter(|e| !e.local && !e.done).count();
+        let queue: VecDeque<_> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| (!e.done || options.map.is_some()).then_some(i))
+            .collect();
+        eprintln!(
+            "Photo queue: {done}/{count} complete, {remote} to download. Review: {}/index.html",
+            root.display()
+        );
+        if options.list {
+            for e in entries {
+                println!(
+                    "{}\t{}",
+                    if e.done {
+                        "DONE"
+                    } else if e.local {
+                        "NEXT"
+                    } else {
+                        "GET"
+                    },
+                    e.id
+                );
+            }
+            return Ok(None);
         }
-        match action {
-            Action::Jump(to) => {
-                if to != i {
+        storage::directory(Path::new(paths::screenshots()))?;
+        storage::directory(&root)?;
+        let lock = fs::File::open(&root)?;
+        lock.try_lock()
+            .map_err(|_| "This photo queue is already open")?;
+        let index = storage::index(&root)?;
+        storage::gallery(&root, &index)?;
+        if queue.is_empty() && !options.review {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            options,
+            entries,
+            root,
+            queue,
+            done,
+            index,
+            _lock: lock,
+        }))
+    }
+    fn play(self, gpu: &mut Video, ui: &mut Ui, events: Events<'_>) -> Result<()> {
+        let Session {
+            options,
+            mut entries,
+            root,
+            mut queue,
+            done,
+            index,
+            _lock,
+        } = self;
+        let count = entries.len();
+        let mut studio = Studio {
+            gpu,
+            ui,
+            events,
+            root,
+            count,
+            done,
+            status: String::new(),
+            guides: false,
+            hidden: false,
+            drafts: options.drafts,
+            index,
+        };
+        if options.review {
+            match studio.sheet(&entries, None)? {
+                Action::Jump(i) => reorder(&mut queue, &entries, i),
+                _ => return Ok(()),
+            }
+        }
+        let mut history = Vec::new();
+        while let Some(i) = queue.pop_front() {
+            let mut action = studio.show(&mut entries, i)?;
+            if action == Action::Sheet {
+                action = studio.sheet(&entries, Some(i))?;
+            }
+            match action {
+                Action::Jump(to) => {
+                    if to != i {
+                        history.push(i);
+                    }
+                    reorder(&mut queue, &entries, to);
+                }
+                Action::Resume | Action::Sheet => queue.push_front(i),
+                Action::Quit => break,
+                Action::Retry => queue.push_front(i),
+                Action::Back => {
+                    queue.push_front(i);
+                    if let Some(prev) = history.pop() {
+                        queue.push_front(prev);
+                    } else {
+                        studio.status = "Already at the first map".into();
+                    }
+                }
+                Action::Skip | Action::Shoot => {
+                    if action == Action::Skip {
+                        studio.status = format!("Skipped {}   /   still pending", entries[i].id);
+                    }
                     history.push(i);
                 }
-                reorder(&mut queue, &entries, to);
-            }
-            Action::Resume | Action::Sheet => queue.push_front(i),
-            Action::Quit => break,
-            Action::Retry => queue.push_front(i),
-            Action::Back => {
-                queue.push_front(i);
-                if let Some(prev) = history.pop() {
-                    queue.push_front(prev);
-                } else {
-                    studio.status = "Already at the first map".into();
-                }
-            }
-            Action::Skip | Action::Shoot => {
-                if action == Action::Skip {
-                    studio.status = format!("Skipped {}   /   still pending", entries[i].id);
-                }
-                history.push(i);
             }
         }
+        eprintln!(
+            "Photo session: {} / {} complete. Review: {}/index.html",
+            studio.done,
+            count,
+            studio.root.display()
+        );
+        Ok(())
     }
-    eprintln!(
-        "Photo session: {} / {} complete. Review: {}/index.html",
-        studio.done,
-        count,
-        studio.root.display()
-    );
-    Ok(())
 }

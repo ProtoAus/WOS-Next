@@ -8,6 +8,12 @@ Fly the camera to your favourite angle. **Click once or press F9** to render a c
 
 ## In-game checklist
 
+**Already in the game?** Press the backtick key (\`) to open the console, type `photos` and press Enter. The checklist uses the same window and starts with your installed maps. Escape from the initial list or camera returns to the game without reloading your map. From a camera, Tab opens the list and Escape in that list returns to the camera. F10 leaves photography even with the list open. Close the actual window to exit the game.
+
+- `photos online` includes the hosted catalogue on a `menu-web` build. Starting a shoot in that list allows missing builds to be downloaded and installed as you reach them. `photos` alone never fetches them.
+- `photos drafts` opens the separate automatic queue for installed maps. Opening a row starts automatic shooting from it; it never approves a take.
+- Finish or restart an active timed run, stop playback or capture, or leave your active multiplayer room first. There is no need to restart the game.
+
 Press **Tab** during a shoot, or open the list directly with `./wosnext --photo-queue --review`. Add `--menu-web` for the full catalogue. Rows follow the shooting order: installed maps first, then hosted builds, alphabetically in each group. Green **COMPLETE** means a saved take matches the current file. Select a row to see the last preview, then **Retake selected** or **Open selected**. A changed map may still have a previous preview, but is pending again.
 
 - **Next unfinished** (N in the list) opens the first unchecked row, including any you skipped before. If that's the camera you already have, it returns without reloading. Single click selects; double-click or Enter opens. The wheel, arrows, PgUp, PgDn, Home and End navigate. Tab or Esc closes the list; F10 exits the session.

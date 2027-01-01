@@ -46,6 +46,28 @@ fn cam() -> Camera {
     }
 }
 #[test]
+fn console_opens_a_review_not_a_batch_or_shell() {
+    let mut c = crate::console::Console::new("", false);
+    c.toggle();
+    c.event(&Event::sample(0, 4, "phot"));
+    assert!(c.suggestions.names.iter().any(|name| name == "photos"));
+    c.event(&Event::sample(0, 4, "os"));
+    c.event(&Event::sample(0, 2, "return"));
+    assert_eq!(c.photos.take(), Some(Request::Local));
+    c.run("photos --map ../../file");
+    assert!(c.photos.is_none());
+    c.run("photos online");
+    assert_eq!(
+        c.photos.take(),
+        cfg!(feature = "menu-web").then_some(Request::Online)
+    );
+    c.run("photos DRAFTS");
+    assert_eq!(c.photos, Some(Request::Drafts));
+    c.enter_level("other", false);
+    assert!(c.photos.is_none());
+}
+
+#[test]
 fn interrupted_failed_wrong_size_and_tampered_takes_stay_pending() {
     let tmp = Scratch::new();
     let dir = tmp.0.join("surf_example");

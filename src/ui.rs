@@ -613,7 +613,7 @@ impl Ui {
             |ui| &mut ui.scrollback,
             key,
             |ui| {
-                let mut baseline = line - step * 0.52;
+                let mut baseline = line - step * 0.38;
                 'lines: for entry in c.lines.iter().rev().skip(c.scroll) {
                     let col = if entry.starts_with('>') {
                         ICE
@@ -651,14 +651,15 @@ impl Ui {
         );
         let base = line + step * 0.78 + 1.;
         self.well([x + 12., line, w - 24., step + 5.], base, size);
-        let range = text::input_range(&c.input, c.cursor, size, w - 76.);
+        let (offset, range) = c.input_layout();
+        let input_x = x + offset;
         let (start, end) = (range.start, range.end);
         let sel = c.selected();
         let a = sel.start.max(start);
         let b = sel.end.min(end);
         if a < b {
             self.rect(
-                x + 53. + self.width(size, &c.input[start..a]),
+                input_x + self.width(size, &c.input[start..a]),
                 line + 3.,
                 self.width(size, &c.input[a..b]),
                 step - 1.,
@@ -666,10 +667,10 @@ impl Ui {
                 alpha(ICE, 0.42),
             );
         }
-        self.label(x + 53., base, size, INK, &c.input[start..end]);
+        self.label(input_x, base, size, INK, &c.input[start..end]);
         if (t * 2.).fract() < 0.62 {
             self.rect(
-                x + 53. + self.width(size, &c.input[start..c.cursor]),
+                input_x + self.width(size, &c.input[start..c.cursor]),
                 line + 5.,
                 2.,
                 step - 5.,

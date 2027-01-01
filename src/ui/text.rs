@@ -30,6 +30,9 @@ fn advance(row: usize, b: u8) -> f32 {
         .get()
         .map_or_else(|| super::cell((row + 12) as f32), |a| a[index(row, b)])
 }
+pub(crate) fn prompt_width(size: f32) -> f32 {
+    advance(regular(size), b'>') + (size * 0.25).round().max(4.)
+}
 pub(crate) fn input_range(
     text: &str,
     cursor: usize,

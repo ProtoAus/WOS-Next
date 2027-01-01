@@ -190,6 +190,8 @@ unsafe extern "C" {
     ) -> i32;
     fn gpu_canvas(size: *mut u32);
     fn gpu_photo_begin();
+    fn gpu_photo_enter();
+    fn gpu_photo_leave();
     fn gpu_photo_canvas() -> i32;
     fn photo_save(pixels: *mut u8, path: *const c_char, preview: *const c_char) -> i32;
     fn photo_thumbnail(path: *const c_char) -> i32;
@@ -421,6 +423,27 @@ impl Video {
     pub fn photo_begin(&mut self) {
         // SAFETY: this thread owns the live SDL window throughout photo mode.
         unsafe { gpu_photo_begin() };
+    }
+    /// At a frame boundary only. No new window, second SDL device or reload
+    /// of the player's map. Restore the bindings even on a failed photo load.
+    pub fn with_photos<T>(&mut self, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let textures = self.active.clone();
+        let (font, ldr, dirty) = (self.font, self.ldr_page, self.dirty);
+        let fitting = self.fitting.take();
+        let (blur, queue) = (self.blur, self.queue);
+        self.blur = false;
+        self.queue = false;
+        // SAFETY: exclusive render-thread access. `textures` keeps all the
+        // parked texture handles valid across any number of photo map swaps.
+        unsafe { gpu_photo_enter() };
+        let result = run(self);
+        unsafe { gpu_photo_leave() };
+        self.active = textures;
+        (self.font, self.ldr_page, self.dirty) = (font, ldr, dirty);
+        self.fitting = fitting;
+        (self.blur, self.queue) = (blur, queue);
+        self.canvas();
+        result
     }
     pub fn photo_frame(&mut self, files: &Files, scene: &mut Scene, view: &View) -> Result<Photo> {
         let mut photo = Photo(vec![0; 3840 * 2160 * 3]);

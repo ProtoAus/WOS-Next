@@ -405,6 +405,7 @@ fn run() -> Result<()> {
     let motion_start = Instant::now();
     let spawn = setup.stage(bsp)?;
     let mut g = setup.spawn(spawn, &mut c);
+    let recording_requested = capture.is_some();
     let mut recording = capture
         .map(|request| capture::Recorder::start(request, &mut g, &mut c))
         .transpose()?
@@ -702,6 +703,55 @@ fn run() -> Result<()> {
     // A run with a time was saved that the sender does not know of.
     let mut kept = false;
     while !g.quit && frames < limit {
+        // Service between frames, before acquiring a swapchain image. Photo
+        // maps never become the player's level or enter a room.
+        if let Some(request) = c.photos.take() {
+            #[cfg(feature = "rooms")]
+            let in_room = !level.is_empty() && room.as_ref().is_some_and(|r| r.connected());
+            #[cfg(not(feature = "rooms"))]
+            let in_room = false;
+            if capture || !playing || recording_requested || g.watching() {
+                c.log("Finish capture or playback before opening photos.");
+            } else if in_room {
+                c.log("Leave the active room before opening photos.");
+            } else if g
+                .course
+                .as_ref()
+                .is_some_and(|course| course.attempt().running())
+            {
+                c.log("Finish or restart the timed run before opening photos.");
+            } else {
+                c.release();
+                g.gamepad.release();
+                if let Some(audio) = &mut sound {
+                    audio.silence();
+                }
+                let result = request.open(&mut gpu, &mut ui, &mut g.gamepad, &mut g.quit);
+                if g.quit {
+                    break;
+                }
+                scene.forget_mirror();
+                #[cfg(feature = "menu-web")]
+                if request == photos::Request::Online {
+                    c.photos_installed();
+                }
+                if let Err(error) = result {
+                    if !c.visible {
+                        c.toggle();
+                    }
+                    c.log(&format!("error: {error}"));
+                }
+                open = c.captured();
+                gpu.focus(open);
+                // Neither the shutter nor elapsed studio time is game input.
+                input = input::Input::new(video::ticks_ns());
+                last_present = None;
+                stamps.clear();
+                sample_at = 0;
+                sample_ms = 0.;
+                fps = 0.;
+            }
+        }
         let now = Instant::now();
         gpu.mark(false);
         let t = (now - start).as_secs_f32();

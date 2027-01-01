@@ -145,7 +145,7 @@ impl Sheet {
         }
     }
 }
-impl Studio {
+impl Studio<'_> {
     pub(super) fn sheet(&mut self, entries: &[Entry], current: Option<usize>) -> Result<Action> {
         self.gpu.focus(true);
         let mut layout = Layout::new(self.gpu.canvas());
@@ -160,7 +160,7 @@ impl Studio {
                 sheet.keep_visible(layout.rows, entries.len());
             }
             let old = sheet.selected;
-            while let Some(e) = self.gpu.event() {
+            while let Some(e) = self.events.next(self.gpu) {
                 let point = if matches!(e.kind, 5 | 6) {
                     self.gpu.photo_pointer(e.x, e.y)
                 } else {

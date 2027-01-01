@@ -760,6 +760,45 @@ int gpu_wait_done(void) {
 // Photo mode renders a 16:9 preview and temporarily allocates native UHD
 // targets for the shutter. Neither the compositor nor the monitor sets PNG size.
 static bool photo_mode;
+// In-game photography borrows the device. Park only the map-specific buffers
+// and the menu background; the font binding remains usable for the checklist.
+// Rust retains the corresponding texture owners until the game is back.
+static struct {
+  Stream world[MIRRORED + 1];
+  Live lamps;
+  SDL_GPUTexture *bindings[COUNT(images)];
+  MenuPage background;
+  SDL_GPUTransferBuffer *queued;
+} parked;
+void gpu_photo_enter(void) {
+  photo_mode = true;
+  memcpy(parked.world, streams, sizeof parked.world);
+  memset(streams, 0, sizeof parked.world);
+  parked.lamps = live;
+  live = (Live){0};
+  memcpy(parked.bindings, images, sizeof images);
+  parked.background = menu.pages[PHOTO];
+  parked.queued = menu.queued[PHOTO * MENU_LAYERS];
+  menu.pages[PHOTO] = (MenuPage){0};
+  menu.queued[PHOTO * MENU_LAYERS] = NULL;
+}
+void gpu_photo_leave(void) {
+  for (int i = STATIC; i <= MIRRORED; i++)
+    release_stream(&streams[i]);
+  release_live(&live);
+  memcpy(streams, parked.world, sizeof parked.world);
+  live = parked.lamps;
+  memcpy(images, parked.bindings, sizeof images);
+  if (menu.pages[PHOTO].image)
+    SDL_ReleaseGPUTexture(dev, menu.pages[PHOTO].image);
+  if (menu.queued[PHOTO * MENU_LAYERS])
+    SDL_ReleaseGPUTransferBuffer(dev, menu.queued[PHOTO * MENU_LAYERS]);
+  menu.pages[PHOTO] = parked.background;
+  menu.queued[PHOTO * MENU_LAYERS] = parked.queued;
+  menu.dirty |= parked.queued != NULL;
+  memset(&parked, 0, sizeof parked);
+  photo_mode = false;
+}
 int gpu_photo_canvas(void) {
   photo_mode = true;
   return (W == 3840 && H == 2160) || targets(3840, 2160, range_map != NULL);
@@ -1163,6 +1202,10 @@ typedef struct {
 static void draw_list(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
                       const Frame *f, SDL_GPUGraphicsPipeline **list,
                       const List *l, bool background, int blended, bool lamps) {
+  // The in-game checklist can draw before the first photo map is loaded.
+  // There is then no world vertex buffer to bind, even for an empty list.
+  if (!l->count)
+    return;
   const bool transparent = blended == 1;
   int current = transparent ? ALPHA : (f->wire ? WIRE : OPAQUE);
   SDL_BindGPUGraphicsPipeline(pass, list[current]);

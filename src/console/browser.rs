@@ -1160,6 +1160,15 @@ impl Console {
             None
         }
     }
+    #[cfg(feature = "menu-web")]
+    pub fn photos_installed(&mut self) {
+        self.map_names = None;
+        if let Some(browser) = self.browser.as_mut() {
+            browser.io.scan = true;
+        } else {
+            self.refresh_maps();
+        }
+    }
     pub fn browser_frame(&mut self) {
         if self.front_browser().is_none() {
             #[cfg(feature = "menu-web")]

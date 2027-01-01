@@ -93,6 +93,25 @@ fn menu_controls_stay_inside_and_apart_at_every_size() {
 }
 
 #[test]
+fn console_prompt_and_caret_share_the_scrolled_text_origin() {
+    let mut c = Console::new("", false);
+    c.toggle();
+    for px in [12, 19, 38] {
+        c.run(&format!("con_textsize {px}"));
+        c.input = "a".repeat(256);
+        c.cursor = c.input.len();
+        let (start, range) = c.input_layout();
+        let cell = crate::ui::cell(px as f32);
+        let gap = start - INSET - TEXT - cell;
+        assert!((4.0..=10.0).contains(&gap));
+        assert!(range.start > 0);
+        assert_eq!(c.input_column(start - 1.), range.start);
+        assert_eq!(c.input_column(start + cell), range.start + 1);
+        assert_eq!(c.input_column(c.rect()[2]), range.end);
+    }
+}
+
+#[test]
 fn console_drag_snaps_and_does_not_change_menu_or_eat_editing() {
     let c = &mut Console::new("", false);
     c.toggle();
