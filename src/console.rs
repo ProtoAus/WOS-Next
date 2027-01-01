@@ -2,6 +2,8 @@
 pub mod bindings;
 pub mod board;
 pub mod browser;
+#[cfg(feature = "rooms")]
+pub mod chat;
 pub mod hud;
 pub mod lab;
 mod log;
@@ -303,7 +305,7 @@ pub struct Console {
     #[cfg(feature = "rooms")]
     pub can_chat: bool,
     #[cfg(feature = "rooms")]
-    pub room_draft: Option<String>,
+    pub room_draft: Option<chat::Draft>,
     pub visible: bool,
     pub photos: Option<crate::photos::Request>,
     pub picker: picker::Picker,
@@ -1454,28 +1456,21 @@ impl Console {
     // entry. Y opens literal chat only if the player hasn't bound it.
     #[cfg(feature = "rooms")]
     fn chat_event(&mut self, e: &Event, name: &str) -> bool {
+        if e.kind == 1 {
+            return false;
+        }
+        let screen = self.screen();
         if let Some(s) = self.room_draft.as_mut() {
-            match (e.kind, name) {
-                (1, _) => return false,
-                (9, _) | (2, "escape") => self.room_draft = None,
-                (2, "return" | "keypadenter") => {
-                    let text = self.room_draft.take().unwrap();
+            match s.input(e, name, screen) {
+                chat::Action::Close => self.room_draft = None,
+                chat::Action::Send => {
+                    let text = self.room_draft.take().unwrap().text;
                     if self.can_chat && surf_rooms::valid_chat(&text) {
                         self.room_actions
                             .push_back(crate::social::Action::message(text));
                     }
                 }
-                (2, "backspace") => {
-                    s.pop();
-                }
-                (4, _) => s.extend(
-                    e.name()
-                        .bytes()
-                        .filter(|b| (32..=126).contains(b))
-                        .take(96 - s.len())
-                        .map(char::from),
-                ),
-                _ => (),
+                chat::Action::Edit => (),
             }
             return true;
         }
@@ -1492,7 +1487,7 @@ impl Console {
             && !self.binds.contains_key(&name.to_ascii_lowercase())
         {
             self.release();
-            self.room_draft = Some(String::new());
+            self.room_draft = Some(chat::Draft::default());
             return true;
         }
         false

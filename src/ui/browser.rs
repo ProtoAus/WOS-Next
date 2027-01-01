@@ -52,7 +52,7 @@ impl Ui {
             [4., slot as f32, radius, 0.],
         );
     }
-    fn portrait(&mut self, b: &Browser, r: Rect, name: &str, id: Option<&String>) {
+    pub(super) fn portrait(&mut self, b: &Browser, r: Rect, name: &str, id: Option<&String>) {
         let [x, y, d, _] = r;
         if let Some(slot) = id.and_then(|s| b.avatar(s)) {
             self.menu_image(r, slot, d / 2.);
@@ -143,6 +143,8 @@ impl Ui {
         self.masthead(b);
         if b.missions() {
             self.mission_page(b, look, c.invited());
+        } else if b.page == crate::console::browser::ACCOUNT {
+            self.account_page(b, look);
         } else if b.page == rider::PAGE {
             self.rider_page(b, c, look);
         } else if b.page == 0 && b.selected().is_none() {
@@ -195,7 +197,7 @@ impl Ui {
         } else if b.missions() && b.story.editing {
             "Ctrl+V  Public WOS profile link, handle or mark     Enter  Save     Esc  Cancel     No Steam codes"
         } else if b.missions() && b.story.wos {
-            "WOS results only     Enter  Practice in Next     Left / Right  Chapter     Tab  Next     F5  Refresh"
+            "Enter  Practice map     Left / Right  Chapter     Tab  Local practice     F5  Refresh"
         } else if b.missions() {
             "Enter  Play     Up / Down  Mission     Left / Right  Chapter     Tab  WOS     Esc  Back"
         } else if b.page == rider::PAGE {
@@ -204,12 +206,14 @@ impl Ui {
             } else {
                 "Left / Right  Rotate     Space  Pose     L  Rig lab     Esc  Lobbies     F10  Quit"
             }
+        } else if b.page == crate::console::browser::ACCOUNT {
+            "Select a ladder to see goals     F5  Refresh     Esc  Lobbies"
         } else if b.page > 1 {
             "Enter  Maps     Esc  Back"
+        } else if b.page == 0 && b.status == Connection::Online && !b.visible.is_empty() {
+            "Enter  Join / Start lobby     F7  Chat     F5  Refresh     F10  Quit"
         } else if b.page == 0 && !b.account.enabled {
             "Enter  Browse maps     F2  Bindings     F3  HUD     F4  Rider     F5  Refresh     F10  Quit"
-        } else if b.page == 0 && b.status == Connection::Online {
-            "Enter  Join / Browse maps     F11  Steam & records     F7  Chat     F5  Refresh     F10  Quit"
         } else if b.page == 0 && b.visible.is_empty() {
             "Enter  Browse maps     F11  Steam & records     F2  Bindings     F4  Rider     F5  Refresh     F10  Quit"
         } else if b.page == 0 {
@@ -578,14 +582,16 @@ impl Ui {
             let tx = img[0] + img[2] + 10. * s;
             let right = x + w - 9. * s;
             let podium = catalog && !m.podium[b.source].is_empty();
+            let n = b.playing(m).count();
             let cut = if catalog && !podium {
                 right
             } else if catalog {
                 right - 117. * s
+            } else if n == 0 {
+                right - self.width(14. * s, "Start lobby") - 8.
             } else {
                 right - (w * 0.39).min(212. * s)
             };
-            let n = b.playing(m).count();
             let title = if selected { SEA } else { INK };
             let info_y = if catalog && b.status == Connection::Online {
                 cy
@@ -702,6 +708,8 @@ impl Ui {
                         self.align_right(right, yc + 5. * s, 14. * s, DIM, "-")
                     }
                 }
+            } else if n == 0 {
+                self.align_right(right, cy + 5. * s, 14. * s, ICE, "Start lobby");
             } else {
                 self.align_right(right, cy + 5. * s, 15. * s, MINT, &n.to_string());
                 for (j, p) in b.playing(m).take(2).enumerate() {
@@ -820,6 +828,8 @@ impl Ui {
             format!("Join {p}")
         } else if n > 0 {
             "Join players".into()
+        } else if b.page == 0 {
+            "Start lobby".into()
         } else {
             "Play online".into()
         };
@@ -878,9 +888,9 @@ impl Ui {
                 self.empty(
                     l.board_list,
                     Mark::People,
-                    "Lobby empty",
+                    "Open lobby",
                     if b.status == Connection::Online {
-                        "No players on this map"
+                        "Start this map so other riders can join"
                     } else {
                         "No active room connection"
                     },

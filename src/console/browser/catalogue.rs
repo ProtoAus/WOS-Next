@@ -61,6 +61,8 @@ pub struct Map {
     pub tile: Option<Tile>,
     pub photo: Option<String>,
     pub podium: [Vec<Rank>; 3],
+    /// Includes empty responses; scrolling back must not schedule another read.
+    pub(super) podium_checked: [bool; 3],
 }
 impl Map {
     pub fn new(name: &str) -> Self {

@@ -5,6 +5,7 @@ use super::{
     Browser, Rank, Route,
     catalogue::{self, Map, Tile},
 };
+use crate::console::board::Board;
 use std::{
     collections::VecDeque,
     sync::mpsc::{self, Receiver, SyncSender},
@@ -41,6 +42,8 @@ enum Command {
     History(u64),
     #[cfg(feature = "menu-web")]
     Ladder(super::story::Request),
+    #[cfg(feature = "menu-web")]
+    Placement(super::story::Placement),
     Tiles(Vec<Tile>),
     #[cfg(feature = "menu-web")]
     Catalogue,
@@ -64,6 +67,8 @@ enum Reply {
     Catalogue(Result<Vec<u8>, String>),
     #[cfg(feature = "menu-web")]
     ArtIndex(Result<std::collections::BTreeMap<String, String>, String>),
+    #[cfg(feature = "menu-web")]
+    Placement(super::story::Placement, Result<Option<(u32, u64)>, String>),
     Board(Key, Answer),
     Avatar(String, Result<Vec<u8>, String>),
     Photo(String, Result<(u32, u32, Vec<u8>), String>),
@@ -77,6 +82,10 @@ fn fetch(cmd: Command) -> Reply {
         Command::Ladder(req) => {
             let snapshot = web::story::fetch(&req);
             Reply::Ladder(req, snapshot)
+        }
+        Command::Placement(key) => {
+            let answer = web::placement(&key.map, key.track, &key.who);
+            Reply::Placement(key, answer)
         }
         Command::Board(key) => {
             let result = web::board(&key.map, key.route.0, key.route.1, key.source, key.offset)
@@ -229,6 +238,12 @@ struct Photo {
     ready: Instant,
 }
 
+#[derive(Clone, Copy)]
+struct Playing<'a> {
+    board: &'a Board,
+    leg: (usize, usize),
+}
+
 pub(super) struct Assets {
     disk: Option<Worker>,
     net: Option<Worker>,
@@ -244,6 +259,7 @@ pub(super) struct Assets {
     online_art: Option<std::collections::BTreeMap<String, String>>,
     pages: VecDeque<(Key, Instant, Answer)>,
     next_web: Instant,
+    prefer_portrait: bool,
     loaded_catalogue: bool,
     #[cfg(feature = "menu-web")]
     pub remote_ready: bool,
@@ -268,6 +284,7 @@ impl Assets {
             online_art: None,
             pages: VecDeque::new(),
             next_web: now,
+            prefer_portrait: true,
             loaded_catalogue: !web,
             #[cfg(feature = "menu-web")]
             remote_ready: false,
@@ -342,20 +359,69 @@ impl Browser {
     pub(in crate::console) fn service_board(
         &mut self,
         now: Instant,
-        id: &str,
+        board: &Board,
         leg: (usize, usize),
         refresh: bool,
     ) {
+        let id = &board.map_id;
         if !cfg!(feature = "menu-web") || !self.web || id.is_empty() {
             return;
         }
         if refresh {
             self.io.pages.retain(|(k, _, _)| !k.ranked(id, leg));
         }
-        self.service_inner(now, Some((id, leg)));
+        self.service_inner(now, Some(Playing { board, leg }));
     }
 
-    fn service_inner(&mut self, now: Instant, playing: Option<(&str, (usize, usize))>) {
+    fn play_job(&self, Playing { board, leg }: Playing) -> Option<Command> {
+        let map = self.ranked_map(&board.map_id)?;
+        let request = |(track, stage): (usize, usize)| {
+            Command::Board(Key {
+                map: map.id.clone(),
+                source: 0,
+                route: (track as u16, stage as u16),
+                offset: 0,
+            })
+        };
+        let missing = |(t, s)| t <= 63 && s <= 63 && self.ranked_page(&map.id, (t, s)).is_none();
+        if missing(leg) {
+            return Some(request(leg));
+        }
+        let portrait = || {
+            if !board.ranked() {
+                return None;
+            }
+            let page = self.ranked_page(&map.id, leg)?.1.as_ref().ok()?;
+            // Have the podium ready on the first Tab press, then only the
+            // visible rows. Never fetch an entire field of portraits.
+            let (first, count) = if board.open {
+                (board.list.first, board.list.rows)
+            } else {
+                (0, 3)
+            };
+            page.rows
+                .iter()
+                .skip(first)
+                .take(count)
+                .filter_map(|row| row.avatar.as_ref())
+                .find(|id| !self.io.avatars.contains(id))
+                .map(|id| Command::Avatar(id.clone()))
+        };
+        let stage = || {
+            board
+                .legs
+                .iter()
+                .find(|r| r.ranked_best.is_none() && missing(r.leg))
+                .map(|r| request(r.leg))
+        };
+        if board.open && self.io.prefer_portrait {
+            portrait().or_else(stage)
+        } else {
+            stage().or_else(portrait)
+        }
+    }
+
+    fn service_inner(&mut self, now: Instant, playing: Option<Playing>) {
         if self.io.disk.is_none() {
             self.io.disk = Worker::start(false);
             if self.io.disk.is_none() {
@@ -363,7 +429,9 @@ impl Browser {
                 return;
             }
         }
-        let online = self.web || (self.story.allow_public && self.story.wos && self.missions());
+        let online = self.web
+            || (self.story.allow_public
+                && (self.page == super::ACCOUNT || self.story.wos && self.missions()));
         if online && self.io.net.is_none() {
             self.io.net = Worker::start(true)
         }
@@ -374,9 +442,10 @@ impl Browser {
         for reply in replies.into_iter().flatten() {
             let backoff = match &reply {
                 #[cfg(feature = "menu-web")]
-                Reply::Catalogue(Err(e)) | Reply::Ladder(_, Err(e)) | Reply::ArtIndex(Err(e)) => {
-                    retry(e)
-                }
+                Reply::Catalogue(Err(e))
+                | Reply::Ladder(_, Err(e))
+                | Reply::ArtIndex(Err(e))
+                | Reply::Placement(_, Err(e)) => retry(e),
                 Reply::Board(_, Err(e)) | Reply::Avatar(_, Err(e)) | Reply::Photo(_, Err(e)) => {
                     retry(e)
                 }
@@ -388,6 +457,12 @@ impl Browser {
                 Reply::ArtIndex(result) => {
                     if backoff.is_none() {
                         self.io.online_art = Some(result.unwrap_or_default());
+                    }
+                }
+                #[cfg(feature = "menu-web")]
+                Reply::Placement(key, answer) => {
+                    if backoff.is_none() {
+                        self.story.public.placed(key, answer);
                     }
                 }
                 #[cfg(feature = "menu-web")]
@@ -439,15 +514,25 @@ impl Browser {
                     }
                     if k.offset == 0
                         && k.route == (0, 0)
-                        && let Ok(page) = &answer
                         && let Ok(i) = self.maps.binary_search_by(|m| m.id.cmp(&k.map))
                         && self.maps[i].public
                     {
-                        self.maps[i].podium[k.source] = page.rows.iter().take(3).cloned().collect()
+                        self.maps[i].podium_checked[k.source] = backoff.is_none();
+                        if let Ok(page) = &answer {
+                            self.maps[i].podium[k.source] =
+                                page.rows.iter().take(3).cloned().collect();
+                        }
                     }
                     self.io.pages.retain(|(key, _, _)| *key != k);
                     if self.io.pages.len() >= 24 {
-                        self.io.pages.pop_front();
+                        // Keep the inspected page even on maps with dozens of stages.
+                        let pinned = self.io.pages.front().is_some_and(|(key, _, _)| {
+                            playing.map_or_else(
+                                || self.key.as_ref() == Some(key),
+                                |p| key.ranked(&p.board.map_id, p.leg),
+                            )
+                        });
+                        self.io.pages.remove(usize::from(pinned));
                     }
                     self.io.pages.push_back((k, now, answer));
                     if !self.roster && self.board().is_some() {
@@ -540,24 +625,15 @@ impl Browser {
             self.io.next_web = now + Duration::from_secs(1);
             return;
         }
-        let job = if let Some((id, leg)) = playing {
-            if leg.0 > 63 || leg.1 > 63 || self.ranked_page(id, leg).is_some() {
-                return;
-            }
-            self.ranked_map(id).map(|m| {
-                Command::Board(Key {
-                    map: m.id.clone(),
-                    route: (leg.0 as u16, leg.1 as u16),
-                    source: 0,
-                    offset: 0,
-                })
-            })
+        let job = if let Some(p) = playing {
+            self.play_job(p)
         } else if now >= self.io.settle {
             self.web_job(now)
         } else {
             None
         };
         if let Some(job) = job {
+            self.io.prefer_portrait = !matches!(job, Command::Avatar(_));
             self.io.net.as_mut().unwrap().send(job);
             self.io.next_web = now + Duration::from_secs(1);
         }
@@ -595,6 +671,14 @@ impl Browser {
     fn web_job(&self, now: Instant) -> Option<Command> {
         if self.page >= 2 {
             #[cfg(feature = "menu-web")]
+            if self.page == super::ACCOUNT
+                && self.story.wos
+                && !self.story.public.profile.is_empty()
+                && let Some(req) = (0..2).find_map(|i| self.story.public.request(i, now))
+            {
+                return Some(Command::Ladder(req));
+            }
+            #[cfg(feature = "menu-web")]
             if self.missions()
                 && self.story.wos
                 && let Some(req) = self
@@ -607,11 +691,32 @@ impl Browser {
             if !self.web {
                 return None;
             }
+            #[cfg(feature = "menu-web")]
+            if self.missions()
+                && self.story.wos
+                && !self.story.standings
+                && self.background().is_some_and(|m| m.public)
+                && let Some(req) = self.story.public.placement(self.page - super::story::STORY)
+            {
+                return Some(Command::Placement(req));
+            }
             if let Some(photo) = self.photo_job() {
                 return Some(photo);
             }
+            if self.missions()
+                && self.story.standings
+                && let Some(leader) = self
+                    .book()
+                    .leaders
+                    .iter()
+                    .skip(self.story.leader_first)
+                    .take(self.layout.rows)
+                    .find(|l| !l.who.is_empty() && !self.io.avatars.contains(&l.who))
+            {
+                return Some(Command::Avatar(leader.who.clone()));
+            }
             // Only visible portraits; no unrelated map leaderboard requests.
-            if self.page == crate::rider::PAGE && self.drawer() || self.missions() && self.rail {
+            if self.people_open() {
                 return self
                     .people
                     .iter()
@@ -636,6 +741,28 @@ impl Browser {
         if let Some(photo) = self.photo_job() {
             return Some(photo);
         }
+        // Recompute from the current viewport, never enqueue a catalogue crawl.
+        // Share the main-page response with both the full board and its podium.
+        let podium = || {
+            if self.page != 1 || self.drawer() {
+                return None;
+            }
+            self.visible_maps()
+                .find(|m| m.public && !m.podium_checked[self.source])
+                .map(|m| {
+                    Command::Board(Key {
+                        map: m.id.clone(),
+                        source: self.source,
+                        route: (0, 0),
+                        offset: 0,
+                    })
+                })
+        };
+        if !self.io.prefer_portrait
+            && let Some(job) = podium()
+        {
+            return Some(job);
+        }
         let missing = |id: &&String| !self.io.avatars.contains(id);
         if !self.roster
             && let Some(Ok(board)) = self.board()
@@ -648,6 +775,9 @@ impl Browser {
                 .find(missing)
         {
             return Some(Command::Avatar(id.clone()));
+        }
+        if let Some(job) = podium() {
+            return Some(job);
         }
         if let Some(id) = self
             .players
@@ -691,6 +821,44 @@ mod board_tests {
         play::{Game, board::tests::run},
         video::Event,
     };
+
+    #[test]
+    #[ignore = "read-only live catalogue, WOS stages and one public portrait; run in scratch directory"]
+    fn live_map_preload_and_portrait() {
+        let mut c = Console::new("surf_garden", false);
+        let g = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
+        c.browser = Some(Box::new(Browser::new(true)));
+        let start = Instant::now();
+        loop {
+            c.board_frame(&g);
+            assert!(!c.board.open && !c.picker.open);
+            let browser = c.browser.as_ref().unwrap();
+            if let Some((_, Ok(page))) = browser.ranked_page("surf_garden", (0, 0))
+                && c.board
+                    .legs
+                    .iter()
+                    .any(|r| r.leg == (0, 1) && r.ranked_best.flatten().is_some())
+            {
+                let id = page.rows.iter().find_map(|r| r.avatar.as_ref()).unwrap();
+                std::thread::sleep(Duration::from_secs(1));
+                assert_eq!(crate::menu_web::avatar(id).unwrap().len(), 64 * 64 * 4);
+                std::thread::sleep(Duration::from_secs(1));
+                assert!(
+                    crate::menu_web::placement("surf_garden", 0, id)
+                        .unwrap()
+                        .is_some()
+                );
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{} routes, {}",
+                c.board.legs.len(),
+                browser.note
+            );
+            std::thread::sleep(Duration::from_millis(16));
+        }
+    }
 
     #[test]
     #[ignore = "read-only live catalogue and WOS public board; run in scratch directory"]
@@ -802,7 +970,11 @@ mod board_tests {
             panic!()
         };
         assert!(main.ranked("surf_test", (0, 0)));
-        answers.send(Reply::Board(main.clone(), page())).unwrap();
+        let mut with_portrait = page().unwrap();
+        with_portrait.rows[0].avatar = Some("123456abcdef".into());
+        answers
+            .send(Reply::Board(main.clone(), Ok(with_portrait)))
+            .unwrap();
         frame(&mut c, &g);
         let b = &c.board;
         assert_eq!(b.lines.len(), 2);
@@ -812,10 +984,38 @@ mod board_tests {
             ("Two", "0:12.456", "+0.456")
         );
         assert!(b.summary.contains("WR 0:12.000") && b.summary.contains("Local PB 0:32.000"));
+        assert_eq!(b.lines[0].avatar.as_deref(), Some("123456abcdef"));
+        let Command::Avatar(id) = requests.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(id, "123456abcdef");
+        answers
+            .send(Reply::Avatar(id, Err("missing".into())))
+            .unwrap();
+        frame(&mut c, &g);
+        for leg in c
+            .board
+            .legs
+            .iter()
+            .skip(2)
+            .map(|r| r.leg)
+            .collect::<Vec<_>>()
+        {
+            let Command::Board(key) = requests.try_recv().unwrap() else {
+                panic!()
+            };
+            assert!(key.ranked("surf_test", leg));
+            answers.send(Reply::Board(key, page())).unwrap();
+            frame(&mut c, &g);
+            assert_eq!(c.board.leg, 0);
+        }
         assert!(
-            requests.try_recv().is_err(),
-            "no artwork, avatars or repeated requests"
+            c.board
+                .legs
+                .iter()
+                .all(|r| r.best.as_deref() == Some("0:12.000"))
         );
+        assert!(requests.try_recv().is_err(), "no repeated requests");
         c.board_event(&Event::sample(0, 2, "Return"), "return");
         c.board.open_menu(0, [0., 0.]);
         assert!(c.board.menu.is_none() && c.actions.is_empty());
@@ -848,6 +1048,72 @@ mod board_tests {
                 .iter()
                 .all(|l| matches!(l.replay, Replay::Player(_)))
         );
+    }
+
+    #[test]
+    fn large_courses_keep_stage_summaries_after_full_pages_roll_out() {
+        let mut c = Console::new("surf_test", false);
+        let g = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
+        let mut b = Browser::new(true);
+        let (net, requests, answers) = worker();
+        b.io.disk = Some(worker().0);
+        b.io.net = Some(net);
+        b.io.loaded_catalogue = true;
+        b.io.scan = false;
+        b.replace_maps(vec![Map {
+            public: true,
+            stages: Some(42),
+            ..Map::new("surf_test")
+        }]);
+        c.browser = Some(Box::new(b));
+        for i in 0..=42 {
+            frame(&mut c, &g);
+            let Command::Board(k) = requests.try_recv().unwrap() else {
+                panic!()
+            };
+            assert!(k.ranked("surf_test", (0, i)));
+            answers.send(Reply::Board(k, page())).unwrap();
+        }
+        c.run("+showscores");
+        frame(&mut c, &g);
+        assert!(requests.try_recv().is_err());
+        assert_eq!(c.board.legs.len(), 43);
+        assert!(c.board.legs.iter().all(|r| r.best.is_some()));
+        assert_eq!(c.browser.as_ref().unwrap().io.pages.len(), 24);
+    }
+
+    #[test]
+    fn podium_reads_follow_scroll_and_source_not_the_whole_catalogue() {
+        let mut b = Browser::new(true);
+        b.io.online_art = Some(Default::default());
+        b.go(1);
+        b.replace_maps(
+            (0..60)
+                .map(|i| Map {
+                    public: i != 2,
+                    ..Map::new(&format!("surf_{i:02}"))
+                })
+                .collect(),
+        );
+        let now = Instant::now();
+        let selected = b.key.clone().unwrap();
+        b.io.pages.push_back((selected.clone(), now, page()));
+        b.maps[0].podium_checked[0] = true;
+        let mut asked = Vec::new();
+        while let Some(Command::Board(key)) = b.web_job(now) {
+            assert!(b.visible_maps().any(|m| m.public && m.id == key.map));
+            assert!(key.route == (0, 0) && key.source == 0 && key.offset == 0);
+            let i = b.maps.iter().position(|m| m.id == key.map).unwrap();
+            assert!(!asked.contains(&i));
+            b.maps[i].podium_checked[0] = true;
+            asked.push(i);
+        }
+        assert_eq!(asked.len(), b.layout.rows - 2);
+        b.scroll.jump(23.5);
+        assert!(matches!(b.web_job(now), Some(Command::Board(k)) if k.map == "surf_23"));
+        b.source = 2;
+        assert!(matches!(b.web_job(now), Some(Command::Board(k)) if k.source == 2));
+        assert_eq!(b.key, Some(selected));
     }
 
     #[test]

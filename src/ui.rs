@@ -10,6 +10,8 @@ use crate::{
 mod bindings;
 mod board;
 mod browser;
+#[cfg(feature = "rooms")]
+mod chat;
 mod editor;
 mod inspector;
 mod keys;
@@ -563,7 +565,7 @@ impl Ui {
         self.cached(
             |ui| &mut ui.board,
             (c.board.revision, c.hover, look),
-            |ui| ui.board(&c.board, c.hover, look),
+            |ui| ui.board(&c.board, c.browser.as_deref(), c.hover, look),
         );
     }
     pub fn foreground(

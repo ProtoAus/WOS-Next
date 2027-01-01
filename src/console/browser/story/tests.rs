@@ -238,6 +238,26 @@ fn bookmark_uses_only_public_ids_and_resets_both_views() {
 }
 
 #[test]
+fn published_missions_and_account_never_substitute_the_local_list() {
+    let mut b = Browser::new(false);
+    b.story.allow_public = true;
+    b.story.public.set("abcdef123456");
+    for page in [STORY, EVENTS] {
+        b.go(page);
+        assert!(b.story.wos && b.book().chapters.is_empty());
+        b.story.public.view("001122334455");
+        b.go(super::super::ACCOUNT);
+        assert_eq!(b.story.public.profile, "abcdef123456");
+        for screen in [[720., 480.], [1920., 1080.]] {
+            b.resize(screen);
+            assert_eq!(
+                b.hit(middle(b.progress_panel(page - STORY))),
+                Hit::Page(page)
+            );
+        }
+    }
+}
+#[test]
 fn tab_hits_drawer_and_text_do_not_fall_through_to_maps() {
     let mut b = Browser::new(true);
     for screen in [[720., 480.], [1280., 720.], [1920., 1200.], [3840., 2160.]] {
@@ -287,6 +307,30 @@ fn reply(at: u64, pending: bool, who: &str, score: usize) -> Result<Snapshot, St
             ..Book::default()
         },
     })
+}
+
+#[cfg(feature = "menu-web")]
+#[test]
+fn placement_follows_the_exact_public_mission_and_profile() {
+    let mut p = Public::default();
+    let now = Instant::now();
+    let who = "aaaabbbbcccc";
+    p.set(who);
+    let mut result = reply(1, false, who, 4).unwrap();
+    result.book = next::story();
+    result.book.player = "Player".into();
+    p.accept(p.request(0, now).unwrap(), Ok(result), now, 2);
+    let key = p.placement(0).unwrap();
+    p.books[0].select(1, 2);
+    p.placed(key, Ok(Some((42, 43123))));
+    assert!(p.map_result(0).is_none());
+    let next = p.placement(0).unwrap();
+    p.books[0].select(0, 2);
+    assert!(p.map_result(0).unwrap().contains("#42"));
+    assert!(p.placement(0).is_none());
+    p.set("ccccbbbbaaaa");
+    p.placed(next, Ok(Some((7, 12345))));
+    assert!(p.map_result(0).is_none());
 }
 
 #[cfg(feature = "menu-web")]
@@ -527,7 +571,12 @@ fn mission_pixels() {
     c.browser = Some(Box::new(b));
     c.picker.open = true;
     let stats = Telemetry::default();
-    for (page, public) in [(STORY, false), (EVENTS, false), (STORY, true)] {
+    for (page, public) in [
+        (STORY, false),
+        (EVENTS, false),
+        (STORY, true),
+        (super::super::ACCOUNT, true),
+    ] {
         let b = c.browser.as_mut().unwrap();
         b.go(page);
         if public {
@@ -537,6 +586,9 @@ fn mission_pixels() {
             sample.player = "Rider".into();
             sample.improve("surf_demise", clean(b.story.at, 41.));
             b.story.public.books[0] = sample;
+            b.story.public.books[1] = next::events(week_start(b.story.at));
+            b.story.public.books[1].player = "Rider".into();
+            b.account.enabled = true;
             b.story.wos = true;
         }
         if page == EVENTS {

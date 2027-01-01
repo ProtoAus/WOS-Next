@@ -1177,7 +1177,10 @@ fn run() -> Result<()> {
                     // Interpolate once; the HUD and mesh see the same transform.
                     let ghosts = room.ghosts(Instant::now(), view.eye);
                     if hud && c.on("cl_drawhud") {
-                        ui.room(room, &view, ghosts, |rgb, g| instances.push((rgb, g)));
+                        ui.room(&view, ghosts, |rgb, g| instances.push((rgb, g)));
+                        if c.room_draft.is_none() {
+                            ui.room_feed(room);
+                        }
                     } else {
                         instances.extend(ghosts.map(|(_, rgb, g)| (rgb, g)));
                     }

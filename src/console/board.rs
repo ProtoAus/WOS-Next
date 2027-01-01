@@ -132,6 +132,9 @@ pub struct Leg {
     pub leg: (usize, usize),
     pub name: String,
     pub best: Option<String>,
+    // Survives eviction of a full page. None means not yet requested;
+    // Some(None) is an empty or failed read, not a reason to poll forever.
+    pub(super) ranked_best: Option<Option<u64>>,
 }
 #[derive(Clone, Copy)]
 pub enum Replay {
@@ -143,6 +146,7 @@ pub enum Replay {
 pub struct Line {
     pub replay: Replay,
     pub player: String,
+    pub avatar: Option<String>,
     pub time: String,
     pub behind: String,
     pub parts: String,
@@ -164,7 +168,8 @@ pub struct Board {
     pub has_ranked: bool,
     pub summary: String,
     prefer_local: bool,
-    map_id: String,
+    pub(super) map_id: String,
+    public_revision: Option<u64>,
     refresh: bool,
     ranked_seen: Option<(usize, u64, Option<Instant>)>,
     pub tas: bool,
@@ -492,6 +497,21 @@ impl Board {
         done
     }
 
+    fn set_legs(&mut self, legs: Vec<(usize, usize)>) {
+        self.legs = legs
+            .into_iter()
+            .map(|leg| Leg {
+                leg,
+                name: leg_name(leg),
+                best: None,
+                ranked_best: None,
+            })
+            .collect();
+        self.side.n = self.legs.len();
+        self.leg = self.leg.min(self.legs.len().saturating_sub(1));
+        self.public_revision = None;
+    }
+
     /// Before each drawing: bring in new times, or another stage's.
     pub fn sync(&mut self, g: &Game) {
         if g.course.is_none() && !self.has_ranked {
@@ -499,19 +519,11 @@ impl Board {
             return;
         }
         if self.legs.is_empty() {
-            let legs = g
-                .course
-                .as_ref()
-                .map_or_else(|| vec![(0, 0)], |course| course.legs());
-            self.legs = legs
-                .into_iter()
-                .map(|leg| Leg {
-                    leg,
-                    name: leg_name(leg),
-                    best: None,
-                })
-                .collect();
-            self.side.n = self.legs.len();
+            self.set_legs(
+                g.course
+                    .as_ref()
+                    .map_or_else(|| vec![(0, 0)], |course| course.legs()),
+            );
         }
         if std::mem::take(&mut self.fresh) {
             let now = public::current_leg(g);
@@ -545,7 +557,9 @@ impl Board {
         self.seen = Some(key);
         if g.course.is_none() {
             self.lines.clear();
-            self.legs[0].best = None;
+            for route in &mut self.legs {
+                route.best = None;
+            }
             self.empty = "This map has no local timer.";
             self.finish_list();
             return;
@@ -570,6 +584,7 @@ impl Board {
                 Line {
                     demoline: shown.map(|i| lines.colour(i, None)),
                     player: f.head.player.clone(),
+                    avatar: None,
                     time: clock(row.time.seconds),
                     behind: behind(row.behind),
                     parts: match row.time.kind {

@@ -3,7 +3,7 @@ use super::*;
 use crate::console::browser::story::{Action, MEDALS, Mission, STORY};
 use crate::ui::Colour;
 
-const METAL: [Colour; 5] = [
+pub(super) const METAL: [Colour; 5] = [
     DIM,
     [0.91, 0.62, 0.44, 1.],
     [0.82, 0.86, 0.96, 1.],
@@ -58,7 +58,7 @@ impl Ui {
             GOLD,
             &summary,
         );
-        for (i, label) in ["Next", "WOS (web)"].into_iter().enumerate() {
+        for (i, label) in ["Practice", "WOS"].into_iter().enumerate() {
             self.menu_chip(
                 b,
                 Hit::Mission(Action::Source(i == 1)),
@@ -114,7 +114,20 @@ impl Ui {
                     b.hover == Hit::Mission(Action::Leader(i)),
                 );
                 self.label(x + 8. * s, y, 14. * s, DIM, &format!("#{}", i + 1));
-                self.clipped([x + 58. * s, y], 16. * s, INK, &leader.name, w - 122. * s);
+                let d = (r[3] - 6.).min(31. * s);
+                self.portrait(
+                    b,
+                    [x + 49. * s, r[1] + (r[3] - d) * 0.5, d, d],
+                    &leader.name,
+                    Some(&leader.who),
+                );
+                self.clipped(
+                    [x + 58. * s + d, y],
+                    16. * s,
+                    INK,
+                    &leader.name,
+                    w - 122. * s - d,
+                );
                 self.align_right(
                     x + w - 10. * s,
                     y,
@@ -350,12 +363,21 @@ impl Ui {
                     false,
                 );
             }
+            let next;
             let hint = if story.editing {
                 "Paste profile link, public ID or lobby mark"
             } else if !status.is_empty() {
                 "Showing last available results"
             } else if !book.player.is_empty() {
-                "Public profile / Not signed in to Steam"
+                next = match m.and_then(|m| m.goals.iter().find(|g| g.live && g.points > m.earned))
+                {
+                    Some(g) => format!("Next: {}    /    {}", MEDALS[g.points], g.text),
+                    None if m.is_some_and(|m| m.earned > 0) => {
+                        "All active medals earned".to_owned()
+                    }
+                    None => "No active goals".to_owned(),
+                };
+                &next
             } else if id.is_empty() {
                 "Find your previous profile on the WOS board"
             } else {
@@ -428,10 +450,15 @@ impl Ui {
             if !status.is_empty() {
                 status.clone()
             } else if !book.player.is_empty() {
-                let rank = book.rank.map(|r| format!("#{r}    ")).unwrap_or_default();
-                format!("{rank}{}  /  {} trophies", book.player, book.trophies)
+                let rank = book
+                    .rank
+                    .map_or_else(|| "Unranked".into(), |r| format!("Ladder #{r}"));
+                format!(
+                    "{rank}    /    {}    /    {} trophies",
+                    book.player, book.trophies
+                )
             } else {
-                "WOS  /  Public goals".into()
+                "Medal requirements".into()
             }
         } else if let Some(c) = book.current().filter(|c| c.locked) {
             format!(
@@ -479,9 +506,18 @@ impl Ui {
                 metal,
                 MEDALS[g.points],
             );
-            let label = if g.live { &g.text } else { "Not active" };
-            let size = 15. * s;
+            let label = if g.text.is_empty() {
+                "Not active"
+            } else {
+                &g.text
+            };
             let avail = width - 116. * s;
+            let mut size = 15. * s;
+            if step <= 42. * s {
+                while size > 12. && self.width(size, label) > avail {
+                    size -= 1.;
+                }
+            }
             let wrap = (step > 42. * s && self.width(size, label) > avail)
                 .then(|| {
                     label
@@ -491,7 +527,13 @@ impl Ui {
                 })
                 .flatten();
             let x = left + 108. * s;
-            let colour = if earned { MINT } else { INK };
+            let colour = if !g.live {
+                DIM
+            } else if earned {
+                MINT
+            } else {
+                INK
+            };
             if let Some((i, _)) = wrap {
                 self.clipped([x, cy - 3. * s], size, colour, &label[..i], avail);
                 self.clipped([x, cy + 14. * s], size, colour, &label[i + 1..], avail);
@@ -515,7 +557,11 @@ impl Ui {
         } else if !m.timed {
             "No WOS timer on this mission".into()
         } else {
-            "WOS results are separate from Next.".into()
+            if m.earned > 0 {
+                format!("{} earned", MEDALS[m.earned])
+            } else {
+                "WOS goals".into()
+            }
         };
         let inset = if story.wos {
             let play = b.mission_map(invited);
@@ -539,6 +585,14 @@ impl Ui {
             button[2] + 12. * s
         } else {
             0.
+        };
+        #[cfg(feature = "menu-web")]
+        let tail = if story.wos
+            && let Some(result) = story.public.map_result(b.page - STORY)
+        {
+            result.to_owned()
+        } else {
+            tail
         };
         self.clipped(
             [left + inset, y + h - 24. * s],

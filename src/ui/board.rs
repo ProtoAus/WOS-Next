@@ -20,7 +20,13 @@ fn base([_, y, _, h]: [f32; 4]) -> f32 {
 }
 
 impl Ui {
-    pub(super) fn board(&mut self, b: &Board, hover: u8, look: Look) {
+    pub(super) fn board(
+        &mut self,
+        b: &Board,
+        browser: Option<&crate::console::browser::Browser>,
+        hover: u8,
+        look: Look,
+    ) {
         let title = b.legs.get(b.leg).map_or("", |l| &l.name);
         self.window(b.panel, "Leaderboard", (title, DIM), hover, look);
         let [_, _, width, _] = b.list.rect;
@@ -134,7 +140,17 @@ impl Ui {
                 _ => i + 1,
             };
             self.label(left + PAD, y, SMALL, DIM, &rank.to_string());
-            let from = left + PAD + RANK;
+            let mut from = left + PAD + RANK;
+            if ranked && let Some(browser) = browser {
+                let d = (r[3] - 2.).min(22.);
+                self.portrait(
+                    browser,
+                    [from, r[1] + (r[3] - d) / 2., d, d],
+                    &l.player,
+                    l.avatar.as_ref(),
+                );
+                from += d + 6.;
+            }
             let room = ends[0] - (if ranked { 128. } else { TIME }) - from;
             self.clipped([from, y], BODY, faded(INK), &l.player, room);
             self.align_right(ends[0], y, BODY, faded(first), &l.time);

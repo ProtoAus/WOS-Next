@@ -19,6 +19,7 @@ pub struct Board {
     pub routes: Vec<(u16, u16)>,
     pub total: usize,
     pub leader: Option<u64>,
+    placement: Option<(u32, u64)>,
 }
 
 // Zero-filled by the caller: absent avatar flags leave an empty string.
@@ -35,6 +36,8 @@ struct Page {
     total: u32,
     leader: u32,
     count: u32,
+    pb_rank: u32,
+    pb_ms: u32,
     rows: [Entry; 50],
 }
 
@@ -217,6 +220,7 @@ impl Request {
             routes,
             total: page.total as usize,
             leader: (page.leader != 0).then_some(page.leader.into()),
+            placement: (page.pb_rank > 0).then_some((page.pb_rank, page.pb_ms.into())),
         })
     }
 }
@@ -231,6 +235,16 @@ pub fn board(
 ) -> Result<Board, String> {
     let request = Request::new(map, track, leg, source, offset)?;
     request.parse(&get(&request.url(), BOARD_BYTES)?)
+}
+
+/// Only a resolved WOS ladder profile, never a Steam ID or lobby name.
+pub fn placement(map: &str, track: u16, viewer: &str) -> Result<Option<(u32, u64)>, String> {
+    if !handle(viewer) {
+        return Err("Invalid viewer".into());
+    }
+    let request = Request::new(map, track, 0, 0, 0)?;
+    let url = format!("{}&viewer={viewer}", request.url());
+    Ok(request.parse(&get(&url, BOARD_BYTES)?)?.placement)
 }
 
 fn text(buf: &[u8]) -> Result<&str, String> {
@@ -411,6 +425,25 @@ mod tests {
             assert_eq!(page.rows[1].avatar, None);
             assert_eq!((page.rows[1].rank, page.rows[1].ms), (2, 123));
         }
+    }
+
+    #[test]
+    fn viewer_placement_is_bounded_by_the_board() {
+        let r = Request::new("surf_test", 2, 3, 0, 0).unwrap();
+        let page = |rank, ms| {
+            r.parse(
+                PAGE.replace(
+                    "\"leader_ms\":123",
+                    &format!("\"leader_ms\":123,\"pb_rank\":{rank},\"pb_ms\":{ms}"),
+                )
+                .as_bytes(),
+            )
+        };
+        assert_eq!(page(2, 123).unwrap().placement, Some((2, 123)));
+        assert_eq!(page(0, 0).unwrap().placement, None);
+        assert!(page(3, 123).is_err());
+        assert!(page(1, 12).is_err());
+        assert!(placement("surf_test", 0, "bad&viewer=xyz").is_err());
     }
 
     #[test]

@@ -122,7 +122,9 @@ impl Browser {
                     builds.push(peer.build);
                 }
             }
-            if builds.is_empty() {
+            // An empty suggested lobby starts a new room. Never downgrade
+            // an explicit player target to an untargeted start.
+            if builds.is_empty() && player.is_some() {
                 return None;
             }
             builds.sort_unstable();

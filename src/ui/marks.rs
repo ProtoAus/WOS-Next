@@ -186,17 +186,17 @@ impl Mark {
     }
 }
 
-pub(super) const TABS: [Mark; 6] = [
+pub(super) const TABS: [Mark; 7] = [
     Mark::Radio,
     Mark::Map,
     Mark::Book,
     Mark::Calendar,
     Mark::Cup,
     Mark::Rider,
-];
-const OTHER: [Mark; 9] = [
-    Mark::Wave,
     Mark::People,
+];
+const OTHER: [Mark; 8] = [
+    Mark::Wave,
     Mark::Close,
     Mark::Search,
     Mark::Play,

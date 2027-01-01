@@ -14,6 +14,143 @@ fn visible_count(range: std::ops::Range<usize>, total: usize) -> String {
 }
 
 impl Ui {
+    pub(super) fn account_page(&mut self, b: &Browser, look: Look) {
+        use crate::console::browser::story::{MEDALS, STORY};
+        let l = &b.layout;
+        let s = l.scale;
+        let p = &b.story.public;
+        let [x, y, w, _] = l.left;
+        let player = p.books.iter().find(|book| !book.player.is_empty());
+        let label = if !b.story.wos {
+            "Offline practice"
+        } else if p.profile.is_empty() {
+            "No WOS profile selected"
+        } else {
+            "WOS profile"
+        };
+        self.title([x + 14. * s, y + 29. * s], 21. * s, INK, "Account", false);
+        self.clipped(
+            [x + 14. * s, y + 53. * s],
+            15. * s,
+            ICE,
+            player.map_or(label, |a| &a.player),
+            w - 26. * s,
+        );
+        if b.account.enabled {
+            self.button(b.records_button(), "Steam & records   F11", SELECTED, INK);
+        }
+        for i in 0..2 {
+            let rect = b.progress_panel(i);
+            let [x, y, w, h] = rect;
+            let left = x + 16. * s;
+            let width = w - 32. * s;
+            let right = left + width;
+            let book = b.story.ladder(i);
+            let hover = b.hover == Hit::Page(STORY + i);
+            self.menu_panel(rect, 48. * s, look);
+            self.rect(x, y, w, 3., 1., if hover { MINT } else { ICE });
+            self.title([left, y + 34. * s], 20. * s, INK, PAGES[STORY + i], false);
+            self.align_right(right, y + 34. * s, 16. * s, MINT, "View  >");
+            if b.story.wos && (book.player.is_empty() || book.chapters.is_empty()) {
+                let status = if p.profile.is_empty() {
+                    "Open this ladder and choose View profile"
+                } else if p.status[i].is_empty() {
+                    "Reading WOS..."
+                } else {
+                    &p.status[i]
+                };
+                self.clipped([left, y + 78. * s], 15. * s, DIM, status, width);
+                continue;
+            }
+            let rank = book.rank.map_or_else(
+                || if b.story.wos { "Unranked" } else { "Local" }.to_owned(),
+                |r| format!("Rank #{r}"),
+            );
+            self.label(left, y + 68. * s, 17. * s, ICE, &rank);
+            self.align_right(
+                right,
+                y + 68. * s,
+                16. * s,
+                GOLD,
+                &format!("{} trophies", book.trophies),
+            );
+            let mut medals = [0; 5];
+            for m in book.chapters.iter().flat_map(|c| &c.levels) {
+                medals[m.earned] += 1;
+            }
+            let n = if medals[4] > 0 { 4 } else { 3 };
+            for k in 1..=n {
+                let r = part([left, y + 85. * s, width, 51. * s], k - 1, n);
+                self.rect(r[0], r[1], r[2], r[3], 5., WELL);
+                let center = r[0] + r[2] / 2.;
+                self.title(
+                    [center, r[1] + 21. * s],
+                    18. * s,
+                    INK,
+                    &medals[k].to_string(),
+                    true,
+                );
+                self.text(
+                    center,
+                    r[1] + 41. * s,
+                    14. * s,
+                    super::story::METAL[k],
+                    MEDALS[k],
+                    false,
+                    true,
+                );
+            }
+            let unlocked = book.chapters.iter().filter(|c| !c.locked).count();
+            let total = book.chapters.len();
+            self.label(
+                left,
+                y + 164. * s,
+                15. * s,
+                INK,
+                &format!("Chapters unlocked    {unlocked} / {total}"),
+            );
+            let area = (h - 185. * s).max(0.);
+            let rows = (area / (22. * s)) as usize;
+            if rows == 0 {
+                continue;
+            }
+            let first = unlocked
+                .saturating_sub(rows.saturating_sub(1))
+                .min(total.saturating_sub(rows));
+            let step = (area / total.max(1) as f32).clamp(22. * s, 43. * s);
+            for (j, chapter) in book.chapters.iter().skip(first).take(rows).enumerate() {
+                let baseline = y + 176. * s + (j + 1) as f32 * step - 5. * s;
+                let done = chapter.levels.iter().filter(|m| m.finished).count();
+                let (state, col) = if chapter.locked {
+                    (format!("Locked: {} trophies", chapter.bar), GOLD)
+                } else {
+                    (format!("{done} / {}", chapter.levels.len()), MINT)
+                };
+                if step >= 30. * s {
+                    let line = baseline + 7. * s;
+                    self.rect(left, line, width, 3., 1., HOVER);
+                    if !chapter.locked && done > 0 {
+                        self.rect(
+                            left,
+                            line,
+                            width * done as f32 / chapter.levels.len() as f32,
+                            3.,
+                            1.,
+                            MINT,
+                        );
+                    }
+                }
+                self.clipped(
+                    [left, baseline],
+                    15. * s,
+                    if chapter.locked { DIM } else { INK },
+                    &chapter.title,
+                    width - self.width(14. * s, &state) - 9.,
+                );
+                self.align_right(right, baseline, 14. * s, col, &state);
+            }
+        }
+    }
     pub(super) fn personal_records(&mut self, b: &Browser, look: Look) {
         let a = &b.account;
         let panel = a.panel(b.layout.screen);

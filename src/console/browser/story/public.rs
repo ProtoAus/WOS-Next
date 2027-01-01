@@ -22,7 +22,7 @@ impl Public {
     pub fn visiting(&self) -> bool {
         self.profile != self.bookmark
     }
-    pub(super) fn back(&mut self) {
+    pub(in crate::console::browser) fn back(&mut self) {
         self.view(&self.bookmark.clone());
     }
     pub(super) fn view(&mut self, profile: &str) {
@@ -42,6 +42,7 @@ impl Public {
         #[cfg(feature = "menu-web")]
         for s in &mut self.sync {
             s.due = None;
+            s.placement = None;
             s.retries = 0;
         }
     }
@@ -55,6 +56,15 @@ struct Sync {
     at: u64,
     who: String,
     revision: String,
+    placement: Option<(Placement, String)>,
+}
+#[cfg(feature = "menu-web")]
+pub(crate) struct Placement {
+    generation: u64,
+    index: usize,
+    pub map: String,
+    pub track: u16,
+    pub who: String,
 }
 #[cfg(feature = "menu-web")]
 pub(crate) struct Request {
@@ -81,6 +91,43 @@ fn fresh(incoming: u64, here: u64, other: u64, changed: bool, resolved: bool) ->
 
 #[cfg(feature = "menu-web")]
 impl Public {
+    pub fn map_result(&self, index: usize) -> Option<&str> {
+        let m = self.books[index].mission()?;
+        let (key, result) = self.sync[index].placement.as_ref()?;
+        (key.map == m.map && usize::from(key.track) == m.track && key.who == self.sync[index].who)
+            .then_some(result)
+    }
+    pub(crate) fn placement(&self, index: usize) -> Option<Placement> {
+        let book = &self.books[index];
+        let m = book.mission()?;
+        let who = &self.sync[index].who;
+        if !m.timed || who.is_empty() || book.player.is_empty() || self.map_result(index).is_some()
+        {
+            return None;
+        }
+        Some(Placement {
+            generation: self.generation,
+            index,
+            who: who.clone(),
+            map: m.map.clone(),
+            track: m.track.try_into().ok()?,
+        })
+    }
+    pub(crate) fn placed(&mut self, key: Placement, answer: Result<Option<(u32, u64)>, String>) {
+        let s = &mut self.sync[key.index];
+        if key.generation != self.generation || key.who != s.who {
+            return;
+        }
+        let label = match answer {
+            Ok(Some((rank, ms))) => format!(
+                "Map #{rank}    /    {}",
+                crate::play::saves::clock(ms as f64 / 1000.)
+            ),
+            Ok(None) => "No ranked map time".into(),
+            Err(_) => "Map rank unavailable".into(),
+        };
+        s.placement = Some((key, label));
+    }
     pub(crate) fn request(&self, index: usize, now: Instant) -> Option<Request> {
         if self.sync[index].due.is_some_and(|due| now < due) {
             return None;
@@ -142,6 +189,9 @@ impl Public {
                         s.book.chapter = old.chapter.min(s.book.chapters.len().saturating_sub(1));
                         s.book.first = old.first;
                         s.book.select(old.selected, rows);
+                    }
+                    if sync.who != s.who || sync.revision != s.revision {
+                        sync.placement = None;
                     }
                     sync.at = s.at;
                     sync.revision = s.revision;

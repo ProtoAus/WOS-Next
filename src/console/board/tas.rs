@@ -28,6 +28,7 @@ impl Board {
             .map(|e| Line {
                 replay: Replay::Tas(e.id),
                 player: e.player.clone(),
+                avatar: None,
                 time: clock(duration(e.ticks)),
                 behind: behind(duration(e.ticks - best)),
                 parts: String::new(),

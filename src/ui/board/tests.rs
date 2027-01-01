@@ -30,7 +30,7 @@ fn everything_stays_inside_the_window_at_every_size() {
         let [x, y, w, h] = c.board.panel;
         c.board.open_menu(0, [x + w, y + h]);
         assert!(c.board.menu.is_some());
-        ui.board(&c.board, 0, [0.94, 15., 0.]);
+        ui.board(&c.board, None, 0, [0.94, 15., 0.]);
         let [x, y, w, h] = c.board.panel;
         assert!(x + w <= size[0] && y + h <= size[1]);
         for q in &ui.verts {
@@ -66,6 +66,7 @@ fn ranked_rows_and_local_pb_fit_the_smallest_window() {
     b.lines.push(Line {
         replay: Replay::Ranked(50),
         player: "W".repeat(64),
+        avatar: Some("abc123def456".into()),
         time: "1193:02:47.295".into(),
         behind: "+1193:02:46".into(),
         parts: String::new(),
@@ -75,7 +76,12 @@ fn ranked_rows_and_local_pb_fit_the_smallest_window() {
     });
     b.list.n = 1;
     b.summary = "WOS ranked clean   /   WR 1:07.001   /   Top 50 of 200000   /   Local PB 3:27:18.542   /   F5 refresh".into();
-    ui.board(b, 0, [0.94, 15., 0.]);
+    ui.board(
+        b,
+        Some(&crate::console::browser::Browser::new(false)),
+        0,
+        [0.94, 15., 0.],
+    );
     assert!(!ui.verts.is_empty());
     for q in &ui.verts {
         assert!(

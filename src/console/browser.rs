@@ -20,13 +20,15 @@ pub use catalogue::Mode;
 use layout::{Layout, inside, part, row};
 use std::time::{Duration, Instant};
 
-pub const PAGES: [&str; 6] = [
+pub const ACCOUNT: usize = 6;
+pub const PAGES: [&str; 7] = [
     "Lobbies",
     "Maps",
     "Story Mode",
     "Events",
     "Tournaments",
     "Rider",
+    "Account",
 ];
 use crate::rider;
 pub const TIERS: [&str; 12] = [
@@ -377,6 +379,11 @@ impl Browser {
         if was != self.layout.small {
             self.rail = !self.layout.small
         }
+        if self.page == 0 {
+            self.save();
+            self.restore();
+            return;
+        }
         self.relayout();
         self.changed();
     }
@@ -448,6 +455,45 @@ impl Browser {
             }
         }
     }
+    /// Keep every occupied build, then offer just enough empty maps to fill
+    /// this screen. Rotate tiers and avoid suggesting siblings of a live BSP.
+    fn lobby_picks(&mut self) {
+        if self.status != Connection::Online {
+            return;
+        }
+        let rows = Layout::new(self.layout.screen, false, self.rail, true).rows;
+        let mut tiers = [1, 2, 3].map(|tier| {
+            self.maps.iter().enumerate().filter(move |(_, m)| {
+                if m.tier != tier || m.mode != Some(Mode::Surf) {
+                    return false;
+                }
+                #[cfg(feature = "menu-web")]
+                if m.public && m.offer.is_some() {
+                    return true;
+                }
+                m.installed
+            })
+        });
+        while self.visible.len() < rows {
+            let old = self.visible.len();
+            for tier in &mut tiers {
+                if let Some((i, _)) = tier.find(|(_, m)| {
+                    !self
+                        .visible
+                        .iter()
+                        .any(|&j| self.maps[j].family() == m.family())
+                }) {
+                    self.visible.push(i);
+                    if self.visible.len() == rows {
+                        return;
+                    }
+                }
+            }
+            if old == self.visible.len() {
+                break;
+            }
+        }
+    }
     fn restore(&mut self) {
         self.visible.clear();
         self.route_first = 0;
@@ -458,10 +504,8 @@ impl Browser {
         self.offset = 0;
         self.hover = Hit::None;
         if self.page < 2 {
-            let v = &self.views[self.page];
             if self.page == 0 {
-                // Work is proportional to the small active roster, not to the
-                // number of installed maps on every stage change.
+                // Occupied builds always lead, even above tier three.
                 for p in &self.players {
                     if !p.map.is_empty()
                         && let Ok(i) = self.maps.binary_search_by(|m| m.id.cmp(&p.map))
@@ -471,6 +515,7 @@ impl Browser {
                 }
                 self.visible.sort_unstable();
                 self.visible.dedup();
+                self.lobby_picks();
             } else {
                 for i in 0..self.maps.len() {
                     if let Some(build) = self.listed_build(i) {
@@ -483,6 +528,7 @@ impl Browser {
                     (tier == 0, tier, i)
                 });
             }
+            let v = &self.views[self.page];
             self.roster = v.roster;
             if let Some(i) = self.visible.iter().position(|&i| self.maps[i].id == v.id) {
                 self.selected_index = i;
@@ -570,7 +616,8 @@ impl Browser {
             return;
         }
         // No re-filtering of the full map catalogue for a route-only update.
-        let moved = self.players.len() != players.len()
+        let moved = self.status != status
+            || self.players.len() != players.len()
             || self
                 .players
                 .iter()
@@ -643,6 +690,12 @@ impl Browser {
     fn go(&mut self, page: usize) {
         self.save();
         self.page = page;
+        if self.missions() || page == ACCOUNT {
+            self.story.wos = self.story.allow_public || self.web;
+            if page == ACCOUNT && self.story.public.visiting() {
+                self.story.public.back();
+            }
+        }
         self.story.editing = false;
         self.story.standings = false;
         self.rider_people = false;
@@ -785,6 +838,14 @@ impl Browser {
         }
         if self.missions() {
             return self.mission_hit(at);
+        }
+        if self.page == ACCOUNT {
+            for (i, page) in [story::STORY, story::EVENTS].into_iter().enumerate() {
+                if has(self.progress_panel(i)) {
+                    return Hit::Page(page);
+                }
+            }
+            return Hit::None;
         }
         if self.page < 2
             && self.status == Connection::Disconnected
@@ -1152,6 +1213,8 @@ impl Browser {
                         }
                     } else if self.status == Connection::Disconnected && self.page < 2 {
                         return Hit::Retry;
+                    } else if self.page == ACCOUNT {
+                        self.go(story::STORY)
                     } else if self.page == 0 && self.visible.is_empty() || self.page >= 2 {
                         self.go(1)
                     } else {
@@ -1444,7 +1507,10 @@ impl Console {
                     {
                         b.pending_join = target
                             .map(|p| Join::Player(p.name.clone(), p.build))
-                            .or_else(|| (b.page == 0).then_some(Join::Occupied));
+                            .or_else(|| {
+                                (b.page == 0 && b.playing(m).next().is_some())
+                                    .then_some(Join::Occupied)
+                            });
                     }
                     b.start_map = None;
                     self.picker.open = false;

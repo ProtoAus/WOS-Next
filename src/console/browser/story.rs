@@ -14,7 +14,7 @@ use crate::play::{
 pub(super) use next::{History, history};
 pub use public::Public;
 #[cfg(feature = "menu-web")]
-pub(crate) use public::{Request, Snapshot};
+pub(crate) use public::{Placement, Request, Snapshot};
 use std::time::{Duration, Instant};
 
 pub const STORY: usize = 2;
@@ -95,7 +95,7 @@ pub struct Story {
     local: [Book; 2],
     pub public: Public,
     pub wos: bool,
-    /// An explicit WOS (web) selection may read the two original ladders
+    /// Opening a WOS mission or account tab may read the original ladders
     /// without opting into catalogue, download, photo, or avatar requests.
     pub allow_public: bool,
     pub standings: bool,
@@ -136,6 +136,13 @@ impl Story {
     pub(super) fn refresh(&mut self) {
         self.read_history = true;
         self.public.refresh();
+    }
+    pub fn ladder(&self, i: usize) -> &Book {
+        if self.wos {
+            &self.public.books[i]
+        } else {
+            &self.local[i]
+        }
     }
     fn advance(&mut self, at: u64) -> bool {
         let rollover = week_start(at) != week_start(self.at);
@@ -179,12 +186,7 @@ impl Browser {
         matches!(self.page, STORY | EVENTS)
     }
     pub fn book(&self) -> &Book {
-        let i = usize::from(self.page == EVENTS);
-        if self.story.wos {
-            &self.story.public.books[i]
-        } else {
-            &self.story.local[i]
-        }
+        self.story.ladder(usize::from(self.page == EVENTS))
     }
     fn book_mut(&mut self) -> &mut Book {
         let i = usize::from(self.page == EVENTS);

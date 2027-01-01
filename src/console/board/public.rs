@@ -47,6 +47,19 @@ impl Console {
                 b.layout(self.windows.menu);
             }
         }
+        if b.legs.is_empty()
+            && let Some(map) = browser.as_ref().and_then(|m| m.ranked_map(&b.map_id))
+        {
+            b.set_legs(g.course.as_ref().map_or_else(
+                || {
+                    map.routes()
+                        .into_iter()
+                        .map(|(t, s)| (t as usize, s as usize))
+                        .collect()
+                },
+                |course| course.legs(),
+            ));
+        }
         let opening = b.fresh;
         if b.open {
             b.sync(g);
@@ -67,7 +80,39 @@ impl Console {
                         && browser
                             .ranked_page(&b.map_id, leg)
                             .is_some_and(|(at, _)| at.elapsed() > Duration::from_secs(90))));
-            browser.service_board(Instant::now(), &b.map_id, leg, refresh);
+            browser.service_board(Instant::now(), b, leg, refresh);
+        }
+        // A background page or portrait can change without changing the
+        // inspected page. Do not reset the row selection or scroll for it.
+        if b.public_revision != Some(browser.revision)
+            || (showing && (opening || b.ranked_seen.is_none()))
+        {
+            // A hosted map may have no local zones or stage metadata. The
+            // validated Main board also enumerates its public routes.
+            if g.course.is_none()
+                && b.has_ranked
+                && b.legs.len() == 1
+                && let Some((_, Ok(main))) = browser.ranked_page(&b.map_id, (0, 0))
+                && main.routes.iter().any(|r| *r != (0, 0))
+            {
+                let mut legs = vec![(0, 0)];
+                legs.extend(main.routes.iter().map(|&(t, s)| (t as usize, s as usize)));
+                legs.sort_unstable();
+                legs.dedup();
+                b.set_legs(legs);
+            }
+            b.public_revision = Some(browser.revision);
+            for route in &mut b.legs {
+                if let Some((_, page)) = browser.ranked_page(&b.map_id, route.leg) {
+                    route.ranked_best = Some(page.as_ref().ok().and_then(|p| p.leader));
+                }
+                if showing {
+                    route.best = route.ranked_best.flatten().map(time);
+                }
+            }
+            if showing {
+                b.touch();
+            }
         }
         if showing {
             b.sync_ranked(g, browser, leg);
@@ -88,12 +133,6 @@ impl Board {
         }
         self.ranked_seen = Some(key);
         self.lines.clear();
-        for route in &mut self.legs {
-            route.best = browser
-                .ranked_page(&self.map_id, route.leg)
-                .and_then(|(_, page)| page.as_ref().ok()?.leader)
-                .map(time);
-        }
         self.summary = "WOS ranked clean".into();
         self.empty = match page {
             None if leg.0 > 63 || leg.1 > 63 => "No public board for this route.",
@@ -105,6 +144,7 @@ impl Board {
                     self.lines.extend(page.rows.iter().map(|row| Line {
                         replay: Replay::Ranked(row.rank),
                         player: row.name.clone(),
+                        avatar: row.avatar.clone(),
                         time: time(row.ms),
                         behind: if row.ms == wr {
                             "WR".into()

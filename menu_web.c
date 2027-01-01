@@ -112,7 +112,7 @@ struct Entry {
 };
 struct Page {
   uint64_t routes[64]; // one bit per leg, per track
-  uint32_t total, leader, count;
+  uint32_t total, leader, count, pb_rank, pb_ms;
   struct Entry rows[50];
 };
 
@@ -157,6 +157,15 @@ static int read_page(json_object *obj, const char *map, const char *tier,
     return 0;
   page->total = n;
   page->leader = leader;
+  if (field(summary, "pb_rank") || field(summary, "pb_ms")) {
+    int64_t rank = number(summary, "pb_rank"), ms = number(summary, "pb_ms");
+    if (rank < 0 || rank > n || ms < 0 || ms > UINT32_MAX ||
+        (rank == 0) != (ms == 0) || (rank && ms < leader) ||
+        (rank == 1 && ms != leader))
+      return 0;
+    page->pb_rank = rank;
+    page->pb_ms = ms;
+  }
 
   // The web route list covers all styles and sources, including imported-only
   // legs. Repeated keys from different styles name the same route button.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Personal records are display data. They are not console commands, relay
 //! credentials, local finishes or a way to claim an original WOS rank.
-use super::{Console, Event, Rect, Scroll, inside};
+use super::{ACCOUNT, Browser, Console, Event, Rect, Scroll, inside};
 #[cfg(test)]
 mod tests;
 use std::{
@@ -391,6 +391,25 @@ impl Account {
     }
 }
 
+impl Browser {
+    pub fn progress_panel(&self, index: usize) -> Rect {
+        let l = &self.layout;
+        let [x, y, w, h] = [l.left, l.detail][index];
+        let head = 76. * l.scale;
+        [x, y + head, w, h - head]
+    }
+    pub fn records_button(&self) -> Rect {
+        let l = &self.layout;
+        let w = (215. * l.scale).min(l.detail[2] - 24.);
+        [
+            l.detail[0] + l.detail[2] - w - 12.,
+            l.left[1] + 12. * l.scale,
+            w,
+            40. * l.scale,
+        ]
+    }
+}
+
 impl Console {
     pub(crate) fn placement_changed(&mut self) {
         if let Some(b) = self.browser.as_mut()
@@ -429,9 +448,16 @@ impl Console {
         let upload = self.on("run_send");
         let b = self.browser.as_mut().unwrap();
         let screen = b.layout.screen;
+        let records = b.page == ACCOUNT
+            && !b.drawer()
+            && e.kind == 6
+            && e.key == 1
+            && inside(b.records_button(), [e.x, e.y]);
         let a = &mut b.account;
         if !a.open {
-            if !(a.enabled && e.kind == 2 && key == "f11" && e.clicks == 0 && e.ctrl == 0) {
+            if !a.enabled
+                || !(records || e.kind == 2 && key == "f11" && e.clicks == 0 && e.ctrl == 0)
+            {
                 return false;
             }
             #[cfg(feature = "menu-web")]

@@ -386,7 +386,9 @@ fn tiers_sort_only_maps_and_picking_tracks_every_visible_pixel() {
         Connection::Online,
         vec![rider("One", "surf_010"), rider("Two", "surf_012")],
     );
-    assert_eq!(b.visible, [10, 12]);
+    assert_eq!(&b.visible[..2], &[10, 12]);
+    assert_eq!(b.visible.len(), b.layout.rows);
+    assert_eq!(b.visible.iter().filter(|&&i| i == 12).count(), 1);
 }
 #[test]
 fn editions_move_to_their_own_tier() {
@@ -484,11 +486,7 @@ fn welcome_action_tracks_the_content_area_and_releases_to_live_maps() {
         [3840., 2160.],
     ] {
         b.resize(screen);
-        for status in [
-            Connection::Unavailable,
-            Connection::Disconnected,
-            Connection::Online,
-        ] {
+        for status in [Connection::Unavailable, Connection::Disconnected] {
             b.presence(status, vec![]);
             let l = &b.layout;
             let [x, y, w, h] = l.play;
@@ -510,7 +508,29 @@ fn welcome_action_tracks_the_content_area_and_releases_to_live_maps() {
         assert!(inside(b.layout.detail, middle(b.layout.play)));
         assert_eq!(b.hit(middle(b.layout.play)), Hit::Load);
         b.presence(Connection::Online, vec![]);
+        assert_eq!(b.visible.len(), b.layout.rows);
+        assert_eq!(b.hit(middle(b.layout.play)), Hit::Load);
+        assert!(
+            b.visible_maps()
+                .all(|m| m.installed && (1..=3).contains(&m.tier))
+        );
+        for tier in 1..=3 {
+            assert!(b.visible_maps().any(|m| m.tier == tier));
+        }
     }
+}
+#[cfg(feature = "rooms")]
+#[test]
+fn suggested_lobby_starts_a_map_without_an_occupied_join() {
+    let mut b = catalogue();
+    b.presence(Connection::Online, vec![]);
+    let id = b.selected().unwrap().id.clone();
+    let mut c = Console::new("", false);
+    c.browser = Some(Box::new(b));
+    c.picker.open = true;
+    c.browser_event(&Event::sample(0, 2, "return"), "return");
+    assert_eq!(c.actions.pop_front(), Some(format!("map {id}")));
+    assert!(c.browser.unwrap().pending_join.is_none());
 }
 #[test]
 fn lobby_first_filters_and_exact_target() {
@@ -535,7 +555,8 @@ fn lobby_first_filters_and_exact_target() {
     assert_eq!(b.people, [0]);
     b.act(Hit::Person(0), 1);
     assert_eq!(b.page, 0);
-    assert_eq!(b.visible, [7, 90]);
+    assert_eq!(&b.visible[..2], &[7, 90]);
+    assert_eq!(b.visible.len(), b.layout.rows);
     assert!(b.key.is_none());
     assert_eq!(b.target.as_deref(), Some("Mint"));
     assert!(b.roster);

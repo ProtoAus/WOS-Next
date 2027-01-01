@@ -244,77 +244,12 @@ impl Ui {
     }
 
     #[cfg(feature = "rooms")]
-    pub(crate) fn room_chat(&mut self, text: &str, room: &crate::social::Room) {
-        let mut line = std::mem::take(&mut self.scratch);
-        line.clear();
-        line.push_str(if text.trim_start().starts_with('/') {
-            "Command > "
-        } else if room.directory() {
-            "Global > "
-        } else {
-            "Room > "
-        });
-        line.push_str(text);
-        line.push('_');
-        let [w, h] = self.screen;
-        let width = (w - 48.).clamp(180., 920.);
-        let mut shown = line.as_str();
-        while self.width(16., shown) > width {
-            shown = &shown[1..];
-        }
-        let x = (w - width) * 0.5;
-        let y = h - 92.;
-        let n = ((y - 70.) / 18.).clamp(0., 12.) as usize;
-        let top = y - n as f32 * 18. - 34.;
-        self.card(x - 9., top, width + 18., y - top + 27.);
-        let help = if room.directory() {
-            "Global chat    /map TEXT    /tell NAME TEXT    /mute NAME    Esc close"
-        } else {
-            "Room chat    /mute NAME    Esc close"
-        };
-        self.clipped([x, top + 5.], 14., super::DIM, help, width);
-        if let Some(client) = room.client() {
-            let mut left = n;
-            for message in client.history().rev() {
-                if left == 0 {
-                    break;
-                }
-                let mut rows = [""; 12];
-                let mut rest = message;
-                let mut used = 0;
-                while !rest.is_empty() && used < rows.len() {
-                    let end = self.room_break(rest, 14., width);
-                    rows[used] = &rest[..end];
-                    used += 1;
-                    rest = rest[end..].trim_start();
-                }
-                if used > left {
-                    break;
-                }
-                for row in rows[..used].iter().rev() {
-                    self.label(
-                        x,
-                        y - (n - left + 1) as f32 * 18. - 5.,
-                        14.,
-                        super::INK,
-                        row,
-                    );
-                    left -= 1;
-                }
-            }
-        }
-        self.label(x, y, 16., super::ICE, shown);
-        self.scratch = line;
-    }
-    #[cfg(feature = "rooms")]
     pub(crate) fn room<'a>(
         &mut self,
-        room: &crate::social::Room,
         view: &View,
         ghosts: impl Iterator<Item = (&'a str, V, surf_rooms::Ghost)>,
         mut queue: impl FnMut(V, surf_rooms::Ghost),
     ) {
-        use surf_rooms::Status;
         let eye = Eye::new(view, self.screen);
         let [w, h] = self.screen;
         let mut tags = RiderTags::default();
@@ -338,95 +273,9 @@ impl Ui {
                 self.text(x, y, 15., [r, g, b, ghost.alpha], name, false, true);
             }
         }
-        let x = 18.;
-        let y = (h * 0.68).min(h - 45.).max(20.);
-        let width = (w - 2. * x).clamp(0., 475.);
-        if width < 120. || h < 80. {
-            return;
-        }
-        let Some(client) = room.client() else {
-            self.clipped(
-                [x, y],
-                15.,
-                super::DIM,
-                room.notice().unwrap_or("Room left  /  join to reconnect"),
-                width,
-            );
-            return;
-        };
-        let status = match client.status() {
-            Status::Joining => "Joining room...",
-            Status::Offline if room.retrying() => "Reconnecting...",
-            Status::Offline => client.problem().unwrap_or("Room offline  /  join to retry"),
-            Status::Online => client.name().unwrap_or(""),
-        };
-        self.scratch.clear();
-        self.scratch.push_str("ROOM   /   ");
-        self.scratch.push_str(status);
-        if client.status() == Status::Online {
-            if let Some(rtt) = client.latency() {
-                use std::fmt::Write;
-                let _ = write!(self.scratch, "   {} ms", rtt.as_millis());
-            }
-            self.scratch.push_str(if room.directory() {
-                "   /   Y global"
-            } else {
-                "   /   Y chat"
-            });
-        }
-        for m in client.peers() {
-            self.scratch.push_str("   ");
-            self.scratch.push_str(m.name());
-        }
-        let title = std::mem::take(&mut self.scratch);
-        // All room text is bounded printable ASCII. Wrap on actual advance,
-        // preferring spaces. When short of height keep the newest chat rows.
-        let mut rows = [("", 0.); 48];
-        let mut used = 0;
-        let mut longest = 0f32;
-        for (line, size) in std::iter::once((title.as_str(), 15.))
-            .chain(client.lines().chain(room.notice()).map(|s| (s, 14.)))
-        {
-            let mut rest = line;
-            while !rest.is_empty() && used < rows.len() {
-                let n = self.room_break(rest, size, width);
-                let text = &rest[..n];
-                longest = longest.max(self.width(size, text));
-                rows[used] = (text, size);
-                used += 1;
-                rest = rest[n..].trim_start();
-            }
-        }
-        let capacity = (((h - 36.) / 19.) as usize).min(used);
-        let top = y.min(h - 22. - capacity as f32 * 19.);
-        self.card(
-            x - 7.,
-            top - 16.,
-            longest + 16.,
-            13. + capacity as f32 * 19.,
-        );
-        let first = rows[..used]
-            .iter()
-            .take_while(|(_, size)| *size == 15.)
-            .count()
-            .min(capacity);
-        for (i, &(text, size)) in rows[..first]
-            .iter()
-            .chain(rows[used - (capacity - first)..used].iter())
-            .enumerate()
-        {
-            self.label(
-                x,
-                top + 19. * i as f32,
-                size,
-                if i < first { super::ICE } else { super::INK },
-                text,
-            );
-        }
-        self.scratch = title;
     }
     #[cfg(feature = "rooms")]
-    fn room_break(&self, text: &str, size: f32, max: f32) -> usize {
+    pub(super) fn room_break(&self, text: &str, size: f32, max: f32) -> usize {
         let mut width = 0.;
         let mut split = 0;
         for i in 0..text.len() {
@@ -819,7 +668,8 @@ mod tests {
             room.frame(&game, &mut console, now);
             instances.clear();
             ui.verts.clear();
-            ui.room(&room, &view, room.ghosts(now, view.eye), |_, ghost| {
+            ui.room_feed(&room);
+            ui.room(&view, room.ghosts(now, view.eye), |_, ghost| {
                 queue_rider(
                     &mut instances,
                     &mut actors,
