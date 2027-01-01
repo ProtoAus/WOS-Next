@@ -123,7 +123,7 @@ typedef struct {
   const void *riders, *palettes;
   Uint32 rider_count, detailed, equipped, marks;
   int fitting;
-  Uint32 light_tiles[32]; // 128 bytes, scene::lights::Tiles
+  Uint32 light_tiles[64]; // 256 bytes, scene::lights::Tiles
 } Frame;
 typedef struct {
   SDL_GPUBuffer *buf;
@@ -1663,7 +1663,7 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
   // miniature sky uses the play area's projection: test every loose lamp.
   const bool sky = f->count && f->draw[0].sky_layer;
   if (live.fixed[LAMPS] && (reflect || sky)) {
-    static const Uint32 all[32];
+    static const Uint32 all[COUNT(f->light_tiles)];
     SDL_PushGPUFragmentUniformData(cmd, 1, all, sizeof(all));
   }
   Uint32 mirror_passes = 0;

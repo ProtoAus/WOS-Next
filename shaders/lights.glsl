@@ -19,7 +19,7 @@ layout(std430,set=2,binding=LAMPS+2) readonly buffer Lamps { Lamp lamps[]; };
 layout(std140,set=3,binding=1) uniform LightTiles {
  vec2 tileScale;
  uint excluded, spare;
- uvec4 columns[4], rows[3];
+ uvec4 columns[4], rows[3], depths[8];
 };
 const uint BLOCK_CELLS=16u;
 struct Lit { vec3 matt, shine; };
@@ -74,7 +74,9 @@ Lit lampLight(vec3 p,vec3 N,vec3 V){
    uint activeLamps;
    if(tileScale.x!=0.){
      uvec2 t=min(uvec2(gl_FragCoord.xy*tileScale),uvec2(15,11));
-     activeLamps=columns[t.x>>2][t.x&3u] & rows[t.y>>2][t.y&3u];
+     // Reciprocal depth: four bins per octave, starting at 2^-14.
+     int z=clamp(int(floatBitsToUint(gl_FragCoord.w)>>21)-113*4,0,31);
+     activeLamps=columns[t.x>>2][t.x&3u] & rows[t.y>>2][t.y&3u] & depths[z>>2][z&3];
    }else{
      activeLamps=~excluded & ((gridLoose.x==32u)?~0u:((1u<<gridLoose.x)-1u));
    }

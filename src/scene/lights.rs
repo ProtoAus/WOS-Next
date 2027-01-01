@@ -24,8 +24,8 @@ const FAR: f32 = 65536.;
 const LISTED: usize = 255;
 const LOOSE: usize = 32;
 
-/// One bit per moving lamp. A tile sees only lamps that reach both its
-/// column and its row. The 16 × 12 grid takes 28 words instead of 192.
+/// A fragment sees only moving lamps that reach its column, row and depth.
+/// One bit per lamp; the 16 × 12 × 32 grid takes 60 words instead of 6144.
 /// Matches the second fragment uniform in lights.glsl; all zero means test all.
 #[repr(C)]
 #[derive(Default)]
@@ -35,8 +35,18 @@ pub(crate) struct Tiles {
     spare: u32,
     columns: [u32; 16],
     rows: [u32; 12],
+    depths: [u32; 32],
 }
-const _: () = assert!(size_of::<Tiles>() == 128);
+const _: () = assert!(size_of::<Tiles>() == 256);
+
+/// As in lights.glsl: gl_FragCoord.w is reciprocal forward depth. Its
+/// exponent and two leading mantissa bits give four slices per doubling.
+/// Clamp the tails into the outer slices rather than imposing a far plane.
+fn slice(depth: f32) -> usize {
+    // 2^-14 is the reciprocal of 16384 map units (IEEE exponent bias 127).
+    let bits = depth.max(1.).recip().to_bits() >> 21;
+    bits.saturating_sub((127 - 14) * 4).min(31) as usize
+}
 
 /// An edge at slope s cuts the scene with the plane x - s*z = 0.
 /// Test both sides of each strip against the sphere, without dividing by
@@ -304,7 +314,7 @@ impl Lights {
         }
         // gl_FragCoord starts at the top left. Work in render pixels, not
         // window points or the (possibly letterboxed) swapchain image.
-        let (_, _, right, up, tx) = view.axes();
+        let (eye, forward, right, up, tx) = view.axes();
         let ty = tx / view.aspect();
         strips(&mut tiles.columns, view, right, tx, lamps, excluded);
         strips(&mut tiles.rows, view, scale(up, -1.), ty, lamps, excluded);
@@ -316,6 +326,18 @@ impl Lights {
             .fold(u32::MAX, |a, b| a & b);
         if everywhere.count_ones() == visible {
             return tiles;
+        }
+        for (i, lamp) in lamps.iter().enumerate() {
+            let bit = 1 << i;
+            if excluded & bit != 0 {
+                continue;
+            }
+            let z = dot(add(lamp.pos, scale(eye, -1.)), forward);
+            let r = lamp.range + 1.;
+            // Reciprocal depth runs back to front. Include both end slices.
+            for mask in &mut tiles.depths[slice(z + r)..=slice(z - r)] {
+                *mask |= bit;
+            }
         }
         tiles.scale = [
             tiles.columns.len() as f32 / size[0] as f32,

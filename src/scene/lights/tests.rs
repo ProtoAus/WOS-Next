@@ -163,6 +163,74 @@ fn moving_lights_follow_the_pixel_not_the_cached_draw_list() {
 }
 
 #[test]
+fn aligned_lamps_do_not_light_every_depth_of_a_tile() {
+    let view = Frustum::new(
+        [0.; 3],
+        [1., 0., 0.],
+        [0., -1., 0.],
+        [0., 0., 1.],
+        1.,
+        1.,
+        1024.,
+    );
+    let mut lights = Lights::default();
+    for z in [20., 256., 1024., 4096., 32000.] {
+        lights.lamps.push(Lamp {
+            pos: [z, 0., 0.],
+            range: 8.,
+            ..Default::default()
+        });
+    }
+    let tiles = lights.tiles(&view, [1024; 2]);
+    let centre = tiles.columns[8] & tiles.rows[6];
+    assert_eq!(centre, 0b11111);
+    for (i, lamp) in lights.lamps.iter().enumerate() {
+        // Both sides of a boundary must survive, including the outer slices.
+        for z in [lamp.pos[0] - 7., lamp.pos[0] + 7.] {
+            assert_eq!(centre & tiles.depths[slice(z)], 1 << i);
+        }
+    }
+    assert_eq!(centre & tiles.depths[slice(2048.)], 0);
+}
+
+#[test]
+fn both_sides_of_every_depth_boundary_keep_the_lamp() {
+    let eye = [12_000., -8_000., 32_000.];
+    let view = Frustum::new(
+        eye,
+        [0., 0., -1.],
+        [0., -1., 0.],
+        [1., 0., 0.],
+        1.,
+        1.,
+        720.,
+    );
+    let mut lights = Lights::default();
+    // Slot 0 reaches through the eye; the other 31 straddle the 31 edges.
+    lights.lamps.push(Lamp {
+        pos: add(eye, [0., 0., 1.]),
+        range: 8.,
+        ..Default::default()
+    });
+    let edges = (1..32).map(|i| f32::from_bits((113 * 4 + i) << 21));
+    for w in edges.clone() {
+        lights.lamps.push(Lamp {
+            pos: add(eye, [0., 0., -1. / w]),
+            range: 2.,
+            ..Default::default()
+        });
+    }
+    let tiles = lights.tiles(&view, [720; 2]);
+    assert_ne!(tiles.depths[31] & 1, 0);
+    for (i, w) in (1..32).zip(edges) {
+        for inv in [w.next_down(), w, w.next_up()] {
+            let bin = ((inv.to_bits() >> 21) - 113 * 4) as usize;
+            assert_ne!(tiles.depths[bin] & (1 << i), 0);
+        }
+    }
+}
+
+#[test]
 fn tiled_lamps_cover_every_lit_point_on_a_camera_ray() {
     let eye = [4100., -60., 800.];
     let (forward, right, up) = ([0., 0.8, -0.6], [1., 0., 0.], [0., 0.6, 0.8]);
@@ -192,9 +260,11 @@ fn tiled_lamps_cover_every_lit_point_on_a_camera_ray() {
         let tiles = lights.tiles(&view, size);
         let mut hits = 0;
         for [x, y, z, _] in scattered(4096) {
-            let p = point(x, y, 1. + 2500. * z);
+            let depth = 1. + 2500. * z;
+            let p = point(x, y, depth);
             let bits = tiles.columns[(x * w * tiles.scale[0]) as usize]
-                & tiles.rows[(y * h * tiles.scale[1]) as usize];
+                & tiles.rows[(y * h * tiles.scale[1]) as usize]
+                & tiles.depths[slice(depth)];
             for (i, lamp) in lights.lamps.iter().enumerate() {
                 let d = add(p, scale(lamp.pos, -1.));
                 if dot(d, d) < lamp.range * lamp.range {
