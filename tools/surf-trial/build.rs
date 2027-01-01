@@ -9,7 +9,13 @@ fn main() {
     let here = env::current_dir().unwrap();
     let root = here.parent().unwrap().parent().unwrap();
     let source = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("trial");
-    for name in ["build.rs", "prepare.py", "contacts.patch", "mover.patch"] {
+    for name in [
+        "build.rs",
+        "prepare.py",
+        "contacts.patch",
+        "mover.patch",
+        "practice.patch",
+    ] {
         println!("cargo:rerun-if-changed={name}");
     }
     assert!(

@@ -5,10 +5,44 @@ set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
 build=()
-# A separate executable, with no rooms, sender or replay path. Never forward
-# an unrecognised trial option to an ordinary, potentially online desktop.
-if [[ ${1:-} == --surf-trial ]]; then
+# Only plain practice requests. Never take over a capture, replay, tool,
+# room, or a scripted session. The offline binary verifies the map itself.
+plain_practice() {
+    local arg requested=0 map= next=0
+    for arg in "$@"; do
+        if (( next )); then
+            [[ $arg != -* && -n $arg ]] || return 1
+            map=$arg
+            next=0
+            continue
+        fi
+        case "$arg" in
+            --practice) requested=1 ;;
+            --offline) practice_offline=--offline ;;
+            --map) [[ -z $map ]] || return 1; next=1 ;;
+            -*|'') return 1 ;;
+            *) [[ -z $map ]] || return 1; map=$arg ;;
+        esac
+    done
+    (( requested && !next )) || return 1
+    practice_map=${map:-surf_anubis}
+}
+practice_offline=
+enhanced=0
+if [[ ${1:-} == --standard ]]; then
     shift
+    if plain_practice "$@"; then
+        set -- --map "$practice_map" --practice ${practice_offline:+"$practice_offline"}
+    fi
+elif [[ ${1:-} == --surf-trial ]]; then
+    shift
+    enhanced=1
+elif plain_practice "$@"; then
+    set -- --practice "$practice_map"
+    enhanced=1
+fi
+if (( enhanced )); then
+    echo 'Enhanced offline practice: unranked, no recordings. Use --standard first for regular play.' >&2
     if [[ ${WOS_BOX3D:-1} == 1 ]]; then build+=(--features box3d); fi
     cargo build --release --offline --locked --manifest-path tools/surf-trial/Cargo.toml --target-dir target "${build[@]}"
     exe=target/release/wosnext-surf-trial

@@ -69,12 +69,16 @@ fn stats(timings: &[f64]) -> String {
 // The trial executable has a closed argument list, before any worker,
 // recording, profile or room options can be interpreted.
 fn trial_args(args: &[String]) -> Result<Vec<String>> {
-    let map = match args {
-        [] => "surf_anubis",
-        [name] if maps::compat::course(name) => name,
-        _ => return Err("use ./wosnext --surf-trial [reviewed map name] only".into()),
+    let (name, settings) = match args {
+        [] => ("surf_anubis", "--factory"),
+        [name] => (name.as_str(), "--factory"),
+        [flag, name] if flag == "--practice" => (name.as_str(), "--no-log"),
+        _ => return Err("use ./wosnext --practice [reviewed map name] only".into()),
     };
-    Ok(["--map", map, "--offline", "--practice", "--factory"]
+    let map = wosnext::commands::Map::named(maps::stem(name))
+        .ok_or("enhanced practice needs a reviewed map name; try ./wosnext --standard")?
+        .name;
+    Ok(["--map", map, "--offline", "--practice", settings]
         .map(String::from)
         .into())
 }
@@ -91,15 +95,25 @@ fn trial_only_accepts_pinned_maps() {
     assert_eq!(trial_args(&[]).unwrap(), expected);
     for name in wosnext::commands::MAPS.iter().map(|m| m.name) {
         assert_eq!(trial_args(&[name.to_owned()]).unwrap()[1], name);
+        assert_eq!(trial_args(&[format!("{name}.BSP")]).unwrap()[1], name);
+        assert_eq!(
+            trial_args(&["--practice".into(), name.into()]).unwrap(),
+            ["--map", name, "--offline", "--practice", "--no-log"]
+        );
     }
     for name in [
         "--online",
         "--trace",
         "--check-run",
         "--local-job",
+        "--surf-worker",
+        "../surf_demise.bsp",
+        "surf_demise.bsp.bsp",
         "my_map",
     ] {
         assert!(trial_args(&[name.into()]).is_err());
+        assert!(trial_args(&["--practice".into(), name.into()]).is_err());
+        assert!(trial_args(&["--practice".into(), "surf_anubis".into(), name.into()]).is_err());
         assert!(trial_args(&["surf_anubis".into(), name.into()]).is_err());
     }
 }
@@ -614,12 +628,7 @@ fn run() -> Result<()> {
         g.try_history(&mut c);
     }
     if replay.is_none() {
-        g.open_saves(&level, !has("--factory"), &mut c);
-        if wosnext::SURF_TRIAL {
-            c.log("Surf trial: offline practice. No recordings, submissions or map changes.");
-        } else {
-            g.open_runs(&level, !has("--factory"), &mut c);
-        }
+        open_session(&mut g, &level, !has("--factory"), &mut c);
     }
     if has("--menu-web") && !cfg!(feature = "menu-web") {
         return Err("--menu-web requires a build with --features menu-web".into());
@@ -659,7 +668,7 @@ fn run() -> Result<()> {
     }
     if !has("--factory") {
         c.startup();
-        if has("--switched") || directory {
+        if has("--switched") || directory || wosnext::SURF_TRIAL {
             c.actions.retain(|s| !s.starts_with("map "));
         }
     }
@@ -999,11 +1008,6 @@ fn run() -> Result<()> {
                 break;
             }
             let Some(next) = g.change.take() else { break };
-            if wosnext::SURF_TRIAL {
-                g.quit = false;
-                c.load_failed("Restart the Surf trial to change maps.");
-                continue;
-            }
             #[cfg(feature = "rooms")]
             if directory && room.as_ref().is_none_or(|r| !r.connected()) {
                 if let Some(b) = c.browser.as_mut() {
@@ -1103,8 +1107,7 @@ fn run() -> Result<()> {
                     if practice || (level == "surf_anubis" && !has("--preview")) {
                         g.try_history(&mut c);
                     }
-                    g.open_saves(&level, !has("--factory"), &mut c);
-                    g.open_runs(&level, !has("--factory"), &mut c);
+                    open_session(&mut g, &level, !has("--factory"), &mut c);
                     if sender.available() {
                         g.enable_submissions(&level, prepared.identity, zone_id);
                     }
@@ -1271,7 +1274,7 @@ fn run() -> Result<()> {
             ui.status_banner(text);
         }
         if wosnext::SURF_TRIAL {
-            ui.status_banner("Surf trial  /  Offline practice");
+            ui.status_banner("Enhanced practice  /  Offline  /  No recording");
         }
         if let Some(preview) = gpu.fitting.as_mut() {
             ui.inspect(preview, c.mouse);
@@ -1527,6 +1530,17 @@ fn run() -> Result<()> {
     }
     Ok(())
 }
+// Enhanced saves and rewind belong to this session only. Never open the
+// standard run catalogue, recovery files or recorder, even after a map swap.
+fn open_session(g: &mut play::Game, level: &str, disk: bool, c: &mut console::Console) {
+    g.open_saves(level, disk && !wosnext::SURF_TRIAL, c);
+    if wosnext::SURF_TRIAL {
+        c.log("Enhanced practice: offline, no recordings or submissions. Saves last until you leave this map.");
+    } else {
+        g.open_runs(level, disk, c);
+    }
+}
+
 // Pre-video commands and one-shot captures only: strip the original input
 // script and re-enter through normal startup under the same launcher lock.
 fn switch(level: &str, args: &[String]) -> Result<()> {

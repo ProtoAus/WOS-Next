@@ -285,6 +285,10 @@ pub struct Prepared {
 impl Prepared {
     fn load(level: &str, preview: bool, force_practice: bool, directory: bool) -> Result<Self> {
         let mode = Mode::select(level, preview, force_practice)?.for_play(level);
+        check(
+            !wosnext::SURF_TRIAL || mode == Mode::Practice,
+            "enhanced practice requires a reviewed native map revision",
+        )?;
         let mut identity = [0; 32];
         let (mut files, bsp) = maps::load_identified(
             level,

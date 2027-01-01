@@ -8,7 +8,7 @@ For multiplayer, run `./wosnext` with a bundled guest profile or select a truste
 
 For a resumable free-camera tour of your maps, run `./wosnext --photo-queue`. Click or press F9 to save a clean 3840×2160 PNG and load the next map. [Photo queue, review gallery and retakes](PHOTOS.md).
 
-For the opt-in [Surf movement trial](tools/surf-trial/README.md), run `./wosnext --surf-trial surf_anubis` with a reviewed map installed. This is offline practice only. Start `./wosnext` normally to return to the standard movement and leaderboards.
+For [enhanced offline practice](tools/surf-trial/README.md), run `./wosnext --practice surf_anubis` with a reviewed map installed. The Linux launcher uses the new movement by default for plain `--practice` sessions. These sessions are unranked: no recordings or submissions, and saves last only until you leave the map. For standard movement, persistent saves and recordings use `./wosnext --standard --practice surf_anubis`. Normal launches and multiplayer are unchanged.
 
 ## Build on Linux
 

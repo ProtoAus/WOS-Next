@@ -45,12 +45,34 @@ fn trial_is_live_practice_without_a_tape() -> crate::Result<()> {
         g.course = Some(course);
         g.place(0, 1, false)?;
         let mut console = Console::new(name, true);
+        // Both initial launch and in-process replacement use this path.
+        // Even with player settings enabled, storage must remain isolated.
+        crate::open_session(&mut g, name, true, &mut console);
+        assert!(g.record.dir.is_none());
+        assert!(!g.tas.allowed);
+        g.enable_history()?;
+        let mut saved = None;
         for i in 0..220 {
             match i {
                 40 => console.run("+forward"),
+                75 => {
+                    saved = Some(g.player.pos);
+                    console.run("sl_save");
+                    g.actions(&mut console);
+                    assert_eq!(g.saves.list.len(), 1);
+                }
                 80 => console.run("+jump;+moveleft"),
+                95 => {
+                    g.rewind("0.09")?;
+                    assert_eq!(g.ticks, 89);
+                }
                 105 => console.run("-jump;-forward;+duck"),
                 118 => console.run("-moveleft;-duck"),
+                130 => {
+                    console.run("sl_load");
+                    g.actions(&mut console);
+                    assert_eq!(Some(g.player.pos), saved);
+                }
                 150 => g.restart(),
                 _ => (),
             }

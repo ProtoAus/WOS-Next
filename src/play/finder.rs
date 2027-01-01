@@ -235,6 +235,10 @@ impl Game {
             )?;
             Target::Main
         };
+        check(
+            !wosnext::SURF_TRIAL,
+            "Route search uses standard physics. Restart with ./wosnext --standard --practice.",
+        )?;
         if self.finder.target == Some(target) && self.finder.searching() {
             return Ok(());
         }

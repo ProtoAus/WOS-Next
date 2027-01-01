@@ -1,0 +1,206 @@
+diff --git a/motion/collision/box_sweep.h b/motion/collision/box_sweep.h
+index 008a91998250c48985bf377f66a88adbd1af1450..8e4533997356f9c5596dacf8d5b25e88c1e01c93 100644
+--- a/motion/collision/box_sweep.h
++++ b/motion/collision/box_sweep.h
+@@ -43 +43 @@ enum
+-	BOX_STOPPED,		/* the brush is the nearest so far; the only answer that changes boxstop_t */
++	BOX_STOPPED,		/* the brush is the nearest so far; replaces boxstop_t */
+@@ -45 +45,2 @@ enum
+-	BOX_STAYED_INSIDE	/* the box starts in the brush and ends in it */
++	BOX_STAYED_INSIDE,	/* the box starts in the brush and ends in it */
++	BOX_SEAM			/* provisional prop ramp; side and share give the face and its backed-off exit */
+@@ -182 +183,2 @@ BOX_INLINE int BoxSweep_Brush (const boxway_t *way, const void *brush, int numsi
+-	   enough: the face must still be there at the projected contact. */
++	   enough. An existing contact inside the clearance band may persist
++	   only if the caller finds another piece covering the exit. */
+@@ -185,0 +188,7 @@ BOX_INLINE int BoxSweep_Brush (const boxway_t *way, const void *brush, int numsi
++	{
++		if (last_in > never_in && last_in < 0.0f && last_in < stop->limit && face >= 0)
++		{
++			stop->side = face;
++			stop->share = first_out;
++			return BOX_SEAM;
++		}
+@@ -186,0 +196 @@ BOX_INLINE int BoxSweep_Brush (const boxway_t *way, const void *brush, int numsi
++	}
+diff --git a/motion/collision/com_bih.c b/motion/collision/com_bih.c
+index b8855a4d94c6b7c6d89299cd056e455dda0b0dc7..1c2dbd60d00d2708053d30070c606847f3a8cc96 100644
+--- a/motion/collision/com_bih.c
++++ b/motion/collision/com_bih.c
+@@ -826 +826,49 @@ static int BIH_RampSide(const q2cbrush_t *brush, int side)
+-static void BIH_SweepPlayer (struct bihtrace_s *fte_restrict tr, const q2cbrush_t *brush)
++static float BIH_BoxGap(const boxway_t *way, const float *p, const float *point)
++{
++	float reach = way->half[0]*fabsf(p[0]) + way->half[1]*fabsf(p[1]) + way->half[2]*fabsf(p[2]);
++	return DotProduct(point, p) - (p[3] + reach);
++}
++
++// Keep a zero-time ramp contact at an internal edge, not an exposed exit.
++// The hull must already be a full clearance into another expanded piece
++// of this prop at the backed-off exit. A wall can't supply ramp support.
++static int BIH_SeamCovered(const boxway_t *way, float exit, const q2cbrush_t *brush,
++	const q2cbrush_t *pieces, unsigned int count, int side)
++{
++	const float *n = BIH_BrushSide(brush, side);
++	float end = BIH_BoxGap(way, n, way->end);
++	float into = BIH_BoxGap(way, n, way->start) - end;
++	vec3_t point;
++	for (int k = 0; k < 3; ++k)
++		point[k] = way->start[k] + exit * (way->end[k] - way->start[k]);
++	for (unsigned int i = 0; i < count; ++i)
++	{
++		const q2cbrush_t *b = &pieces[i];
++		if (b == brush || b->contents != brush->contents || !b->numsides) continue;
++		int j, nearest = 0;
++		float largest = 0;
++		for (j = 0; j < b->numsides; ++j)
++		{
++			float gap = BIH_BoxGap(way, BIH_BrushSide(b, j), point);
++			if (gap > -DIST_EPSILON) break;
++			if (!j || gap > largest)
++			{
++				largest = gap;
++				nearest = j;
++			}
++		}
++		if (j == b->numsides && BIH_RampSide(b, nearest))
++		{
++			// A grazing move stays in the original clearance band. For
++			// deeper approaches, don't bridge a gap wider than this step's
++			// inward travel projected onto the new ramp plus its clearance.
++			const float *p = BIH_BrushSide(b, nearest);
++			if (end >= -DIST_EPSILON || BIH_BoxGap(way, p, way->start) <= DIST_EPSILON + into * DotProduct(p, n))
++				return 1;
++		}
++	}
++	return 0;
++}
++
++static void BIH_SweepPlayer (struct bihtrace_s *fte_restrict tr, const q2cbrush_t *brush,
++	const q2cbrush_t *pieces, unsigned int count)
+@@ -853,0 +902,6 @@ static void BIH_SweepPlayer (struct bihtrace_s *fte_restrict tr, const q2cbrush_
++		if (result == BOX_SEAM)
++		{
++			if (!BIH_RampSide(brush, stop.side) || !BIH_SeamCovered(&tr->way, stop.share, brush, pieces, count, stop.side)) return;
++			stop.share = stop.limit = 0.0f;
++			result = BOX_STOPPED;
++		}
+@@ -892 +946,2 @@ static void BIH_SweepPlayer (struct bihtrace_s *fte_restrict tr, const q2cbrush_
+-static void BIH_ClipBoxToBrush (struct bihtrace_s *fte_restrict tr, const q2cbrush_t *brush)
++static void BIH_ClipBoxToBrush (struct bihtrace_s *fte_restrict tr, const q2cbrush_t *brush,
++	const q2cbrush_t *pieces, unsigned int count)
+@@ -910 +965 @@ static void BIH_ClipBoxToBrush (struct bihtrace_s *fte_restrict tr, const q2cbru
+-		BIH_SweepPlayer(tr, brush);
++		BIH_SweepPlayer(tr, brush, pieces, count);
+@@ -1200 +1255 @@ static void BIH_TraceModel (struct bihtrace_s *fte_restrict tr, const struct bih
+-				BIH_ClipBoxToBrush (tr, b);
++				BIH_ClipBoxToBrush (tr, b, brushes, nb);
+@@ -1283 +1338 @@ static inline qboolean BIH_TraceLeaf (struct bihtrace_s *fte_restrict tr, const
+-				BIH_ClipBoxToBrush (tr, b);
++				BIH_ClipBoxToBrush (tr, b, NULL, 0);
+diff --git a/motion/mover/mover.h b/motion/mover/mover.h
+index 7035fc70b29dc03c51002e53806d63147eb3fe4d..0a3781a87af17ef20789a6d824757e6b7c1255e7 100644
+--- a/motion/mover/mover.h
++++ b/motion/mover/mover.h
+@@ -378,0 +379 @@ typedef struct
++	int					surf_precision;			/* float view axes and contact response for offline Surf practice */
+@@ -877 +878 @@ int Mover_Travel (mover_body_t *b, float seconds, int where, const mover_input_t
+-void Mover_Deflect (const vec3_t in, const vec3_t normal, vec3_t out);
++void Mover_Deflect (const vec3_t in, const vec3_t normal, vec3_t out, const mover_rules_t *r);
+diff --git a/motion/mover/mover_floor.c b/motion/mover/mover_floor.c
+index 56e5f6ddd44753282e5fd7fccfdd6db9fb73ec75..88a5d25baf1018bfebbee6117d04640ed0cfc2d4 100644
+--- a/motion/mover/mover_floor.c
++++ b/motion/mover/mover_floor.c
+@@ -279 +279 @@ static int MoverFloor_ThrownUp (const mover_state_t *s, const mover_floor_t *f,
+-	Mover_Deflect (rising, f->hit.normal, along);
++	Mover_Deflect (rising, f->hit.normal, along, r);
+@@ -309 +309 @@ int Mover_Land (const mover_state_t *s, const mover_floor_t *f, const mover_inpu
+-	Mover_Deflect (s->velocity, f->hit.normal, along);
++	Mover_Deflect (s->velocity, f->hit.normal, along, r);
+@@ -667 +667 @@ void Mover_Settle (mover_state_t *s, const mover_rules_t *r, const mover_world_t
+-		Mover_Deflect (s->velocity, hit.normal, s->velocity);
++		Mover_Deflect (s->velocity, hit.normal, s->velocity, r);
+diff --git a/motion/mover/mover_forces.c b/motion/mover/mover_forces.c
+index 0693a436488b06432685a85ba8763a1ce7203f1d..c752aad57bd53f4ae369578463b1f3b97f0586ea 100644
+--- a/motion/mover/mover_forces.c
++++ b/motion/mover/mover_forces.c
+@@ -362 +362,14 @@ float Mover_Wish (const mover_state_t *s, const mover_input_t *in, const mover_r
+-	Mover_ViewDirs (angles, ahead, right, NULL);
++	if (flat && r->surf_precision)
++	{
++		/* Round to radians before taking the sine and cosine. Normalize the
++		 * horizontal axes before mixing the keys, not just the result. */
++		float yaw = angles[1] * (float)(3.14159265358979323846 / 180.0);
++		float x = cosf (yaw), y = sinf (yaw);
++		float scale = 1.0f / sqrtf (x*x + y*y);
++		ahead[0] = x * scale;
++		ahead[1] = right[0] = y * scale;
++		right[1] = -ahead[0];
++		ahead[2] = right[2] = 0;
++	}
++	else
++		Mover_ViewDirs (angles, ahead, right, NULL);
+diff --git a/motion/mover/mover_travel.c b/motion/mover/mover_travel.c
+index bd8a77b0856aa5afedb0ae33954a009938ecd056..73cc9a6a630a9def6254abefc5c55ce120ae3e91 100644
+--- a/motion/mover/mover_travel.c
++++ b/motion/mover/mover_travel.c
+@@ -265 +265 @@ static void Travel_AddFace (travel_spot_t *spot, const vec3_t normal)
+-static void Travel_AlongLine (const travel_spot_t *spot, vec3_t out)
++static void Travel_AlongLine (const travel_spot_t *spot, vec3_t out, const mover_rules_t *r)
+@@ -280 +280 @@ static void Travel_AlongLine (const travel_spot_t *spot, vec3_t out)
+-		Mover_Deflect (spot->arrival, a, out);
++		Mover_Deflect (spot->arrival, a, out, r);
+@@ -296 +296 @@ static void Travel_AlongLine (const travel_spot_t *spot, vec3_t out)
+-static int Travel_NewSpeed (travel_spot_t *spot, int where, const vec3_t start, vec3_t out)
++static int Travel_NewSpeed (travel_spot_t *spot, int where, const vec3_t start, vec3_t out, const mover_rules_t *r)
+@@ -303 +303 @@ static int Travel_NewSpeed (travel_spot_t *spot, int where, const vec3_t start,
+-		Mover_Deflect (spot->arrival, spot->face[i], out);
++		Mover_Deflect (spot->arrival, spot->face[i], out, r);
+@@ -320 +320 @@ static int Travel_NewSpeed (travel_spot_t *spot, int where, const vec3_t start,
+-			Travel_AlongLine (spot, out);
++			Travel_AlongLine (spot, out, r);
+@@ -385 +385 @@ static int Travel_KeepForLanding (const vec3_t velocity, const mover_hit_t *hit,
+-	Mover_Deflect (velocity, hit->normal, turned);
++	Mover_Deflect (velocity, hit->normal, turned, r);
+@@ -538 +538 @@ static int Travel_Shift (mover_body_t *b, const travel_spot_t *spot, const vec3_
+-void Mover_Deflect (const vec3_t in, const vec3_t normal, vec3_t out)
++void Mover_Deflect (const vec3_t in, const vec3_t normal, vec3_t out, const mover_rules_t *r)
+@@ -542,0 +543,13 @@ void Mover_Deflect (const vec3_t in, const vec3_t normal, vec3_t out)
++	if (r->surf_precision)
++	{
++		/* Round each product before subtraction. If rounding left a
++		 * component into the plane, remove it before the next sweep. */
++		part = in[0]*normal[0] + in[1]*normal[1] + in[2]*normal[2];
++		for (i = 0; i < 3; i++)
++			out[i] = in[i] - normal[i] * part;
++		part = out[0]*normal[0] + out[1]*normal[1] + out[2]*normal[2];
++		if (part < 0)
++			for (i = 0; i < 3; i++)
++				out[i] -= normal[i] * part;
++		return;
++	}
+@@ -670 +683 @@ int Mover_Travel (mover_body_t *b, float seconds, int where, const mover_input_t
+-		goes_on = Travel_NewSpeed (&spot, where, start, b->velocity);
++		goes_on = Travel_NewSpeed (&spot, where, start, b->velocity, r);
+diff --git a/motion/mover.sha256 b/motion/mover.sha256
+index dc9805e643c7921d645c0edc43f562311e72cf92..abd77f812bb40270804f7e515e16b0031d5abecf 100644
+--- a/motion/mover.sha256
++++ b/motion/mover.sha256
+@@ -1 +1 @@
+-37467b9ceb8cc1978e76053a2d1e20847065bb579e77b202bb7a57f15652310b  mover/mover.h
++360b0c87e650a7484783caac4f4fcab012355446a432edd5ad2e7abe6ac78ae2  mover/mover.h
+@@ -4 +4 @@ be0cf749cc2fee86618c9a93788a5bed6127d369fc293258c70b3ab0b06817a3  mover/mover_ey
+-d48c619045ec7d7a9637a0d883cf3e71844ff357ba807abab0bfb2d48beeb8dc  mover/mover_floor.c
++758e162e3a49f37e74ae00d9ca6e6628c7f54d9329413413fb77d8c572e7450e  mover/mover_floor.c
+@@ -6 +6 @@ d48c619045ec7d7a9637a0d883cf3e71844ff357ba807abab0bfb2d48beeb8dc  mover/mover_fl
+-2b0b9518a7c38f7c90c0db9e54dd5f602b40152c3252ba64bdba543ce0e3bc9f  mover/mover_forces.c
++dafdf90e266bd702d17b1065c7f64afcec55bbe20e4df66d74e2b62d3df66fea  mover/mover_forces.c
+@@ -12 +12 @@ f4e777c045edfecfa969b46858296cfdbb55dda20246a675bb023e4787e8fb5b  mover/mover_ti
+-2b02dd97bebe22ea7a0b429fd22e70dff4713039e08bd9d29b3ef79932b959a7  mover/mover_travel.c
++92c3dd158ad00be6006bea4c8484094a13538c3b2f82ac2e9ac0fa0de5a4ba13  mover/mover_travel.c
+diff --git a/motion/tick.c b/motion/tick.c
+index e7578e5239e1fdc575a17fcdcadc312a5b1be262..544396889a9c83e726f6374b19d9a56f537d2169 100644
+--- a/motion/tick.c
++++ b/motion/tick.c
+@@ -143,0 +144 @@ static mover_rules_t rules(const Cmd *c)
++        .surf_precision = c->version == MOTION_SURF_TRIAL && !c->noclip,

@@ -48,12 +48,15 @@ fn scan(maps: &mut Vec<(String, PathBuf)>, root: PathBuf) -> Result<()> {
     Ok(())
 }
 
-pub fn find(s: &str) -> Result<(String, PathBuf)> {
+pub fn stem(s: &str) -> &str {
     let s = s.trim();
-    let raw = s
-        .rsplit_once('.')
+    s.rsplit_once('.')
         .filter(|(_, ext)| ext.eq_ignore_ascii_case("bsp"))
-        .map_or(s, |(stem, _)| stem);
+        .map_or(s, |(stem, _)| stem)
+}
+
+pub fn find(s: &str) -> Result<(String, PathBuf)> {
+    let raw = stem(s);
     check(valid(raw), "use an installed map name without directories")?;
     catalog()?
         .into_iter()

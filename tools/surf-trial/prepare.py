@@ -30,7 +30,7 @@ def prepare(out):
             dest = work / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes((ROOT / name).read_bytes().replace(b'\r\n', b'\n'))
-        for layer in ('mover', 'contacts'):
+        for layer in ('mover', 'contacts', 'practice'):
             patch = (HERE / (layer + '.patch')).read_bytes().replace(b'\r\n', b'\n')
             edits = re.findall(rb'^diff --git a/(\S+) b/\1\nindex ([0-9a-f]{40})\.\.([0-9a-f]{40}) 100644$', patch, re.M)
             if not edits or len(edits) != patch.count(b'diff --git '):

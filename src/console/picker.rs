@@ -251,6 +251,16 @@ impl Picker {
 #[cfg(test)]
 mod tests;
 
+fn playable(name: &str) -> bool {
+    !wosnext::SURF_TRIAL || maps::compat::course(name)
+}
+
+#[test]
+fn trial_picker_only_offers_reviewed_names() {
+    assert!(playable("surf_demise"));
+    assert_eq!(playable("local_map"), !wosnext::SURF_TRIAL);
+}
+
 impl Console {
     pub fn refresh_maps(&mut self) {
         self.map_names = None;
@@ -260,9 +270,12 @@ impl Console {
             return;
         }
         match maps::catalog() {
-            Ok(maps) => self
-                .picker
-                .populate(&self.level, maps.into_iter().map(|(name, _)| name)),
+            Ok(maps) => self.picker.populate(
+                &self.level,
+                maps.into_iter()
+                    .map(|(name, _)| name)
+                    .filter(|name| playable(name)),
+            ),
             Err(err) => {
                 self.picker.populate(&self.level, std::iter::empty());
                 self.picker.error = Some(format!("Map list unavailable: {err}"));
