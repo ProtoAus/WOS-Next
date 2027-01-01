@@ -7,6 +7,11 @@ fn run(command: &mut Command) {
         "{command:?}"
     );
 }
+// The standalone trial manifest lives below the desktop source root.
+fn track(path: &str) {
+    let file = env::current_dir().unwrap().join(path);
+    println!("cargo:rerun-if-changed={}", file.display());
+}
 fn include_bytes(hash: u64, bytes: &[u8]) -> u64 {
     // A checkout with Windows line ends is the same movement.
     let bytes = bytes.iter().filter(|&&b| b != b'\r');
@@ -21,10 +26,10 @@ fn include_source(hash: u64, path: impl AsRef<std::path::Path>) -> u64 {
 const START: u64 = 0xcbf29ce484222325;
 
 /// Names the movement in recorded runs: any change to its sources, a new name.
-fn motion_id() -> u64 {
-    let mut files: Vec<_> = ["motion", "motion/collision"]
+fn motion_id(motion: &std::path::Path) -> u64 {
+    let mut files: Vec<_> = [motion.to_owned(), motion.join("collision")]
         .into_iter()
-        .flat_map(|dir| fs::read_dir(dir).expect(dir))
+        .flat_map(|dir| fs::read_dir(dir).expect("movement sources"))
         .map(|entry| entry.unwrap().path())
         .filter(|path| {
             let kind = path.extension().and_then(|x| x.to_str());
@@ -53,11 +58,11 @@ fn contract(motion: u64) -> (String, String) {
         "src/course/zones.rs",
         "src/course/saved.rs",
     ] {
-        println!("cargo:rerun-if-changed={path}");
+        track(path);
         sources = include_source(sources, path);
     }
     let path = "src/contract.txt";
-    println!("cargo:rerun-if-changed={path}");
+    track(path);
     let text = fs::read_to_string(path).expect(path);
     let rules: u32 = text
         .lines()
@@ -69,9 +74,16 @@ fn contract(motion: u64) -> (String, String) {
 }
 
 fn main() {
+    build(std::path::Path::new("motion"));
+}
+
+// The standalone offline trial supplies a private source tree. Regular desktop,
+// rooms and checker builds always use the original tree above.
+pub fn build(motion_dir: &std::path::Path) {
+    println!("cargo:rustc-check-cfg=cfg(surf_trial)");
     println!("cargo:rustc-check-cfg=cfg(local_replay_only)");
     let out = env::var("OUT_DIR").unwrap();
-    let motion = motion_id();
+    let motion = motion_id(motion_dir);
     let (contract, sources) = contract(motion);
     let motion = format!("{motion:016x}");
     println!("cargo:rustc-env=MOTION_ID={motion}");
@@ -84,9 +96,9 @@ fn main() {
     println!("cargo::metadata=course_id={contract}");
     println!("cargo::metadata=shaders={out}");
     for path in ["build.rs", "motion"] {
-        println!("cargo:rerun-if-changed={path}");
+        track(path);
     }
-    native(&out);
+    native(&out, motion_dir);
 }
 
 // Make tracks dependencies within each Cargo output directory, not changes to
@@ -97,7 +109,7 @@ fn stamp(path: &str, config: &str) {
     }
 }
 
-fn native(out: &str) {
+fn native(out: &str, motion_dir: &std::path::Path) {
     let target = env::var("TARGET").unwrap();
     let cross = target != env::var("HOST").unwrap();
     // Only wrap the default native compiler. Respect explicit CC (including
@@ -130,7 +142,7 @@ fn native(out: &str) {
     }
 
     let mut make = job();
-    make.args(["-C", "motion"]);
+    make.arg("-C").arg(motion_dir);
     if target == "x86_64-pc-windows-gnu" {
         make.arg("WOS_OBJECT_FORMAT=coff");
     }
@@ -207,14 +219,14 @@ fn desktop(out: &str, config: &str, make: &mut Command) {
         "audio.c",
         "shaders",
     ] {
-        println!("cargo:rerun-if-changed={path}");
+        track(path);
     }
     if env::var_os("CARGO_FEATURE_GOOSE").is_some() {
         goose(out);
     }
     if env::var_os("CARGO_FEATURE_BOX3D").is_some() {
-        println!("cargo:rerun-if-changed=third_party/box3d");
-        println!("cargo:rerun-if-changed=rider_physics.c");
+        track("third_party/box3d");
+        track("rider_physics.c");
         println!("cargo:rustc-link-lib=static=rider_physics");
     }
     stamp(&format!("{out}/desktop.toolchain"), config);

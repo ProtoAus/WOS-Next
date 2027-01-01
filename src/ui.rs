@@ -167,8 +167,7 @@ impl Ui {
         colour[3] = self.hud_bg_alpha;
         self.rect(x, y, w, h, CARD, colour);
     }
-    #[cfg(feature = "shadow")]
-    pub fn shadow_status(&mut self, text: &str) {
+    pub fn status_banner(&mut self, text: &str) {
         let x = self.screen[0] / 2.;
         let y = (self.screen[1] * 0.12).max(132.);
         let size = if self.screen[0] < 460. { 14. } else { 18. };

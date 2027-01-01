@@ -66,8 +66,51 @@ fn stats(timings: &[f64]) -> String {
     }
     result
 }
+// The trial executable has a closed argument list, before any worker,
+// recording, profile or room options can be interpreted.
+fn trial_args(args: &[String]) -> Result<Vec<String>> {
+    let map = match args {
+        [] => "surf_anubis",
+        [name] if maps::compat::course(name) => name,
+        _ => return Err("use ./wosnext --surf-trial [reviewed map name] only".into()),
+    };
+    Ok(["--map", map, "--offline", "--practice", "--factory"]
+        .map(String::from)
+        .into())
+}
+
+#[test]
+fn trial_only_accepts_pinned_maps() {
+    let expected = [
+        "--map",
+        "surf_anubis",
+        "--offline",
+        "--practice",
+        "--factory",
+    ];
+    assert_eq!(trial_args(&[]).unwrap(), expected);
+    for name in wosnext::commands::MAPS.iter().map(|m| m.name) {
+        assert_eq!(trial_args(&[name.to_owned()]).unwrap()[1], name);
+    }
+    for name in [
+        "--online",
+        "--trace",
+        "--check-run",
+        "--local-job",
+        "my_map",
+    ] {
+        assert!(trial_args(&[name.into()]).is_err());
+        assert!(trial_args(&["surf_anubis".into(), name.into()]).is_err());
+    }
+}
+
 fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if wosnext::SURF_TRIAL {
+        args = trial_args(&args)?;
+    } else if args.iter().any(|s| s == "--surf-trial") {
+        return Err("use the launcher: ./wosnext --surf-trial [map]".into());
+    }
     // Inbox mode: no player config, auto-join, network or GPU initialization.
     if args.first().is_some_and(|s| s.starts_with("--local-job")) {
         return play::local_job::command(&args);
@@ -330,6 +373,10 @@ fn run() -> Result<()> {
     };
     let practice = mode == transition::Mode::Practice;
     check(
+        !wosnext::SURF_TRIAL || practice,
+        "the Surf trial requires a reviewed native map revision",
+    )?;
+    check(
         !directory
             || menu
                 && !has("--classic-menu")
@@ -568,7 +615,11 @@ fn run() -> Result<()> {
     }
     if replay.is_none() {
         g.open_saves(&level, !has("--factory"), &mut c);
-        g.open_runs(&level, !has("--factory"), &mut c);
+        if wosnext::SURF_TRIAL {
+            c.log("Surf trial: offline practice. No recordings, submissions or map changes.");
+        } else {
+            g.open_runs(&level, !has("--factory"), &mut c);
+        }
     }
     if has("--menu-web") && !cfg!(feature = "menu-web") {
         return Err("--menu-web requires a build with --features menu-web".into());
@@ -948,6 +999,11 @@ fn run() -> Result<()> {
                 break;
             }
             let Some(next) = g.change.take() else { break };
+            if wosnext::SURF_TRIAL {
+                g.quit = false;
+                c.load_failed("Restart the Surf trial to change maps.");
+                continue;
+            }
             #[cfg(feature = "rooms")]
             if directory && room.as_ref().is_none_or(|r| !r.connected()) {
                 if let Some(b) = c.browser.as_mut() {
@@ -1212,7 +1268,10 @@ fn run() -> Result<()> {
         }
         #[cfg(feature = "shadow")]
         if let Some(text) = recording.shadow.label {
-            ui.shadow_status(text);
+            ui.status_banner(text);
+        }
+        if wosnext::SURF_TRIAL {
+            ui.status_banner("Surf trial  /  Offline practice");
         }
         if let Some(preview) = gpu.fitting.as_mut() {
             ui.inspect(preview, c.mouse);

@@ -889,7 +889,7 @@ impl Game {
             duck: held("+duck").max(duck as i32),
             walk: held("+speed"),
             noclip: self.noclip as i32,
-            version: 24,
+            version: if wosnext::SURF_TRIAL { 25 } else { 24 },
             gravity: c.num("sv_gravity"),
             airaccelerate: c.num("sv_airaccelerate"),
             accelerate: c.num("sv_accelerate"),
@@ -909,7 +909,9 @@ impl Game {
         {
             course.at_best(Kind::Practice);
         }
-        self.record_tick(&cmd, c);
+        if !wosnext::SURF_TRIAL {
+            self.record_tick(&cmd, c);
+        }
         let view = [self.player.pitch, self.player.yaw];
         let teleports = self.player.teleports;
         // Keep the launch command intact. Only the live digital input for
@@ -918,7 +920,9 @@ impl Game {
             c.release_forward();
         }
         self.trail();
-        self.record_result(c);
+        if !wosnext::SURF_TRIAL {
+            self.record_result(c);
+        }
         self.live_turn = Some(if self.player.teleports == teleports {
             key_turn
         } else {
@@ -978,6 +982,13 @@ impl Game {
             jumped && (self.course.is_some() || !std::mem::replace(&mut self.free_jumped, true));
         let p = self.player;
         let dt = self.cmd.dt;
+        // Landing in a start zone can re-arm both clocks as clean. Apply the
+        // trial's practice floor after that transition, including on a rewind.
+        if wosnext::SURF_TRIAL
+            && let Some(course) = &mut self.course
+        {
+            course.at_best(Kind::Practice);
+        }
         if cmd.noclip == 0
             && let Some(course) = &self.course
         {

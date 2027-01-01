@@ -1,0 +1,293 @@
+diff --git a/bridge.h b/bridge.h
+index 5ca23f1525b00801023c0ed31d1f59e0ce85a22e..380bf61f6d2134d1ffca462bc21b6af4387c8680 100644
+--- a/bridge.h
++++ b/bridge.h
+@@ -2,0 +3,2 @@
++
++#define MOTION_SURF_TRIAL 25
+@@ -16 +18 @@ typedef struct {
+-      version; // collision profile (18 or 24), not a legacy movement solver
++      version; // 18 or 24; MOTION_SURF_TRIAL is for offline comparisons only
+diff --git a/motion/adapter.c b/motion/adapter.c
+index b3b017127ebad5842a6381bc74abb191aa61e154..37e5dd06df2f5a15ca90165da72d64594a93654f 100644
+--- a/motion/adapter.c
++++ b/motion/adapter.c
+@@ -260,2 +260,4 @@ int motion_step_observed(Player *p, const Cmd *c, Player *before)
+-    motion_before_move();
+-    int jumped = motion_tick(c, p);
++    Cmd input = *c;
++    motion_before_move(&input);
++    int jumped = motion_tick(&input, p);
++    Player start = *p;
+@@ -265 +267 @@ int motion_step_observed(Player *p, const Cmd *c, Player *before)
+-    motion_after_move(p, c);
++    motion_after_move(p, c, &start);
+diff --git a/motion/collision/box_sweep.h b/motion/collision/box_sweep.h
+index 81dec3c2ad2c6b51b0ee158cc5527a6d316c1d69..008a91998250c48985bf377f66a88adbd1af1450 100644
+--- a/motion/collision/box_sweep.h
++++ b/motion/collision/box_sweep.h
+@@ -79,0 +80,2 @@ side (brush, number) gives the normal (length 1, pointing out of the brush) and
++enum { BOX_STANDARD, BOX_TRIAL, BOX_TRIAL_PROP };
++
+@@ -81 +83 @@ BOX_INLINE int BoxSweep_Brush (const boxway_t *way, const void *brush, int numsi
+-	const float *(*side) (const void *brush, int number), boxstop_t *stop)
++	const float *(*side) (const void *brush, int number), boxstop_t *stop, int mode)
+@@ -127,2 +129,5 @@ BOX_INLINE int BoxSweep_Brush (const boxway_t *way, const void *brush, int numsi
+-			/* one side that is never passed is enough to be clear of the whole brush; most brushes end here */
+-			if (gap_end > 0.0f)
++			/* Trial: the backed-off point on a prop ramp can be reached this step
++			   even if the actual face is reached next step. Require a real approach
++			   (not two nearly equal gaps on a parallel sweep). */
++			if (gap_end > 0.0f && !(mode == BOX_TRIAL_PROP && nz >= 0.1f && nz < 0.7f &&
++				gap_end < keep_off && gap_end < gap_start * 0.5f))
+@@ -135 +140 @@ BOX_INLINE int BoxSweep_Brush (const boxway_t *way, const void *brush, int numsi
+-			/* never 0, because only one of the two gaps is above 0 */
++			/* positive: an admitted near miss also has strictly decreasing gap */
+@@ -174,0 +180,8 @@ BOX_INLINE int BoxSweep_Brush (const boxway_t *way, const void *brush, int numsi
++	/* Contact intervals ending before the move are empty. For a prop whose
++	   edge we leave this tick, reaching the backed-off point alone is not
++	   enough: the face must still be there at the projected contact. */
++	if (mode != BOX_STANDARD && first_out <= 0.0f)
++		return BOX_MISSED;
++	if (mode == BOX_TRIAL_PROP && first_out < 1.0f && face_contact >= first_out)
++		return BOX_MISSED;
++
+diff --git a/motion/collision/com_bih.c b/motion/collision/com_bih.c
+index 349ea3c69fccedb52461115c5b91a66049da8f32..b8855a4d94c6b7c6d89299cd056e455dda0b0dc7 100644
+--- a/motion/collision/com_bih.c
++++ b/motion/collision/com_bih.c
+@@ -76,0 +77 @@ struct bihtrace_s
++	const clip_order_t *ramp_order;	// only for simultaneous ramp contacts
+@@ -629,0 +631 @@ static void BIH_ClipToTriangle(struct bihtrace_s *fte_restrict tr, const struct
++			tr->ramp_order = NULL;
+@@ -803,0 +806,20 @@ static inline const float *BIH_TurnedSide (const void *turned, int number)
++// A BIH walks nearby geometry in spatial order. For a tie at the start
++// of the move, prefer the earlier ramp in the first common BSP leaf.
++static int BIH_RampOrder(const clip_order_t *a, const clip_order_t *b)
++{
++	while (a && b)
++	{
++		if (a->leaf == b->leaf)
++			return a->rank - b->rank;
++		if (a->leaf < b->leaf) a = a->next;
++		else b = b->next;
++	}
++	return 0;
++}
++
++static int BIH_RampSide(const q2cbrush_t *brush, int side)
++{
++	float z = brush->brushside[side].plane->normal[2];
++	return z >= 0.1f && z < 0.7f;
++}
++
+@@ -819 +841 @@ static void BIH_SweepPlayer (struct bihtrace_s *fte_restrict tr, const q2cbrush_
+-		result = BoxSweep_Brush(&tr->way, &turned, brush->numsides, BIH_TurnedSide, &stop);
++		result = BoxSweep_Brush(&tr->way, &turned, brush->numsides, BIH_TurnedSide, &stop, BOX_STANDARD);
+@@ -822 +844,29 @@ static void BIH_SweepPlayer (struct bihtrace_s *fte_restrict tr, const q2cbrush_
+-		result = BoxSweep_Brush(&tr->way, brush, brush->numsides, BIH_BrushSide, &stop);
++	{
++		int trial = bih_ts->surf_trial;
++		int order = trial ? BIH_RampOrder(brush->order, tr->ramp_order) : 0;
++		// Even an exactly zero entry is a candidate in a tie. Don't admit
++		// a later hit just because we reopened the interval.
++		if (order < 0) stop.limit = 1;
++		int mode = BOX_STANDARD;
++		if (trial)
++			mode = brush->contents == FTECONTENTS_BODY ? BOX_TRIAL_PROP : BOX_TRIAL;
++		result = BoxSweep_Brush(&tr->way, brush, brush->numsides, BIH_BrushSide, &stop, mode);
++		if (trial && result == BOX_MISSED && (brush->contents & FTECONTENTS_PLAYERCLIP) &&
++			brush->map_sides > 0 && brush->map_sides < brush->numsides)
++		{
++			// Generated bevels can end an authored clip ramp a tick early.
++			// Keep them for approaches; only retain zero-time ramp contact.
++			boxstop_t raw = stop;
++			if (BoxSweep_Brush(&tr->way, brush, brush->map_sides, BIH_BrushSide, &raw, BOX_TRIAL) == BOX_STOPPED
++				&& raw.share == 0 && BIH_RampSide(brush, raw.side))
++			{
++				stop = raw;
++				result = BOX_STOPPED;
++			}
++		}
++		if (result == BOX_STOPPED && order)
++		{
++			int tied = stop.share == 0 && BIH_RampSide(brush, stop.side);
++			if ((order < 0 && !tied) || (order > 0 && tied)) return;
++		}
++	}
+@@ -832,0 +883,2 @@ static void BIH_SweepPlayer (struct bihtrace_s *fte_restrict tr, const q2cbrush_
++		tr->ramp_order = bih_ts->surf_trial && !tr->boxrotated && stop.share == 0 && BIH_RampSide(brush, stop.side)
++			? brush->order : NULL;
+@@ -1030,0 +1083 @@ static void BIH_ClipBoxToPatch (struct bihtrace_s *fte_restrict tr, q2cbrush_t *
++			tr->ramp_order = NULL;
+@@ -1194,0 +1248 @@ static void BIH_TraceModel (struct bihtrace_s *fte_restrict tr, const struct bih
++		tr->ramp_order = NULL;
+@@ -1583,0 +1638 @@ static qboolean BIH_Trace(model_t *model, int forcehullnum, const framestate_t *
++	if (bih_ts->surf_trial) key.flags |= 8192u;
+@@ -1687,0 +1743 @@ static qboolean BIH_TraceUncached(model_t *model, int forcehullnum, const frames
++	tr.ramp_order = NULL;
+diff --git a/motion/collision/com_bih.h b/motion/collision/com_bih.h
+index d7432e75d5fcb89a9a2272cf60655282036cac39..a9c1115ab58729e5ae02b9d9d9e50c2111da9b75 100644
+--- a/motion/collision/com_bih.h
++++ b/motion/collision/com_bih.h
+@@ -16,0 +17,5 @@ typedef struct
++typedef struct clip_order_s
++{
++	int leaf, rank;
++	const struct clip_order_s *next;
++} clip_order_t;
+@@ -19 +24 @@ typedef struct q2cbrush_s
+-	int			checkcount;		// to avoid repeated testings
++	int			map_sides;		// before the loader appends bevels; zero for prop hulls
+@@ -24,0 +30 @@ typedef struct q2cbrush_s
++	const clip_order_t *order;
+diff --git a/motion/collision/com_bih_ts.h b/motion/collision/com_bih_ts.h
+index b77a239b560093218d6265dfad615e35d517bf8e..4dd35e2e6ebdcceccddd1c251b2f41d21616fb1c 100644
+--- a/motion/collision/com_bih_ts.h
++++ b/motion/collision/com_bih_ts.h
+@@ -27,0 +28 @@ typedef struct
++	int surf_trial;				// opt-in player contacts, never trigger queries
+diff --git a/motion/collision/mod_vbsp.c b/motion/collision/mod_vbsp.c
+index a0c08fa970c60b847aff2b0253a18879004287a0..7d84bf889304106dcf62d1e8846a95b15c2bd0ad 100644
+--- a/motion/collision/mod_vbsp.c
++++ b/motion/collision/mod_vbsp.c
+@@ -1508,0 +1509 @@ static qboolean VBSP_LoadBrushes (model_t *mod, qbyte *mod_base, vlump_t *l)
++		out->map_sides = out->numsides;
+diff --git a/motion/local.h b/motion/local.h
+index 59eacb986c03a2447f00bb6a777851e661ee8e69..360d4d0ee10cf3b17ea9d243167b36b94acba65f 100644
+--- a/motion/local.h
++++ b/motion/local.h
+@@ -34,2 +34,3 @@ int motion_events_idle(void);
+-void motion_before_move(void);
+-void motion_after_move(Player *player, const Cmd *cmd);
++float motion_landing_gap(const Cmd *cmd);
++void motion_before_move(Cmd *cmd);
++void motion_after_move(Player *player, const Cmd *cmd, const Player *start);
+diff --git a/motion/tick.c b/motion/tick.c
+index 6f4dcdcf1dec4a2112e489a03fcb01df5980b0e7..e7578e5239e1fdc575a17fcdcadc312a5b1be262 100644
+--- a/motion/tick.c
++++ b/motion/tick.c
+@@ -116 +116 @@ static const mover_world_t queries = {
+-static void player_sweeps(int on)
++static void player_sweeps(int on, int trial)
+@@ -117,0 +118 @@ static void player_sweeps(int on)
++    bih_ts->surf_trial = on && trial;
+@@ -142,0 +144,2 @@ static mover_rules_t rules(const Cmd *c)
++        .check_lip = c->version == MOTION_SURF_TRIAL && !c->noclip,
++        .crouch_sees_props = c->version == MOTION_SURF_TRIAL,
+@@ -220 +223,5 @@ static int advance(MotionBody *body, const Player *p, const Cmd *c,
+-        .view = {wire_angle(p->pitch), wire_angle(p->yaw), 0},
++        // The reference wish direction can fall between two FTE angle codes.
++        // Only the offline comparison requests it; old recordings keep both codes.
++        .view = {wire_angle(p->pitch),
++                 c->version == MOTION_SURF_TRIAL && !c->noclip && isfinite(p->yaw)
++                     ? fmodf(p->yaw, 360.0f) : wire_angle(p->yaw), 0},
+@@ -253,0 +261 @@ int motion_tick(const Cmd *c, const Player *p)
++    adjusted.dt = movevars.ticrate;
+@@ -257 +265 @@ int motion_tick(const Cmd *c, const Player *p)
+-    player_sweeps(1);
++    player_sweeps(1, c->version == MOTION_SURF_TRIAL && !c->noclip);
+@@ -259 +267 @@ int motion_tick(const Cmd *c, const Player *p)
+-    player_sweeps(0);
++    player_sweeps(0, 0);
+@@ -266,0 +275,16 @@ int motion_tick(const Cmd *c, const Player *p)
++// How far above a newly acquired floor was the player when a drop
++// teleport fired? Reuse the mover's corner tests, then restore the box for
++// the remaining triggers. Never carry a clearance through the floor.
++float motion_landing_gap(const Cmd *c)
++{
++    mover_floor_t floor;
++    mover_box_t box;
++    const mover_rules_t r = rules(c);
++    player_sweeps(1, 1);
++    Mover_LookDown(&motion_body.state, &r, &queries, &floor);
++    player_sweeps(0, 0);
++    Mover_Box(&motion_body.state, &r, &box);
++    set_box(&box);
++    return floor.kind == MOVER_FLOOR_STAND ? bound(0, floor.distance, r.floor_gap) : 0;
++}
++
+diff --git a/motion/triggers.c b/motion/triggers.c
+index 96a605bcae1408a7182ad237cc123edff006946d..d98e4410da99d6ef7035d4f8903a7d5a2868421e 100644
+--- a/motion/triggers.c
++++ b/motion/triggers.c
+@@ -58,0 +59 @@ static struct {
++    int drop;
+@@ -71 +72 @@ int motion_events_idle(void)
+-    if (run.armed || run.speedmod != 1 || !VectorEquals(run.pending, vec3_origin)) return 0;
++    if (run.armed || run.drop || run.speedmod != 1 || !VectorEquals(run.pending, vec3_origin)) return 0;
+@@ -361 +362 @@ void motion_spawn(Player *player)
+-void motion_before_move(void)
++void motion_before_move(Cmd *cmd)
+@@ -363,0 +365,6 @@ void motion_before_move(void)
++    int trial = cmd->version == MOTION_SURF_TRIAL && !cmd->noclip;
++    // A mode-2 arrival drops straight down until first ground contact.
++    // Preserve crouch and jump input. Don't infer this state from zero XY:
++    // an ordinary player may accelerate from rest in the air.
++    if (!trial || pmove.onground) run.drop = 0;
++    if (run.drop) cmd->forward = cmd->side = 0;
+@@ -397 +404,4 @@ void motion_before_move(void)
+-    movevars.maxspeed *= run.speedmod;
++    // The scale affects travel distance and both halves of gravity, not
++    // the command's wishspeed. Timers below still use unscaled server ticks.
++    if (trial) movevars.ticrate *= run.speedmod;
++    else movevars.maxspeed *= run.speedmod;
+@@ -432 +442 @@ int motion_contacts(int32_t *out, int32_t capacity)
+-void motion_after_move(Player *player, const Cmd *cmd)
++void motion_after_move(Player *player, const Cmd *cmd, const Player *start)
+@@ -449,0 +460,11 @@ void motion_after_move(Player *player, const Cmd *cmd)
++            run.drop = cmd->version == MOTION_SURF_TRIAL && !cmd->noclip && t->velocity_mode == 2;
++            // A drop exit on the landing tick sees the fall before the floor
++            // cancelled it. Carry only clearance lost to the two-unit down probe,
++            // never the distance that would have gone through the floor.
++            float clearance = 0;
++            if (run.drop && pmove.onground && !start->grounded && start->vel[2] < 0 &&
++                start->ducked == player->ducked && !pmove.velocity[2]) {
++                float fall = cmd->gravity * movevars.ticrate;
++                clearance = motion_landing_gap(cmd);
++                pmove.velocity[2] = start->vel[2] - fall;
++            }
+@@ -458 +479 @@ void motion_after_move(Player *player, const Cmd *cmd)
+-                pmove.origin[2] += 1;
++                pmove.origin[2] += run.drop ? clearance : 1;
+@@ -493,0 +515 @@ void motion_after_move(Player *player, const Cmd *cmd)
++    if (pmove.onground) run.drop = 0;
+diff --git a/motion/vbsp.c b/motion/vbsp.c
+index 9d34c3a9bef841a8db501bf712cb0eb678af4fac..a93ab814abc86bde421ee9c0408ba7041ad11c4f 100644
+--- a/motion/vbsp.c
++++ b/motion/vbsp.c
+@@ -265,0 +266,32 @@ done:
++// Preserve the order *within* a leaf. A brush may occur alone in another
++// leaf first, and neither its number nor the BIH walk orders adjacent ramps.
++static int clip_order(model_t *world, vbspinfo_t *prv)
++{
++    // Leaf ranges can overlap; size the pool by occurrences, not by lump length.
++    size_t total = 0, limit = prv->numleafbrushes;
++    for (int i = 0; i < world->numleafs; ++i) {
++        const mleaf_t *leaf = &world->leafs[i];
++        size_t first = leaf->firstleafbrush, count = leaf->numleafbrushes;
++        if (!count) continue;
++        if (first > limit || count > limit - first || count > SIZE_MAX / sizeof(clip_order_t) - total)
++            return 0;
++        total += count;
++    }
++    if (!total) return 1;
++    clip_order_t *pool = motion_alloc(total * sizeof *pool);
++    for (int i = world->numleafs; i-- > 0;) {
++        const mleaf_t *leaf = &world->leafs[i];
++        size_t first = leaf->firstleafbrush, count = leaf->numleafbrushes;
++        for (size_t j = 0; j < count; ++j) {
++            q2cbrush_t *b = prv->leafbrushes[first + j];
++            if (!(b->contents & (FTECONTENTS_PLAYERCLIP | FTECONTENTS_SOLID))) continue;
++            clip_order_t *entry = pool++;
++            *entry = (clip_order_t){i, (int)j, b->order};
++            b->order = entry;
++            q2cbrush_t *fixed = prv->brushfarfix ? prv->brushfarfix[b - prv->brushes] : NULL;
++            if (fixed) fixed->order = entry;
++        }
++    }
++    return 1;
++}
++
+@@ -315,0 +348 @@ model_t *motion_load_map(qbyte *bytes, size_t length, const MotionProfile *profi
++    if (!clip_order(world, prv)) return NULL;

@@ -9,6 +9,9 @@ pub mod labfeed;
 mod sha256;
 pub mod simulation;
 
+/// Only the separate offline desktop is linked to the trial solver.
+pub const SURF_TRIAL: bool = cfg!(surf_trial);
+
 #[cfg(feature = "menu-web")]
 pub use sha256::read_exact as digest_reader;
 pub use sha256::sha256 as digest;

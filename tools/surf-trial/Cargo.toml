@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[package]
+name = "wosnext-surf-trial"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+links = "wosnext_trial"
+
+# Separate from the normal dependency tree: feature unification with a room
+# client or checker must never give those programs experimental movement.
+[lib]
+name = "wosnext"
+path = "../../src/lib.rs"
+
+[[bin]]
+name = "wosnext-surf-trial"
+path = "../../src/main.rs"
+required-features = ["desktop"]
+
+[features]
+default = ["desktop"]
+desktop = []
+box3d = ["desktop"]
+
+[profile.release]
+debug = 1
+overflow-checks = true

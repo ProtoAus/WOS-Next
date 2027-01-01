@@ -8,6 +8,8 @@ For multiplayer, run `./wosnext` with a bundled guest profile or select a truste
 
 For a resumable free-camera tour of your maps, run `./wosnext --photo-queue`. Click or press F9 to save a clean 3840×2160 PNG and load the next map. [Photo queue, review gallery and retakes](PHOTOS.md).
 
+For the opt-in [Surf movement trial](tools/surf-trial/README.md), run `./wosnext --surf-trial surf_anubis` with a reviewed map installed. This is offline practice only. Start `./wosnext` normally to return to the standard movement and leaderboards.
+
 ## Build on Linux
 
 Install Git, Rust with Cargo, Python 3, GCC, GNU Make, binutils and `glslc`, plus the development packages for SDL3, FreeType, libpng 1.6, libzip, liblzma, zstd and zlib. Native builds use `ccache` for C when installed unless you set `CC`.

@@ -5,6 +5,16 @@ set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
 build=()
+# A separate executable, with no rooms, sender or replay path. Never forward
+# an unrecognised trial option to an ordinary, potentially online desktop.
+if [[ ${1:-} == --surf-trial ]]; then
+    shift
+    if [[ ${WOS_BOX3D:-1} == 1 ]]; then build+=(--features box3d); fi
+    cargo build --release --offline --locked --manifest-path tools/surf-trial/Cargo.toml --target-dir target "${build[@]}"
+    exe=target/release/wosnext-surf-trial
+    if command -v wos-lock >/dev/null; then exec wos-lock game -- "$exe" "$@"; fi
+    exec "$exe" "$@"
+fi
 # Select the capable binary. It resolves the profile and decides whether this
 # launch is interactive; never inject networking into tools, recordings or LAN.
 rooms=0

@@ -22,6 +22,58 @@ use std::{fs, sync::Arc};
 mod overwrite;
 mod recovery;
 
+#[cfg(surf_trial)]
+#[test]
+#[ignore = "requires the reviewed maps and exclusive mover access"]
+fn trial_is_live_practice_without_a_tape() -> crate::Result<()> {
+    use crate::pack::Bytes;
+    let _guard = MOVER.lock().unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut maps = root.join("maps");
+    if !maps.is_dir() {
+        maps = root.join("../WOS-Client/ftesurf/maps");
+    }
+    for map in &wosnext::commands::MAPS {
+        let name = map.name;
+        let path = maps.join(format!("{name}.bsp"));
+        let mut g = Game::new(path.to_str().unwrap(), None)?;
+        let bsp = fs::read(&path)?;
+        let entities = crate::pack::lump(&bsp, bsp.u(8)?, bsp.u(12)?)?;
+        g.points = crate::maps::viewpoints(&crate::pack::Files::from([("0".into(), entities)]))?;
+        let course = Course::load(&maps, name)?;
+        g.cmd.maxvelocity = course.max_velocity();
+        g.course = Some(course);
+        g.place(0, 1, false)?;
+        let mut console = Console::new(name, true);
+        for i in 0..220 {
+            match i {
+                40 => console.run("+forward"),
+                80 => console.run("+jump;+moveleft"),
+                105 => console.run("-jump;-forward;+duck"),
+                118 => console.run("-moveleft;-duck"),
+                150 => g.restart(),
+                _ => (),
+            }
+            g.tick(&mut console);
+            assert_eq!(g.cmd.version, 25);
+            assert_eq!(
+                g.course.as_ref().unwrap().attempt().kinds(),
+                [Kind::Practice; 2]
+            );
+            assert!(g.record.tape.is_none() && g.record.evidence.is_none());
+            assert!(g.record.old.is_empty() && g.record.last.is_none());
+            assert!(
+                g.player
+                    .pos
+                    .into_iter()
+                    .chain(g.player.vel)
+                    .all(f32::is_finite)
+            );
+        }
+    }
+    Ok(())
+}
+
 const ALL: [Item; 24] = [
     Item::Tick,
     Item::Moves([450., -450., 0.], 5),

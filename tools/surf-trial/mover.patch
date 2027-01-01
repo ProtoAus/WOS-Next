@@ -1,0 +1,273 @@
+diff --git a/motion/mover.sha256 b/motion/mover.sha256
+index eda2b610c49fdb0cd212f394a060ba0551975987..dc9805e643c7921d645c0edc43f562311e72cf92 100644
+--- a/motion/mover.sha256
++++ b/motion/mover.sha256
+@@ -1,2 +1,2 @@
+-a28c6c7bd77057695726167ddb25050b7ac4c78c64909a1d8de0bbc0f0c47b68  mover/mover.h
+-c9ae134128e6d36c0c58a9a131af93aa26875705e09ace2eeec691bc8bdd0589  mover/mover_crouch.c
++37467b9ceb8cc1978e76053a2d1e20847065bb579e77b202bb7a57f15652310b  mover/mover.h
++0cbfa3cbf717cef0457f88d470c3cee7557322d923b0de6aff132348a66e164c  mover/mover_crouch.c
+@@ -4 +4 @@ be0cf749cc2fee86618c9a93788a5bed6127d369fc293258c70b3ab0b06817a3  mover/mover_ey
+-878ae319d1840822838b0214f5e175ed86a9028a06fb36503ec6e9fe7a69eacb  mover/mover_floor.c
++d48c619045ec7d7a9637a0d883cf3e71844ff357ba807abab0bfb2d48beeb8dc  mover/mover_floor.c
+@@ -11 +11 @@ e96b637ddca9f788170c62958954666d0534fe0857a387f0bffa081590c305e5  mover/mover_la
+-f50ed9ffd0a6b082d22ff838f97e5bc6ed4f56da4a81bb429aa445e76ead8cdc  mover/mover_tick.c
++f4e777c045edfecfa969b46858296cfdbb55dda20246a675bb023e4787e8fb5b  mover/mover_tick.c
+diff --git a/motion/mover/mover.h b/motion/mover/mover.h
+index c8f54b4cd1e4dccf939ddba4c8e657a225bd76a1..7035fc70b29dc03c51002e53806d63147eb3fe4d 100644
+--- a/motion/mover/mover.h
++++ b/motion/mover/mover.h
+@@ -341,0 +342,2 @@ typedef struct
++	int					crouch_sees_props;		/* 1 = nobody is put into something by getting up; 0 = not looked at, as in recordings
++											 * from before Patch 3065: fits does not see props made of triangles */
+@@ -376,0 +379 @@ typedef struct
++	int					check_lip;				/* 1 = check support ahead before landing above a lip without jump */
+@@ -653 +656,2 @@ void Mover_Crouch (mover_state_t *s, const mover_input_t *in, const mover_rules_
+- * already (low_box 0), where is the origin; in the second case the answer is 1. Changes nothing else. */
++ * already (low_box 0), where is the origin; in the second case the answer is 1. Changes nothing else.
++ * With crouch_sees_props there is no room either where the tall box would begin inside something while the low one is free. */
+@@ -804,0 +809,5 @@ int Mover_Land (const mover_state_t *s, const mover_floor_t *f, const mover_inpu
++/* After Mover_Land says yes: should this look defer the landing? Only the check_lip trial asks this.
++ * If yes, use the original velocity and set landed to 0. The actual downward motion still collides normally. */
++int Mover_PassesLip (const mover_state_t *s, const mover_floor_t *f, const mover_input_t *in,
++	const mover_rules_t *r, const mover_world_t *w, int when, const mover_report_t *rep);
++
+@@ -878,0 +888,4 @@ int Mover_Free (mover_state_t *s, const mover_rules_t *r, const mover_world_t *w
++/* Can a box at this place get on: is there room, and does the way down not begin inside something? (Some worlds see room where
++ * every way begins inside.) */
++int Mover_Clear (const vec3_t at, const mover_box_t *box, const mover_rules_t *r, const mover_world_t *w);
++
+@@ -910 +923,3 @@ void Mover_Fly (mover_state_t *s, const mover_input_t *in, const mover_rules_t *
+- * The order of the steps comes with the description of the tick. */
++ * The order of the steps comes with the description of the tick.
++ * A player whose tick led nowhere because every way began inside something, although there is room, hangs: he is given the
++ * usual gap and the tick is made again. A tick that gets him anywhere is never made again. */
+diff --git a/motion/mover/mover_crouch.c b/motion/mover/mover_crouch.c
+index f6e57c8fa33f3eb9d42da34c342a2432653308c3..5265404852971868bc3634572630855c8eca44e0 100644
+--- a/motion/mover/mover_crouch.c
++++ b/motion/mover/mover_crouch.c
+@@ -232,0 +233,22 @@ static void Crouch_WayUp (mover_state_t *s, const mover_rules_t *r, const mover_
++/* Would the tall box put somebody who is free now into something? fits does not see props made of triangles, but every sweep
++ * does, and whoever is in one hangs there. Whoever is in something already gets the old answer. */
++static int Crouch_IntoSomething (const mover_state_t *s, const vec3_t where, const mover_box_t *tall, const mover_rules_t *r,
++	const mover_world_t *w)
++{
++	mover_box_t	now;
++	mover_hit_t	hit;
++
++	if (!r->crouch_sees_props)
++	{
++		return 0;
++	}
++	w->sweep (w->ctx, where, where, tall, MOVER_WHY_ROOM, &hit);
++	if (!hit.began_inside && !hit.stayed_inside)
++	{
++		return 0;
++	}
++	Mover_Box (s, r, &now);
++	w->sweep (w->ctx, s->origin, s->origin, &now, MOVER_WHY_ROOM, &hit);
++	return !hit.began_inside && !hit.stayed_inside;
++}
++
+@@ -265 +287 @@ static int Crouch_StandOnFloorBelow (mover_state_t *s, const mover_rules_t *r, c
+-	if (!w->fits (w->ctx, hit.end, &box))
++	if (!w->fits (w->ctx, hit.end, &box) || Crouch_IntoSomething (s, hit.end, &box, r, w))
+@@ -415 +437,2 @@ int Mover_RoomToStand (const mover_state_t *s, const mover_rules_t *r, const mov
+-		&& (s->on_floor || s->slide || w->fits (w->ctx, s->origin, &tall)))
++		&& (s->on_floor || s->slide || w->fits (w->ctx, s->origin, &tall))
++		&& !Crouch_IntoSomething (s, where, &tall, r, w))
+diff --git a/motion/mover/mover_floor.c b/motion/mover/mover_floor.c
+index 7e647eba5feca8c6abfc1716af656c225a481abd..56e5f6ddd44753282e5fd7fccfdd6db9fb73ec75 100644
+--- a/motion/mover/mover_floor.c
++++ b/motion/mover/mover_floor.c
+@@ -324,0 +325,70 @@ int Mover_Land (const mover_state_t *s, const mover_floor_t *f, const mover_inpu
++/* The box has to clear the lip entirely. Don't mistake a descending stair for a drop: walking would
++ * follow a floor as far down as step_height. A steep face below that is not a stair. */
++static int MoverFloor_ClearAhead (const mover_state_t *s, const mover_box_t *box, const mover_rules_t *r,
++	const mover_world_t *w, float seconds)
++{
++	mover_hit_t	hit;
++	vec3_t		ahead;
++	int			i;
++
++	for (i = 0; i < 2; i++)
++		ahead[i] = MoverFloor_Add (s->origin[i], MoverFloor_Mul (s->velocity[i], seconds));
++	ahead[2] = s->origin[2];
++	w->sweep (w->ctx, s->origin, ahead, box, MOVER_WHY_ROOM, &hit);
++	if (hit.began_inside || hit.stayed_inside || MoverFloor_Touched (&hit))
++		return 0;
++
++	MoverFloor_SweepUpDown (w, ahead, box, -r->floor_gap, MOVER_WHY_FLOOR, &hit);
++	if (hit.began_inside || hit.stayed_inside || MoverFloor_Touched (&hit))
++		return 0;
++	if (r->ledge_help && r->step_height > r->floor_gap)
++	{
++		MoverFloor_SweepUpDown (w, ahead, box, -r->step_height, MOVER_WHY_FLOOR, &hit);
++		if (hit.began_inside || hit.stayed_inside || (MoverFloor_Touched (&hit) && MoverFloor_Gentle (&hit, r)))
++			return 0;
++	}
++	return 1;
++}
++
++/* Let the real sweep decide whether the falling player touches the top. It can remove vertical speed
++ * without a tick of floor friction. A jump can use the lip to take off, so leave it alone. */
++int Mover_PassesLip (const mover_state_t *s, const mover_floor_t *f, const mover_input_t *in,
++	const mover_rules_t *r, const mover_world_t *w, int when, const mover_report_t *rep)
++{
++	mover_box_t	box;
++	mover_state_t	steered;
++	vec3_t		dir;
++	float		speed, ahead = r->tick_s;
++
++	if (s->on_floor || s->velocity[2] > 0 || f->distance < 0 || f->kind != MOVER_FLOOR_STAND ||
++		f->hit.ent != 0 || f->hit.normal[2] != 1 || s->slide || s->on_ladder || s->began_depth ||
++		in->kind != MOVER_KIND_WALKING || (in->keys & MOVER_KEY_JUMP) || in->hop_wait_s > 0 ||
++		in->carry[0] || in->carry[1] || in->carry[2])
++		return 0;
++	if (s->velocity[2] == 0)
++	{
++		/* When the sweep already hit the top, measure one tick from that touch, not one tick
++		 * from here. The rest of the move has already spent part of that time on the floor. */
++		const mover_contact_t *c = &rep->contact[0];
++		if (when != MOVER_WHEN_END || f->distance != 0 || rep->contact_count != 1 || rep->crossed ||
++			c->from != MOVER_FROM_MOVE || c->hit.ent != 0 || c->hit.normal[2] != 1 || c->before[2] >= 0)
++			return 0;
++		ahead = MoverFloor_Mul (r->tick_s, c->hit.share);
++	}
++
++	Mover_Box (s, r, &box);
++	if (when == MOVER_WHEN_END && Mover_Depth (s, &box, w, NULL))
++		return 0;
++	if (!MoverFloor_ClearAhead (s, &box, r, w, ahead))
++		return 0;
++	if (when == MOVER_WHEN_END)
++		return 1;
++
++	/* The start look knows this tick's steering. A player braking back onto the ledge must land. */
++	steered = *s;
++	Mover_LimitSpeed (&steered, r);
++	speed = Mover_Wish (&steered, in, r, 1, dir);
++	Mover_PushAir (&steered, dir, speed, r);
++	return MoverFloor_ClearAhead (&steered, &box, r, w, r->tick_s);
++}
++
+diff --git a/motion/mover/mover_tick.c b/motion/mover/mover_tick.c
+index c2cec9b05a14d8882b6f1686500bd62c6a44701e..7063e92998536d68cd757ecdfd32e0e2649955ed 100644
+--- a/motion/mover/mover_tick.c
++++ b/motion/mover/mover_tick.c
+@@ -75 +75 @@ static void Tick_JudgeFloor (mover_state_t *s, const mover_floor_t *f, const mov
+-	int when, mover_report_t *rep)
++	const mover_world_t *w, int when, mover_report_t *rep)
+@@ -81,0 +82,6 @@ static void Tick_JudgeFloor (mover_state_t *s, const mover_floor_t *f, const mov
++	/* Check both looks. Deferring only at tick end would still apply friction at the next start. */
++	if (landed && r->check_lip && Mover_PassesLip (s, f, in, r, w, when, rep))
++	{
++		landed = 0;
++		Tick_Copy (s->velocity, speed);
++	}
+@@ -100 +106 @@ static void Tick_Look (mover_state_t *s, const mover_input_t *in, const mover_ru
+-	Tick_JudgeFloor (s, f, in, r, when, rep);
++	Tick_JudgeFloor (s, f, in, r, w, when, rep);
+@@ -121 +127 @@ static int Tick_FirstLook (mover_state_t *s, const mover_input_t *in, const move
+-	Tick_JudgeFloor (s, f, in, r, MOVER_WHEN_START, rep);
++	Tick_JudgeFloor (s, f, in, r, w, MOVER_WHEN_START, rep);
+@@ -450 +456 @@ static void Tick_End (mover_state_t *s, const mover_input_t *in, const mover_rul
+-void Mover_Tick (mover_state_t *s, const mover_input_t *in, const mover_rules_t *r, const mover_world_t *w, mover_report_t *rep)
++static void Tick_Once (mover_state_t *s, const mover_input_t *in, const mover_rules_t *r, const mover_world_t *w, mover_report_t *rep)
+@@ -519,0 +526,96 @@ void Mover_Tick (mover_state_t *s, const mover_input_t *in, const mover_rules_t
++/* Rounding can leave the box exactly on the face of something, without the gap that every sweep leaves. There is room, so
++ * nobody frees the player, but every way from there begins inside: he hangs, whatever he presses. */
++#define TICK_GAP	0.03125f
++#define TICK_CRUMB	0.0009765625f	/* more than rounding can take away */
++
++/* Do that many of the six ways along the axes, down first, all begin inside something? */
++static int Tick_BeginsInside (const vec3_t at, int ways, const mover_box_t *box, const mover_rules_t *r, const mover_world_t *w)
++{
++	mover_hit_t	hit;
++	vec3_t		to;
++	int			i;
++
++	for (i = 0; i < ways; i++)
++	{
++		Tick_Copy (at, to);
++		to[2 - i / 2] += (i & 1) ? r->floor_gap : -r->floor_gap;
++		w->sweep (w->ctx, at, to, box, MOVER_WHY_WAY_OUT, &hit);
++		if (!hit.began_inside && !hit.stayed_inside)
++		{
++			return 0;
++		}
++	}
++	return 1;
++}
++
++int Mover_Clear (const vec3_t at, const mover_box_t *box, const mover_rules_t *r, const mover_world_t *w)
++{
++	return w->fits (w->ctx, at, box) && !Tick_BeginsInside (at, 1, box, r, w);
++}
++
++/* For a player whose tick led nowhere: gives him the usual gap again, along one axis if that is enough. Only from a place
++ * with room to one with room from where the ways are open. The box is much wider than the step, so nothing is stepped over. */
++static int Tick_Loosen (mover_state_t *s, const mover_rules_t *r, const mover_world_t *w)
++{
++	mover_box_t	box, small;
++	vec3_t		place;
++	int			axes, i, x, y, z;
++
++	Mover_Box (s, r, &box);
++	if (!w->fits (w->ctx, s->origin, &box))
++	{
++		return 0;
++	}
++
++	/* What is left of the box when the gap comes off every side is part of the box at each of the places below. If that much is
++	 * inside something, none of them is free. So a player who is deeper in costs one sweep a tick, not sixty. */
++	small = box;
++	for (i = 0; i < 3; i++)
++	{
++		small.mins[i] += TICK_GAP + TICK_CRUMB;
++		small.maxs[i] -= TICK_GAP + TICK_CRUMB;
++	}
++	if (Tick_BeginsInside (s->origin, 1, &small, r, w) || !Tick_BeginsInside (s->origin, 6, &box, r, w))
++	{
++		return 0;
++	}
++	for (axes = 1; axes <= 3; axes++)
++	{
++		for (i = 0; i < 27; i++)
++		{
++			x = i % 3 - 1;
++			y = i / 3 % 3 - 1;
++			z = i / 9 - 1;
++			if (x * x + y * y + z * z != axes)
++			{
++				continue;
++			}
++			place[0] = s->origin[0] + x * TICK_GAP;
++			place[1] = s->origin[1] + y * TICK_GAP;
++			place[2] = s->origin[2] + z * TICK_GAP;
++			if (Mover_Clear (place, &box, r, w))
++			{
++				Tick_Copy (place, s->origin);
++				return 1;
++			}
++		}
++	}
++	return 0;
++}
++
++void Mover_Tick (mover_state_t *s, const mover_input_t *in, const mover_rules_t *r, const mover_world_t *w, mover_report_t *rep)
++{
++	mover_state_t	before;
++
++	before = *s;
++	Tick_Once (s, in, r, w, rep);
++	if (rep->went_nowhere && s->origin[0] == before.origin[0] && s->origin[1] == before.origin[1] && s->origin[2] == before.origin[2]
++		&& Tick_Loosen (&before, r, w))
++	{
++		*s = before;
++		Tick_Once (s, in, r, w, rep);
++		rep->had_to_be_freed = 1;
++	}
++}
++
++
