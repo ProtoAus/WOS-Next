@@ -40,7 +40,7 @@ fn reveal_follows_the_displayed_map_and_stops_at_full_opacity() {
 fn missions_use_their_own_map_and_private_maps_never_request_art() {
     let mut b = Browser::new(false);
     b.replace_maps(vec![
-        Map::new("private"),
+        Map::new("surf_a_private"),
         public("surf_demise"),
         public("surf_garden"),
     ]);
@@ -53,6 +53,40 @@ fn missions_use_their_own_map_and_private_maps_never_request_art() {
     assert_eq!(b.photo_id(), Some("surf_garden"));
     b.go(5);
     assert!(b.photo_job().is_none());
+}
+#[cfg(feature = "menu-web")]
+#[test]
+fn only_explicit_aliases_fall_back_to_parent_art() {
+    let mut b = Browser::new(true);
+    let mut entries = ["surf_a", "surf_a_css", "surf_a_fix", "surf_port"]
+        .into_iter()
+        .map(|id| {
+            (
+                id.to_owned(),
+                Map {
+                    public: true,
+                    ..Map::new(id)
+                },
+            )
+        })
+        .collect();
+    catalogue::editions(
+        &mut entries,
+        &[("surf_port".into(), "surf_a".into())].into(),
+    );
+    b.replace_maps(entries.into_values().collect());
+    b.io.online_art = Some(
+        [
+            ("surf_a".into(), "main".into()),
+            ("surf_a_css".into(), "css".into()),
+        ]
+        .into(),
+    );
+    b.go(1);
+    for photo in [Some("main"), Some("css"), None, Some("main")] {
+        assert_eq!(b.photo_id(), photo);
+        b.choose_build(true);
+    }
 }
 #[cfg(feature = "menu-web")]
 #[test]
@@ -74,7 +108,7 @@ fn portable_photo_and_coverage() {
             .photo
             .as_ref()
             .or_else(|| index.get(&m.id))
-            .or_else(|| index.get(m.family()))
+            .or_else(|| m.art_parent().and_then(|id| index.get(id)))
         {
             covered += 1;
             ids.insert(id);

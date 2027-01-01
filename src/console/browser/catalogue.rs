@@ -3,7 +3,11 @@
 //! aliases group Maps rows and artwork, never room membership or times.
 use super::{Rank, Route};
 use crate::{maps, paths};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Tile {
@@ -12,12 +16,27 @@ pub struct Tile {
     height: u32,
     key: u32,
 }
-/// Store slugs, not vector positions: adding a room-only map can move every
-/// subsequent row. Both Map objects remain independent.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Edition {
-    Momentum(String),
-    Css(String),
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Mode {
+    Surf,
+    Bhop,
+}
+impl Mode {
+    fn parse(mode: &str) -> Option<Self> {
+        match mode {
+            "surf" => Some(Self::Surf),
+            "bhop" => Some(Self::Bhop),
+            _ => None,
+        }
+    }
+}
+/// Shared slugs, not vector positions: inserting a room-only map can move
+/// every subsequent row. The first member is always a real catalogue entry.
+pub struct Edition {
+    pub ids: Arc<[String]>,
+    pub index: usize,
+    #[cfg(feature = "menu-web")]
+    explicit: bool,
 }
 #[derive(Default)]
 pub struct Map {
@@ -29,6 +48,7 @@ pub struct Map {
     pub public: bool,
     #[cfg(feature = "menu-web")]
     pub(crate) offer: Option<maps::install::Offer>,
+    pub mode: Option<Mode>,
     pub edition: Option<Edition>,
     pub(super) momentum: bool,
     pub(super) css: bool,
@@ -41,20 +61,35 @@ pub struct Map {
 }
 impl Map {
     pub fn new(name: &str) -> Self {
+        let id = name.to_ascii_lowercase();
+        let mode = id
+            .split_once('_')
+            .filter(|(_, stem)| !stem.is_empty())
+            .and_then(|(mode, _)| Mode::parse(mode));
         Self {
-            id: name.to_ascii_lowercase(),
+            id,
+            mode,
             name: name.into(),
             ..Self::default()
         }
     }
-    pub fn is_css(&self) -> bool {
-        matches!(self.edition, Some(Edition::Css(_)))
-    }
     pub fn family(&self) -> &str {
-        match &self.edition {
-            Some(Edition::Css(parent)) => parent,
-            _ => &self.id,
+        self.edition.as_ref().map_or(&self.id, |e| &e.ids[0])
+    }
+    pub fn build_source(&self) -> &'static str {
+        match (self.momentum, self.css) {
+            (true, false) => "MOM",
+            (false, true) => "CS:S",
+            (true, true) => "MOM + CS:S",
+            _ => "",
         }
+    }
+    #[cfg(feature = "menu-web")]
+    pub fn art_parent(&self) -> Option<&str> {
+        self.edition
+            .as_ref()
+            .filter(|e| e.explicit)
+            .map(|e| e.ids[0].as_str())
     }
     pub fn routes(&self) -> Vec<Route> {
         [(0, 0)]
@@ -202,15 +237,18 @@ fn public_list(
         if !matches!(v.len(), 10 | 11 | 14 | 15)
             || v.len() >= 14 && v[11..].iter().any(|s| !matches!(*s, "0" | "1"))
             || v[0] != "dl"
-            || v[2] != "surf"
             || !valid(v[1])
             || entries.len() >= 65536
         {
             continue;
         }
+        let Some(mode) = Mode::parse(v[2]) else {
+            continue;
+        };
         let id = v[1].to_ascii_lowercase();
         let m = entries.entry(id.clone()).or_insert_with(|| Map::new(v[1]));
         m.public = true;
+        m.mode = Some(mode);
         #[cfg(feature = "menu-web")]
         if _live {
             m.offer = if seen.insert(id.clone()) {
@@ -235,35 +273,82 @@ fn public_list(
     }
 }
 
-/// Only accept unambiguous one-hop `of` or legacy `variant` declarations.
-/// A suffix alone is not evidence. Missing builds and conflicting pairs
-/// keep their own rows, without changing either build's public status.
-fn editions(entries: &mut Index, parents: &BTreeMap<String, String>) {
-    let mut pairs = BTreeMap::new();
-    for (child, root) in parents {
-        let (Some(mom), Some(css)) = (entries.get(root), entries.get(child)) else {
-            continue;
+/// Peel only complete, terminal release markers, never a version number,
+/// a word containing a marker, or the entire map name after its mode prefix.
+fn edition_stem(mut id: &str) -> &str {
+    while let Some((base, "remix" | "css" | "fix" | "ksf")) = id.rsplit_once('_') {
+        if base.is_empty() || base.ends_with('_') || Mode::parse(base).is_some() {
+            break;
+        }
+        id = base;
+    }
+    id
+}
+
+/// Explicit one-hop links take priority, including a conflict (empty parent)
+/// which must not be "repaired" by guessing. Never invent a missing BSP.
+pub(super) fn editions(entries: &mut Index, parents: &BTreeMap<String, String>) {
+    let roots: BTreeSet<_> = parents.values().collect();
+    let mut groups = BTreeMap::<(Mode, String), Vec<String>>::new();
+    for (id, map) in entries.iter() {
+        let Some(mode) = map.mode else { continue };
+        let root = match parents.get(id) {
+            Some(parent) => parent.as_str(),
+            None if roots.contains(id) => continue,
+            None => edition_stem(id),
         };
-        if parents.contains_key(root) || (mom.public && !mom.momentum) || (css.public && !css.css) {
+        if root.is_empty() || root == id || parents.contains_key(root) {
             continue;
         }
-        pairs
-            .entry(root)
-            .and_modify(|c| *c = None)
-            .or_insert(Some(child));
+        if let Some(base) = entries.get(root) {
+            if base.mode != Some(mode) || base.css && !base.momentum || map.momentum && !map.css {
+                continue;
+            }
+        } else if root != edition_stem(id) {
+            continue;
+        }
+        groups
+            .entry((mode, root.to_owned()))
+            .or_default()
+            .push(id.clone());
     }
-    for (root, child) in pairs {
-        if let Some(child) = child {
-            entries.get_mut(root).unwrap().edition = Some(Edition::Momentum(child.clone()));
-            entries.get_mut(child).unwrap().edition = Some(Edition::Css(root.clone()));
+    for ((_, root), mut ids) in groups {
+        if entries.contains_key(&root) {
+            ids.insert(0, root);
+        } else {
+            // Suffix-only siblings: prefer the one unambiguous Momentum build.
+            if ids.len() < 2 {
+                continue;
+            }
+            let mut candidates = ids.iter().enumerate().filter(|(_, id)| {
+                let m = &entries[*id];
+                m.momentum && !m.css
+            });
+            if let Some((i, _)) = candidates.next() {
+                if candidates.next().is_some() {
+                    continue;
+                }
+                ids.swap(0, i);
+            }
+        }
+        let ids: Arc<[String]> = ids.into();
+        for (index, id) in ids.iter().enumerate() {
+            entries.get_mut(id).unwrap().edition = Some(Edition {
+                ids: ids.clone(),
+                index,
+                #[cfg(feature = "menu-web")]
+                explicit: parents.get(id) == Some(&ids[0]),
+            });
         }
     }
 }
 fn inherit_art(entries: &mut Index, parents: &BTreeMap<String, String>) {
     for (name, parent) in parents {
         if let Some(p) = entries.get(parent) {
-            let (tile, photo) = (p.tile, p.photo.clone());
-            if let Some(m) = entries.get_mut(name) {
+            let (mode, tile, photo) = (p.mode, p.tile, p.photo.clone());
+            if let Some(m) = entries.get_mut(name)
+                && m.mode == mode
+            {
                 m.tile = m.tile.or(tile);
                 if m.photo.is_none() {
                     m.photo = photo
@@ -394,7 +479,7 @@ fn extract(bytes: &[u8], t: Tile) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     #[test]
-    fn edition_links_require_an_unambiguous_catalogue_pair() {
+    fn edition_links_support_multiple_variants_and_suffixes() {
         let mut e = Index::new();
         let mut parents = BTreeMap::new();
         read_metadata(
@@ -415,6 +500,8 @@ mod tests {
                 "dl surf_d_css surf k 1 10 2026 0 1 2 surf_d\n",
                 "dl surf_d_fix surf k 1 10 2026 0 1 2 surf_d\n",
                 "dl surf_f surf k 1 10 2026 0 1 2 surf_absent\n",
+                "dl surf_g_remix surf m 1 10 2026 0 1 2 -\n",
+                "dl surf_g_css surf k 1 10 2026 0 1 2 -\n",
                 "dl surf_stale surf m 1 10 2026 0 1 2 - 1 1 1\n",
                 "dl surf_stale_css surf k 1 10 2026 0 1 2 - 1 1 1\n",
                 "dl surf_invalid surf k 1 10 2026 0 1 2 surf_b 1 1 x\n",
@@ -423,7 +510,7 @@ mod tests {
             &mut parents,
             true,
         );
-        for slug in ["surf_e", "surf_e_fix"] {
+        for slug in ["surf_e", "surf_e_fix", "surf_d_remix_ksf"] {
             e.insert(
                 slug.into(),
                 Map {
@@ -436,15 +523,106 @@ mod tests {
         for (mom, css) in [
             ("surf_a", "surf_a_css"),
             ("surf_b", "surf_b_ksf"),
+            ("surf_c", "surf_c_css"),
             ("surf_e", "surf_e_fix"),
+            ("surf_g_remix", "surf_g_css"),
+            ("surf_stale", "surf_stale_css"),
         ] {
-            assert_eq!(e[mom].edition, Some(Edition::Momentum(css.into())));
-            assert_eq!(e[css].edition, Some(Edition::Css(mom.into())));
+            assert_eq!(e[mom].edition.as_ref().unwrap().ids.as_ref(), [mom, css]);
+            assert_eq!(e[css].family(), mom);
         }
-        assert_eq!(e.values().filter(|m| m.edition.is_some()).count(), 6);
+        assert_eq!(
+            e["surf_d"].edition.as_ref().unwrap().ids.as_ref(),
+            ["surf_d", "surf_d_css", "surf_d_fix", "surf_d_remix_ksf"]
+        );
+        assert!(e["surf_d_remix_ksf"].installed && !e["surf_d_remix_ksf"].public);
+        assert_eq!(e["surf_d_remix_ksf"].build_source(), "");
+        assert!(e["surf_f"].edition.is_none());
         assert!(!e.contains_key("surf_invalid"));
         assert!(!e["surf_e_fix"].public);
         assert_eq!(e["surf_a_css"].tier, 2);
+    }
+    #[test]
+    fn catalogue_mode_and_conflicts_win_over_filename_guesses() {
+        let mut e = Index::new();
+        let mut parents = BTreeMap::new();
+        read_metadata(
+            "variant surf_a surf_a_fix\nvariant surf_b surf_a_fix\nvariant surf_b surf_a_css",
+            &mut e,
+            &mut parents,
+        );
+        public_list(
+            concat!(
+                "FTESURF-MAPDL 1\n",
+                "dl surf_a surf m 1 10 2026 0 1 2\n",
+                "dl surf_b surf m 1 10 2026 0 1 2\n",
+                "dl surf_a_fix surf k 1 10 2026 0 1 2\n",
+                "dl surf_a_css surf k 1 10 2026 0 1 2\n",
+                "dl surf_a_remix surf m 1 10 2026 0 1 2 -\n",
+                "dl surf_a_ksf surf k 1 10 2026 0 1 2 surf_unknown\n",
+                "dl surf_c surf k 1 10 2026 0 1 2\n",
+                "dl surf_c_fix surf k 1 10 2026 0 1 2\n",
+                "dl surf_x_remix surf m 1 10 2026 0 1 2 -\n",
+                "dl surf_x_css surf m 1 10 2026 0 1 2 -\n",
+                "dl jump bhop k 1 10 2026 0 1 2 surf_a 1 1 1\n",
+                "dl nope kz k 1 10 2026 0 1 2 -\n",
+            ),
+            &mut e,
+            &mut parents,
+            true,
+        );
+        editions(&mut e, &parents);
+        assert!(!e.contains_key("nope"));
+        assert_eq!(e["jump"].mode, Some(Mode::Bhop));
+        #[cfg(feature = "menu-web")]
+        assert!(e["jump"].offer.is_none());
+        assert_eq!(e["surf_a_css"].family(), "surf_b");
+        assert_eq!(e.values().filter(|m| m.edition.is_some()).count(), 2);
+    }
+    #[test]
+    fn local_suffixes_are_exact_and_never_invent_a_build_or_source() {
+        let mut e: Index = [
+            "Surf_Dunes",
+            "surf_dunes_CSS",
+            "surf_dunes_fix",
+            "surf_dunes_ksf",
+            "surf_dunes_remix",
+            "surf_dunes_remix_fix_ksf",
+            "surf_dunes_fixed",
+            "surf_dunes_fix2",
+            "surf_dunes_css_v2",
+            "surf_dunes_remixed",
+            "surf_dunes__fix",
+            "surf_dunes2",
+            "surf_css",
+            "surf_fix",
+            "surf_ksf",
+            "surf_alone_css",
+            "surf_twins_fix",
+            "surf_twins_css",
+            "bhop_dunes",
+            "bhop_dunes_css",
+            "kz_dunes",
+            "kz_dunes_fix",
+        ]
+        .into_iter()
+        .map(|name| {
+            let m = Map {
+                installed: true,
+                ..Map::new(name)
+            };
+            (m.id.clone(), m)
+        })
+        .collect();
+        editions(&mut e, &BTreeMap::new());
+        assert_eq!(e["surf_dunes"].edition.as_ref().unwrap().ids.len(), 6);
+        assert_eq!(e["surf_dunes_remix_fix_ksf"].family(), "surf_dunes");
+        assert_eq!(e["surf_dunes_css"].name, "surf_dunes_CSS");
+        assert_eq!(e["surf_twins_fix"].family(), "surf_twins_css");
+        assert!(!e.contains_key("surf_twins"));
+        assert_eq!(e["bhop_dunes_css"].family(), "bhop_dunes");
+        assert_eq!(e.values().filter(|m| m.edition.is_some()).count(), 10);
+        assert!(e.values().all(|m| !m.public && m.build_source().is_empty()));
     }
     #[test]
     fn variants_only_inherit_art() {

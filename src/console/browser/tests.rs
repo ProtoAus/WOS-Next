@@ -5,14 +5,12 @@ fn catalogue() -> Browser {
     let mut b = Browser::new(false);
     let maps = (0..100)
         .map(|i| Map {
-            id: format!("surf_{i:03}"),
-            name: format!("surf_{i:03}"),
             public: i != 7,
             installed: i < 90,
             tier: (i % 11) as u8,
             stages: Some(if i == 7 { 150 } else { 5 }),
             bonuses: Some(3),
-            ..Map::default()
+            ..Map::new(&format!("surf_{i:03}"))
         })
         .collect();
     b.replace_maps(maps);
@@ -32,8 +30,7 @@ fn middle([x, y, w, h]: Rect) -> [f32; 2] {
     [x + w * 0.5, y + h * 0.5]
 }
 fn editions(mom: bool, css: bool) -> Vec<Map> {
-    use catalogue::Edition;
-    vec![
+    let mut entries = [
         Map {
             installed: true,
             ..Map::new("surf_abc")
@@ -43,7 +40,7 @@ fn editions(mom: bool, css: bool) -> Vec<Map> {
             installed: mom,
             tier: 1,
             stages: Some(5),
-            edition: Some(Edition::Momentum("surf_boreas_css".into())),
+            momentum: true,
             ..Map::new("surf_boreas")
         },
         Map {
@@ -51,10 +48,148 @@ fn editions(mom: bool, css: bool) -> Vec<Map> {
             installed: css,
             tier: 3,
             stages: Some(1),
-            edition: Some(Edition::Css("surf_boreas".into())),
+            css: true,
             ..Map::new("surf_boreas_css")
         },
     ]
+    .into_iter()
+    .map(|m| (m.id.clone(), m))
+    .collect();
+    catalogue::editions(&mut entries, &Default::default());
+    entries.into_values().collect()
+}
+
+fn click(b: &mut Browser, r: Rect) {
+    let mut event = Event::sample(0, 6, "");
+    event.key = 1;
+    event.clicks = 1;
+    [event.x, event.y] = middle(r);
+    assert_eq!(b.input(&event, "", [0.; 2]), Hit::None);
+}
+
+#[test]
+fn maps_mode_buttons_and_f1_never_leave_a_hidden_selection() {
+    let mut b = Browser::new(false);
+    let f1 = Event::sample(0, 2, "f1");
+    b.replace_maps(
+        [
+            "Bhop_Under",
+            "bhoppy",
+            "de_other",
+            "surf_",
+            "Surf_One",
+            "surfer",
+        ]
+        .into_iter()
+        .map(|name| Map {
+            installed: true,
+            public: true,
+            stages: Some(2),
+            ..Map::new(name)
+        })
+        .collect(),
+    );
+    b.presence(
+        Connection::Online,
+        vec![rider("Sky", "bhop_under"), rider("Blue", "de_other")],
+    );
+    b.input(&f1, "f1", [0.; 2]);
+    assert_eq!(b.visible, [0, 2]);
+    b.go(1);
+    assert_eq!(b.visible, [4]);
+    for screen in [[720., 480.], [1060., 720.], [1920., 1080.], [3840., 2160.]] {
+        b.resize(screen);
+        let l = b.layout;
+        assert_eq!(b.hit(middle(l.map_search())), Hit::Search);
+        assert_eq!(b.hit(middle(l.installed)), Hit::Installed);
+        for mode in [Mode::Surf, Mode::Bhop] {
+            assert_eq!(b.hit(middle(l.mode(mode))), Hit::Mode(mode));
+            assert!(l.mode(mode)[2] >= 40.);
+        }
+        b.change_route(2);
+        click(&mut b, l.mode(Mode::Bhop));
+        assert_eq!(b.visible, [0]);
+        assert_eq!(b.key.as_ref().unwrap().map, "bhop_under");
+        assert_eq!(b.route, (0, 0));
+        b.input(&f1, "f1", [0.; 2]);
+        assert_eq!(b.visible, [4]);
+    }
+    b.text("one", false, false);
+    b.input(&f1, "f1", [0.; 2]);
+    assert_eq!(b.mode, Mode::Bhop);
+    assert!(b.selected().is_none() && b.key.is_none() && b.background().is_none());
+    let mut c = Console::new("", false);
+    c.picker.open = true;
+    c.browser = Some(Box::new(b));
+    c.browser_event(&Event::sample(0, 2, "return"), "return");
+    assert!(c.actions.is_empty());
+    let b = c.browser.as_mut().unwrap();
+    b.act(Hit::Person(1), 1);
+    assert_eq!(b.selected().unwrap().id, "de_other");
+    b.go(1);
+    assert!(b.selected().is_none());
+    b.text("", true, true);
+    assert_eq!(b.selected().unwrap().name, "Bhop_Under");
+    b.act(Hit::Lookup, 1);
+    b.input(&f1, "f1", [0.; 2]);
+    assert_eq!(b.mode, Mode::Bhop);
+}
+
+#[test]
+fn multi_build_search_and_controls_visit_each_exact_eligible_id() {
+    let mut b = Browser::new(false);
+    let ids = [
+        "surf_base",
+        "surf_base_css",
+        "surf_base_css_fix",
+        "surf_base_remix",
+        "surf_port",
+    ];
+    let mut entries = ids
+        .iter()
+        .map(|id| {
+            let map = Map {
+                public: true,
+                installed: *id != "surf_base_css_fix",
+                ..Map::new(id)
+            };
+            (map.id.clone(), map)
+        })
+        .collect();
+    catalogue::editions(
+        &mut entries,
+        &[("surf_port".into(), "surf_base".into())].into(),
+    );
+    b.replace_maps(entries.into_values().collect());
+    b.go(1);
+    assert_eq!(b.visible.len(), 1);
+    for id in ids {
+        assert_eq!(b.selected().unwrap().id, id);
+        assert_eq!(b.key.as_ref().unwrap().map, id);
+        let next = b.layout.edition(true);
+        click(&mut b, next);
+    }
+    assert_eq!(b.selected().unwrap().id, "surf_base");
+    b.text("SURF_PORT", false, false);
+    assert_eq!(b.selected().unwrap().id, "surf_port");
+    let mut key = Event::sample(0, 2, "left");
+    key.ctrl = 1;
+    b.input(&key, "left", [0.; 2]);
+    assert_eq!(b.selected().unwrap().id, "surf_base_remix");
+    assert!(b.query.is_empty());
+    b.act(Hit::Installed, 1);
+    b.input(&key, "left", [0.; 2]);
+    assert_eq!(b.selected().unwrap().id, "surf_base_css");
+    b.act(Hit::Installed, 1);
+    b.input(&key, "right", [0.; 2]);
+    assert_eq!(b.selected().unwrap().id, "surf_base_css_fix");
+    b.text("surf_base_css", false, false);
+    assert_eq!(b.selected().unwrap().id, "surf_base_css");
+    b.text("", true, true);
+    assert_eq!(b.selected().unwrap().id, "surf_base_css_fix");
+    b.presence(Connection::Online, vec![rider("Other", "a_private")]);
+    b.input(&key, "right", [0.; 2]);
+    assert_eq!(b.selected().unwrap().id, "surf_base_remix");
 }
 
 #[test]
@@ -64,7 +199,7 @@ fn editions_switch_the_real_load_board_and_route_but_not_the_lobby() {
     b.go(1);
     assert_eq!(b.visible, [0, 1]);
     b.select(1);
-    assert_eq!(b.build_switch(), Some(false));
+    assert_eq!(b.build_switch().unwrap().index, 0);
     b.change_route(4);
     b.offset = 50;
     b.board_first = 3;
@@ -76,15 +211,15 @@ fn editions_switch_the_real_load_board_and_route_but_not_the_lobby() {
         [3840., 2160.],
     ] {
         b.resize(screen);
-        for css in [false, true] {
-            let r = b.layout.edition(css);
+        for next in [false, true] {
+            let r = b.layout.edition(next);
             assert!(
                 r[0] >= b.layout.play[0] + b.layout.play[2]
                     && r[0] + r[2] <= b.layout.roster[0]
                     && r[2] >= 30.,
                 "{screen:?}: {r:?}"
             );
-            assert_eq!(b.hit(middle(r)), Hit::Edition(css));
+            assert_eq!(b.hit(middle(r)), Hit::Edition(next));
         }
     }
     b.act(Hit::Edition(true), 1);
@@ -93,9 +228,9 @@ fn editions_switch_the_real_load_board_and_route_but_not_the_lobby() {
     assert_eq!(b.routes, [(0, 0), (0, 1)]);
     assert_eq!((b.route, b.offset, b.board_first), ((0, 0), 0, 0));
     b.act(Hit::Source, 1);
-    assert_eq!(b.build_switch(), Some(true));
+    assert_eq!(b.build_switch().unwrap().index, 1);
     b.replace_maps(editions(true, true));
-    assert_eq!(b.build_switch(), Some(true));
+    assert_eq!(b.build_switch().unwrap().index, 1);
     b.presence(
         Connection::Online,
         vec![
@@ -110,7 +245,7 @@ fn editions_switch_the_real_load_board_and_route_but_not_the_lobby() {
     );
     b.act(Hit::Person(0), 1);
     assert_eq!(b.visible.len(), 3);
-    assert_eq!(b.build_switch(), None);
+    assert!(b.build_switch().is_none());
     assert_eq!(b.selected().unwrap().id, "surf_boreas");
     b.go(1);
     assert_eq!(b.selected().unwrap().id, "surf_boreas_css");
@@ -129,35 +264,35 @@ fn editions_fallback_only_while_required() {
     b.replace_maps(editions(false, true));
     b.go(1);
     b.select(1);
-    assert_eq!(b.build_switch(), Some(true));
+    assert_eq!(b.build_switch().unwrap().index, 1);
     b.replace_maps(editions(true, true));
-    assert_eq!(b.build_switch(), Some(false));
+    assert_eq!(b.build_switch().unwrap().index, 0);
     b.text("BOREAS_CSS", false, false);
-    assert_eq!(b.build_switch(), Some(true));
+    assert_eq!(b.build_switch().unwrap().index, 1);
     b.text("", true, true);
-    assert_eq!(b.build_switch(), Some(false));
+    assert_eq!(b.build_switch().unwrap().index, 0);
     b.act(Hit::Tier(3), 1);
-    assert_eq!(b.build_switch(), Some(true));
+    assert_eq!(b.build_switch().unwrap().index, 1);
     b.act(Hit::Edition(false), 1);
-    assert_eq!(b.build_switch(), Some(true));
+    assert_eq!(b.build_switch().unwrap().index, 1);
     b.act(Hit::Tier(0), 1);
-    assert_eq!(b.build_switch(), Some(false));
+    assert_eq!(b.build_switch().unwrap().index, 0);
     b.act(Hit::Edition(true), 1);
     b.classes = 1;
     b.refilter();
-    assert_eq!(b.build_switch(), Some(false));
+    assert_eq!(b.build_switch().unwrap().index, 0);
     b.classes = 0;
     b.refilter();
-    assert_eq!(b.build_switch(), Some(true));
+    assert_eq!(b.build_switch().unwrap().index, 1);
     b.replace_maps(editions(true, false));
     b.act(Hit::Installed, 1);
-    assert_eq!(b.build_switch(), Some(false));
+    assert_eq!(b.build_switch().unwrap().index, 0);
     b.act(Hit::Installed, 1);
-    assert_eq!(b.build_switch(), Some(true));
+    assert_eq!(b.build_switch().unwrap().index, 1);
     let mut e = Event::sample(0, 2, "left");
     e.ctrl = 1;
     b.input(&e, "left", [0.; 2]);
-    assert_eq!(b.build_switch(), Some(false));
+    assert_eq!(b.build_switch().unwrap().index, 0);
 }
 
 #[test]
@@ -169,20 +304,21 @@ fn editions_live_catalogue() {
         let mut b = Browser::new(false);
         b.replace_maps(super::catalogue::load(remote).unwrap());
         b.go(1);
-        let pairs = b.maps.iter().filter(|m| m.is_css()).count();
+        let surf = b.maps.iter().filter(|m| m.mode == Some(Mode::Surf));
+        let pairs = surf.clone().filter(|m| m.family() != m.id).count();
         eprintln!(
             "remote={} maps={} pairs={pairs} rows={}",
             remote.is_some(),
             b.maps.len(),
             b.visible.len()
         );
-        assert_eq!(b.visible.len() + pairs, b.maps.len());
+        assert_eq!(b.visible.len() + pairs, surf.count());
         if remote.is_some() {
             assert!(pairs > 0);
         }
         for &i in &b.visible {
             let m = &b.maps[i];
-            if m.is_css() {
+            if m.family() != m.id {
                 let other = b
                     .maps
                     .binary_search_by(|p| p.id.as_str().cmp(m.family()))

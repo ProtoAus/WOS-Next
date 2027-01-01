@@ -13,6 +13,7 @@ mod tests;
 use super::{Console, picker::Rect};
 use crate::video::Event;
 use catalogue::Map;
+pub use catalogue::Mode;
 use layout::{Layout, inside, part, row};
 use std::time::{Duration, Instant};
 
@@ -96,6 +97,7 @@ pub enum Hit {
     Crash,
     Turn(bool),
     Model,
+    Mode(Mode),
     Tier(usize),
     Search,
     Installed,
@@ -146,10 +148,11 @@ pub struct Browser {
     yaw: f32,
     pub maps: Vec<Map>,
     /// Explicit Maps choices only. A filter or missing file never changes them.
-    picks: std::collections::BTreeMap<String, bool>,
+    picks: std::collections::BTreeMap<String, String>,
     pub visible: Vec<usize>,
     pub first: usize,
     pub selected_index: usize,
+    pub mode: Mode,
     pub tier: usize,
     pub query: String,
     pub installed: bool,
@@ -207,6 +210,7 @@ impl Browser {
             visible: vec![],
             first: 0,
             selected_index: 0,
+            mode: Mode::Surf,
             tier: 0,
             query: String::new(),
             installed: false,
@@ -764,16 +768,21 @@ impl Browser {
                     return Hit::Tier(i);
                 }
             }
-            if has(l.find) {
+            for mode in [Mode::Surf, Mode::Bhop] {
+                if has(l.mode(mode)) {
+                    return Hit::Mode(mode);
+                }
+            }
+            if has(l.map_search()) {
                 return Hit::Search;
             }
             if has(l.installed) {
                 return Hit::Installed;
             }
             if self.build_switch().is_some() {
-                for css in [false, true] {
-                    if has(l.edition(css)) {
-                        return Hit::Edition(css);
+                for next in [false, true] {
+                    if has(l.edition(next)) {
+                        return Hit::Edition(next);
                     }
                 }
             }
@@ -968,6 +977,10 @@ impl Browser {
                 self.installed = !self.installed;
                 self.refilter()
             }
+            Hit::Mode(mode) => {
+                self.mode = mode;
+                self.refilter()
+            }
             Hit::Tier(i) => {
                 self.tier = i;
                 self.refilter()
@@ -977,7 +990,7 @@ impl Browser {
                 self.board_first = 0;
                 self.relayout()
             }
-            Hit::Edition(css) => self.choose_build(css),
+            Hit::Edition(next) => self.choose_build(next),
             Hit::Source => {
                 self.source = (self.source + 1) % 3;
                 self.offset = 0;
@@ -1076,6 +1089,13 @@ impl Browser {
                 }
                 "escape" if self.page >= 2 => self.go(0),
                 "escape" => return Hit::Close,
+                "f1" if self.page == 1 && !self.looking && !self.drawer() && e.clicks == 0 => {
+                    let mode = match self.mode {
+                        Mode::Surf => Mode::Bhop,
+                        Mode::Bhop => Mode::Surf,
+                    };
+                    return self.act(Hit::Mode(mode), 0);
+                }
                 "tab" if e.clicks == 0 => {
                     if self.page != 1 {
                         self.go(1)

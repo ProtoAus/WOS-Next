@@ -504,7 +504,7 @@ impl Browser {
         {
             return index
                 .get(&m.id)
-                .or_else(|| index.get(m.family()))
+                .or_else(|| m.art_parent().and_then(|id| index.get(id)))
                 .map(String::as_str);
         }
         m.photo.as_deref()

@@ -62,7 +62,10 @@ impl Browser {
             self.changed();
             return;
         };
-        self.picks.insert(m.family().to_owned(), m.is_css());
+        self.picks.insert(m.family().to_owned(), id.clone());
+        if let Some(mode) = m.mode {
+            self.mode = mode;
+        }
         self.query = id.clone();
         self.go(1);
         if let Some(i) = self.visible.iter().position(|i| self.maps[*i].id == id) {

@@ -44,6 +44,45 @@ fn completed(b: &mut Browser) {
     b.io.scan = true;
 }
 #[test]
+fn switching_builds_or_mode_disarms_launch_and_lobby_hashes_stay_exact() {
+    let mut b = Browser::new(true);
+    let mut port = peer(2);
+    port.name = "Blue".into();
+    port.map = "surf_anubis_css".into();
+    b.presence(Connection::Online, vec![peer(1), port]);
+    let mut entries = ["surf_anubis", "surf_anubis_css", "surf_anubis_css_fix"]
+        .into_iter()
+        .map(|id| (id.to_owned(), map(id)))
+        .collect();
+    super::super::catalogue::editions(&mut entries, &Default::default());
+    b.replace_maps(entries.into_values().collect());
+    b.go(1);
+    assert_eq!(b.visible.len(), 1);
+    completed(&mut b);
+    b.choose_build(true);
+    b.check_intent();
+    assert!(!b.download.take().unwrap().launch);
+    assert_eq!(b.intent().unwrap().id, "surf_anubis_css");
+    completed(&mut b);
+    b.input(&Event::sample(0, 2, "f1"), "f1", [0.; 2]);
+    b.check_intent();
+    assert!(!b.download.take().unwrap().launch);
+    b.go(0);
+    assert_eq!(b.visible.len(), 2);
+    for i in 0..2 {
+        b.select(i);
+        let intent = b.intent().unwrap();
+        assert_eq!(intent.id, b.players[i].map);
+        assert_eq!(intent.builds, [b.players[i].build]);
+    }
+    b.io.remote_ready = true;
+    b.maps[1].installed = true;
+    assert!(b.request_hosted("surf_anubis_css"));
+    b.requested_download();
+    assert_eq!(b.start_map.as_deref(), Some("surf_anubis_css"));
+    assert_eq!(b.selected().unwrap().id, "surf_anubis_css");
+}
+#[test]
 fn only_live_offers_not_peers_or_local_catalogue_can_download() {
     let mut b = Browser::new(true);
     b.presence(Connection::Online, vec![peer(1)]);

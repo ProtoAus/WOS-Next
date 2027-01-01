@@ -4,12 +4,13 @@
 use super::{
     DIM, GOLD, ICE, INK, Ui, WELL, alpha,
     marks::{Mark, TABS},
+    text::input_range,
     window::{HOVER, Look, MINT, SELECTED},
 };
 use crate::console::{
     Console,
     browser::{
-        Browser, Connection, Hit, PAGES, Player, SOURCES, TIERS,
+        Browser, Connection, Hit, Mode, PAGES, Player, SOURCES, TIERS,
         layout::{part, row},
         route_name,
     },
@@ -174,9 +175,9 @@ impl Ui {
         } else if b.page == 0 {
             "Enter  Join map     F2  Bindings     F3  HUD     F4  Rider     F5  Refresh     F10  Quit"
         } else if b.build_switch().is_some() {
-            "Ctrl + Left / Right  Map build     Enter  Play     Tab  Filter     F5  Refresh     F10  Quit"
+            "F1  Surf / Bhop     Ctrl + Left / Right  Map build     Enter  Play     Tab  Filter     F5  Refresh     F10  Quit"
         } else {
-            "Enter  Play    Left / Right  Route    Tab  Filter    F2  Bindings    F3  HUD    F5  Refresh    F10  Quit"
+            "F1  Surf / Bhop    Enter  Play    Left / Right  Route    Tab  Filter    F2  Bindings    F3  HUD    F5  Refresh    F10  Quit"
         };
         if warn.is_empty() && download.is_none() {
             self.hints(l.footer, s, text);
@@ -432,7 +433,12 @@ impl Ui {
             for (i, title) in TIERS.iter().enumerate() {
                 self.menu_chip(b, Hit::Tier(i), part(l.filters, i, 12), title, b.tier == i)
             }
-            self.search_box(l.find, &b.query, "Search maps", 15. * s, !b.looking);
+            let search = l.map_search();
+            let range = input_range(&b.query, b.query.len(), 15. * s, search[2] - 40.);
+            self.search_box(search, &b.query[range], "Search maps", 15. * s, !b.looking);
+            for (mode, label) in [(Mode::Surf, "Surf"), (Mode::Bhop, "Bhop")] {
+                self.menu_chip(b, Hit::Mode(mode), l.mode(mode), label, b.mode == mode);
+            }
             self.menu_chip(b, Hit::Installed, l.installed, "Installed", b.installed);
         }
         if b.visible.is_empty() {
@@ -501,8 +507,8 @@ impl Ui {
             } else {
                 format!("Tier {}", m.tier)
             };
-            if catalog && m.edition.is_some() {
-                spec.push_str(if m.is_css() { "  /  CS:S" } else { "  /  MOM" });
+            if catalog && let Some(e) = &m.edition {
+                spec += &format!("  /  {} builds", e.ids.len());
             }
             if !m.installed {
                 spec.push_str("  /  Not installed")
@@ -632,7 +638,16 @@ impl Ui {
         } else {
             format!("Tier {}", m.tier)
         };
-        let mut stats = tier;
+        let mut stats = if let Some(e) = b.build_switch() {
+            format!(
+                "Build {}/{} {}   /   {tier}",
+                e.index + 1,
+                e.ids.len(),
+                m.build_source()
+            )
+        } else {
+            tier
+        };
         let stages = b.routes.iter().filter(|r| r.0 == 0 && r.1 > 0).count();
         let bonuses = b.routes.iter().filter(|r| r.0 > 0 && r.1 == 0).count();
         if stages > 0 {
@@ -646,13 +661,15 @@ impl Ui {
         let base = (l.play[1] - 51. * s).max(y + 13. * s);
         self.mark(Mark::Layers, [x + 20. * s, base - 5. * s], 18. * s, SEA);
         self.clipped([x + 36. * s, base], 15. * s, INK, &stats, w - 44. * s);
-        self.clipped(
-            [x + 12. * s, l.play[1] - 15. * s],
-            (31. * s).clamp(18., 36.),
-            INK,
-            &m.name,
-            w - 12.,
-        );
+        // Keep the distinguishing suffix visible on narrow screens.
+        let mut size = (31. * s).clamp(18., 36.);
+        let room = w - 24. * s;
+        let mut name = m.name.as_str();
+        if b.build_switch().is_some() && self.width(size, name) > room {
+            size = (size * room / self.width(size, name)).floor().max(15.);
+            name = &name[input_range(name, name.len(), size, room)];
+        }
+        self.clipped([x + 12. * s, l.play[1] - 15. * s], size, INK, name, room);
         let can_play = m.installed && b.status == Connection::Online;
         let mismatched = b
             .playing(m)
@@ -683,17 +700,16 @@ impl Ui {
         } else {
             self.menu_chip(b, Hit::Load, l.play, &title, can_play && !mismatched);
         }
-        if let Some(active_css) = b.build_switch() {
-            for css in [false, true] {
-                let rect = l.edition(css);
-                let label = if css {
-                    "CS:S"
-                } else if rect[2] < 87. * s {
-                    "MOM"
-                } else {
-                    "Momentum"
+        if b.build_switch().is_some() {
+            for next in [false, true] {
+                let rect = l.edition(next);
+                let label = match (next, rect[2] >= 83. * s) {
+                    (false, true) => "Prev build",
+                    (true, true) => "Next build",
+                    (false, false) => "< Prev",
+                    (true, false) => "Next >",
                 };
-                self.menu_chip(b, Hit::Edition(css), rect, label, css == active_css);
+                self.menu_chip(b, Hit::Edition(next), rect, label, false);
             }
         }
         if b.status == Connection::Online || b.roster {

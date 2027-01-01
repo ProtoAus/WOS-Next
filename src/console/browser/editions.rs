@@ -5,64 +5,58 @@ use super::{Browser, Map, catalogue::Edition};
 
 impl Browser {
     fn matches_filters(&self, m: &Map) -> bool {
-        (!self.installed || m.installed)
+        m.mode == Some(self.mode)
+            && (!self.installed || m.installed)
             && (self.tier == 0 || self.tier % 11 == m.tier as usize)
             && (self.classes == 0 || crate::maps::compat::course(&m.id) == (self.classes == 1))
     }
-    fn other_build(&self, m: &Map) -> Option<usize> {
-        let id = match m.edition.as_ref()? {
-            Edition::Momentum(id) | Edition::Css(id) => id,
-        };
-        self.maps.binary_search_by(|map| map.id.cmp(id)).ok()
+    fn build_index(&self, id: &str) -> Option<usize> {
+        self.maps
+            .binary_search_by(|map| map.id.as_str().cmp(id))
+            .ok()
     }
-    // Order by canonical name, but search both names. A search for just the
-    // port name should surface that build, not its sibling.
+    // Emit one row at the family head. An exact search overrides a saved
+    // choice temporarily, even if another slug contains the entire query.
     pub(super) fn listed_build(&self, i: usize) -> Option<usize> {
         let m = &self.maps[i];
-        if m.is_css() {
+        let matches = |m: &Map| self.matches_filters(m) && m.id.contains(&self.query);
+        let Some(edition) = &m.edition else {
+            return matches(m).then_some(i);
+        };
+        if edition.index != 0 || m.mode != Some(self.mode) {
             return None;
         }
-        let matches = |m: &Map| self.matches_filters(m) && m.id.contains(&self.query);
-        let mom = matches(m);
-        if let Some(other) = self.other_build(m) {
-            let css = &self.maps[other];
-            if matches(css)
-                && (!mom
-                    || self
-                        .picks
-                        .get(&m.id)
-                        .copied()
-                        .unwrap_or(!m.installed && css.installed))
-            {
-                return Some(other);
-            }
-        }
-        mom.then_some(i)
+        let pick = self.picks.get(&m.id);
+        edition
+            .ids
+            .iter()
+            .filter_map(|id| self.build_index(id))
+            .filter(|&i| matches(&self.maps[i]))
+            .min_by_key(|&i| {
+                let m = &self.maps[i];
+                (m.id != self.query, pick != Some(&m.id), !m.installed)
+            })
     }
-    pub fn build_switch(&self) -> Option<bool> {
-        let m = self.selected()?;
-        (self.page == 1 && m.edition.is_some()).then(|| m.is_css())
+    pub fn build_switch(&self) -> Option<&Edition> {
+        self.selected()?.edition.as_ref().filter(|_| self.page == 1)
     }
-    pub(super) fn choose_build(&mut self, css: bool) {
-        let Some(current) = self.build_switch() else {
+    pub(super) fn choose_build(&mut self, next: bool) {
+        let Some(e) = self.build_switch() else { return };
+        let n = e.ids.len();
+        let Some(other) = (1..n)
+            .map(|step| (e.index + if next { step } else { n - step }) % n)
+            .filter_map(|i| self.build_index(&e.ids[i]))
+            .find(|&i| self.matches_filters(&self.maps[i]))
+        else {
+            self.note = "Other builds are hidden by your filters".into();
             return;
         };
-        if css == current {
-            return;
-        }
-        let m = self.selected().unwrap();
-        let Some(other) = self.other_build(m) else {
-            return;
-        };
-        if !self.matches_filters(&self.maps[other]) {
-            self.note = "The other build is hidden by your filters".into();
-            return;
-        }
-        let id = m.family().to_owned();
-        self.picks.insert(id.clone(), css);
-        if !self.maps[other].id.contains(&self.query) {
-            // Keep the family selected when switching from a port-only search.
-            self.query = id;
+        let id = &self.maps[other].id;
+        let clear = !id.contains(&self.query) || e.ids[e.index] == self.query;
+        self.picks.insert(e.ids[0].clone(), id.clone());
+        if clear {
+            // A different build need not share any characters with an alias.
+            self.query.clear();
             self.refilter();
         } else {
             self.visible[self.selected_index] = other;
