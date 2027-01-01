@@ -20,6 +20,9 @@ use std::{
 };
 use tokio::{net::UnixDatagram, time::timeout};
 
+#[path = "shadow_player/session.rs"]
+mod session;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const HELLO: usize = 26;
 const MAX_PACKET: usize = 165;
@@ -128,6 +131,47 @@ fn commands(data: &[u8], token: &[u8]) -> bool {
         && &data[1..17] == token
 }
 
+async fn arm(tx: &mut SendStream, rx: &mut RecvStream, hello: &[u8]) -> Result<[u8; 17]> {
+    tx.write_all(hello).await?;
+    let mut ready = [0; 17];
+    rx.read_exact(&mut ready).await?;
+    if ready[0] != b'R' {
+        return Err("no arm".into());
+    }
+    Ok(ready)
+}
+
+fn acknowledgement(data: &[u8], token: &[u8]) -> bool {
+    data.len() == 21 && data[0] == b'A' && &data[1..17] == token
+}
+
+fn expected_reply(data: &[u8], token: &[u8]) -> Option<u8> {
+    if data.get(1..17)? != token {
+        return None;
+    }
+    match (data[0], data.len()) {
+        (b'X', 17) => Some(b'X'),
+        (b'F', 25) => Some(b'S'),
+        _ => None,
+    }
+}
+
+async fn confirm(
+    mut tx: SendStream,
+    mut rx: RecvStream,
+    token: &[u8],
+    data: &[u8],
+) -> Result<Option<Vec<u8>>> {
+    let expected = expected_reply(data, token).ok_or("unexpected game message")?;
+    tx.write_all(data).await?;
+    tx.finish()?;
+    let reply = timeout(Duration::from_secs(2), rx.read_to_end(17)).await??;
+    if reply.len() != 17 || &reply[1..] != token || reply[0] != expected {
+        return Err("no confirmation from receiver".into());
+    }
+    Ok((expected == b'S').then_some(reply))
+}
+
 // Only start, finish and cancellation wait for reliable delivery. A missing
 // movement packet does not block a later overlapping batch or the simulation.
 async fn stream(
@@ -137,12 +181,7 @@ async fn stream(
     local: UnixDatagram,
     hello: &[u8],
 ) -> Result<()> {
-    tx.write_all(hello).await?;
-    let mut ready = [0; 17];
-    rx.read_exact(&mut ready).await?;
-    if ready[0] != b'R' {
-        return Err("no arm".into());
-    }
+    let ready = arm(&mut tx, &mut rx, hello).await?;
     local.send(&ready).await?;
     let token = &ready[1..];
     let mut buf = [0; MAX_PACKET + 1];
@@ -154,24 +193,14 @@ async fn stream(
                     conn.send_datagram(data.to_vec().into())?;
                     continue;
                 }
-                let expected=match (data.first(),data.len()) {
-                    (Some(b'X'),17)=>b'X',
-                    (Some(b'F'),25)=>b'S',
-                    _=>return Err("unexpected game message".into()),
-                };
-                if &data[1..17]!=token{return Err("wrong session".into())}
-                tx.write_all(data).await?;
-                tx.finish()?;
-                let reply=timeout(Duration::from_secs(2),rx.read_to_end(17)).await??;
-                if reply.len()!=17 || &reply[1..]!=token || reply[0]!=expected {
-                    return Err("no confirmation from receiver".into());
+                if let Some(reply)=confirm(tx, rx, token, data).await? {
+                    local.send(&reply).await?;
                 }
-                if expected==b'S' {local.send(&reply).await?;}
                 return Ok(());
             },
             packet=conn.read_datagram()=>{
                 let data=packet?;
-                if data.len()!=21 || data[0]!=b'A' || &data[1..17]!=token {return Err("bad acknowledgement".into())}
+                if !acknowledgement(&data,token) {return Err("bad acknowledgement".into())}
                 local.send(&data).await?;
             }
         }
@@ -185,8 +214,8 @@ async fn run() -> Result<()> {
     };
     let probe = match role.as_str() {
         "check" => true,
-        "player" => false,
-        _ => return Err("expected check or player".into()),
+        "player" | "session" => false,
+        _ => return Err("expected check, player or session".into()),
     };
     let lan = match scope.as_str() {
         "local" => false,
@@ -196,7 +225,6 @@ async fn run() -> Result<()> {
     if revision.len() != 16 || !revision.bytes().all(|n| n.is_ascii_hexdigit()) {
         return Err("bad course version".into());
     }
-    let hello = format!("WSL1/main/{revision}");
     let (dir, run) = (Path::new(dir), Path::new(run));
     private(dir)?;
     private(run)?;
@@ -209,6 +237,10 @@ async fn run() -> Result<()> {
     };
     let mut ep = Endpoint::client((bind, 0).into())?;
     ep.set_default_client_config(config);
+    if role == "session" {
+        return session::listen(&ep, addr, pin, run, revision).await;
+    }
+    let hello = format!("WSL1/main/{revision}");
     let (conn, tx, rx) = timeout(START, prepare(&ep, addr, pin, probe, hello.as_bytes())).await??;
     if probe {
         println!("ready");
@@ -265,6 +297,25 @@ mod tests {
             "localhost:2",
         ] {
             assert!(address(input, true).is_err() && address(input, false).is_err());
+        }
+    }
+    #[test]
+    fn control_packets_require_the_current_nonce_and_exact_length() {
+        let mut data = [7; 26];
+        for (tag, reply, size) in [(b'F', b'S', 25), (b'X', b'X', 17), (b'A', 0, 21)] {
+            data[0] = tag;
+            for n in 0..=data.len() {
+                assert_eq!(
+                    expected_reply(&data[..n], &[7; 16]),
+                    (tag != b'A' && n == size).then_some(reply)
+                );
+                assert_eq!(
+                    acknowledgement(&data[..n], &[7; 16]),
+                    tag == b'A' && n == size
+                );
+                assert_eq!(expected_reply(&data[..n], &[8; 16]), None);
+                assert!(!acknowledgement(&data[..n], &[8; 16]));
+            }
         }
     }
     #[test]

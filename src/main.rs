@@ -67,7 +67,9 @@ fn run() -> Result<()> {
         // Test the exact capability before opening an operator connection.
         check(
             args.len() == 1
-                || (cfg!(feature = "shadow") && args == ["--room-version", "--require-shadow"]),
+                || (cfg!(feature = "shadow")
+                    && (args == ["--room-version", "--require-shadow"]
+                        || args == ["--room-version", "--require-live-session"])),
             "use --room-version by itself, or rebuild the shadow desktop",
         )?;
         println!("{}", env!("COURSE_ID"));
@@ -89,8 +91,8 @@ fn run() -> Result<()> {
     let capture = capture::Request::parse(&args)?;
     #[cfg(not(feature = "shadow"))]
     check(
-        !has("--shadow-dir"),
-        "--shadow-dir needs the optional shadow build",
+        !has("--shadow-dir") && !has("--live-session-dir"),
+        "--shadow-dir and --live-session-dir need the optional shadow build",
     )?;
     #[cfg(feature = "shadow")]
     let shadow_dir = shadow::directory(&args, capture.as_ref())?;
@@ -291,6 +293,10 @@ fn run() -> Result<()> {
     if has("--help") {
         println!(
             "Run without a map to open the picker. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --export-run RUN.run NEW.wosc [--stage N] | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
+        );
+        #[cfg(feature = "shadow")]
+        println!(
+            "Anubis practice captures: --live-session-dir PRIVATE_DIR to share each fresh main or standalone stage; --shadow-dir PRIVATE_DIR for one main attempt only."
         );
         return Ok(());
     }
@@ -613,8 +619,8 @@ fn run() -> Result<()> {
         social::Room::open(dir, scope)
     });
     #[cfg(feature = "shadow")]
-    if let Some(path) = shadow_dir {
-        recording.shadow.arm(path, &mut c);
+    if let Some(invitation) = shadow_dir {
+        recording.invite(invitation, &mut c);
     }
     let mut first_submit = None;
     let mut startup_samples = Vec::with_capacity(3);

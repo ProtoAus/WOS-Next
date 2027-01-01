@@ -149,7 +149,28 @@ course clock starts. Fly main in one go. A restart or lost link ends this
 live attempt, not practice. The local recorder can still save the next
 qualifying finish, even if it wasn't received live. After a finish, a sealed
 receipt means the operator saved the inputs, not that a replay passed. Ask
-the operator for the result. There is no automatic retry or reconnection.
+the operator for the result. This one-shot mode never retries or reconnects.
+
+### Repeatable invited session
+
+Use **only** with an invitation for a compatible session receiver. `check` and
+`play` above are for one-shot invitations. A repeatable session deliberately
+shares movement commands for **each** fresh start in Anubis, including while
+waiting in the start zone. Normal play and social rooms do not opt you in.
+
+```sh
+python3 -B rooms/shadow.py session "$HOME/session-invite" "$HOME/session.wosc"
+# Or start on an individual stage:
+python3 -B rooms/shadow.py session --stage 2 "$HOME/session-invite" "$HOME/another.wosc"
+```
+
+R retries the current route. Type `main` or `stage 1`, `stage 2`, `stage 3` in
+the console to change routes. Every eligible reset requests a fresh receipt;
+a connection loss leaves local practice running. The interrupted attempt is
+never resumed. A sealed finish is pending review, not a score. The local
+recorder creates a new file for each qualifying finish (`session.wosc`,
+`session-2.wosc`, ...), even if a receipt was lost. Existing files are not
+overwritten. Quit to stop sharing. This is not a ranked game or an account.
 
 ## Development checks
 

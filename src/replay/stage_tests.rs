@@ -182,20 +182,93 @@ fn desktop_route_captures_finish_from_rest() -> Result<()> {
         .clone()
         .unwrap_or_else(|| std::env::temp_dir().join(format!("wos-routes-{}", std::process::id())));
     fs::create_dir(&dir)?;
-    for (name, route, frames, elapsed, teleports) in [
+    let flights = [
         ("main", Route::MAIN, main.as_slice(), 2967, 2),
         ("stage1", Route::stage(1)?, &main[..125 + 854], 854, 1),
         ("stage2", Route::stage(2)?, &inputs[854..1946], 1006, 1),
         ("stage3", Route::stage(3)?, &third, 900, 0),
-    ] {
+    ];
+    for (name, route, frames, elapsed, teleports) in flights {
         let path = dir.join(format!("{name}.wosc"));
         check_flight(&path, route, frames, elapsed, teleports)?;
-        if export.is_none() {
-            fs::remove_file(path)?;
-        }
+    }
+    #[cfg(feature = "shadow")]
+    if let Some(server) = std::env::var_os("WOS_SESSION_FIXTURE") {
+        session_flights(Path::new(&server), &dir, &flights, export.is_some())?;
     }
     if export.is_none() {
+        for (name, ..) in flights {
+            fs::remove_file(dir.join(format!("{name}.wosc")))?;
+        }
         fs::remove_dir(dir)?;
+    }
+    Ok(())
+}
+
+// Real local helper, four serial attempts in one game. Pacing belongs to the
+// fixture only; the normal recorder selects each route and streams every tick.
+#[cfg(feature = "shadow")]
+fn session_flights(
+    server: &Path,
+    dir: &Path,
+    flights: &[(&str, Route, &[Move], u32, i32)],
+    keep: bool,
+) -> Result<()> {
+    use crate::shadow::{Invitation, SEALED};
+    use std::time::{Duration, Instant};
+
+    let mut g = Game::new(crate::pack::MAP, None)?;
+    g.points = maps::viewpoints(&maps::open(MAP)?)?;
+    g.course = Some(Course::load(&paths::maps(), MAP)?);
+    let mut c = Console::new(MAP, true);
+    let mut recorder = Recorder::start(
+        Request {
+            route: Route::MAIN,
+            path: dir.join("live.wosc"),
+        },
+        &mut g,
+        &mut c,
+    )?;
+    recorder.invite(Invitation::Session(server), &mut c);
+    for &(name, route, frames, ..) in flights {
+        if route != Route::MAIN {
+            g.place(0, route.start(), true)?;
+        }
+        assert_eq!(g.player.vel, [0.; 3]);
+        let mut next = Instant::now();
+        for &m in frames {
+            next += Duration::from_millis(15);
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            controls(&mut c, m);
+            g.player.pitch = m.p;
+            g.player.yaw = m.y;
+            recorder.tick(&mut g, &mut c);
+            recorder.poll(&mut c);
+        }
+        assert!(g.course.as_ref().unwrap().finished());
+        let wait = Instant::now();
+        while recorder.shadow.label != Some(SEALED) && wait.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(2));
+            recorder.poll(&mut c);
+        }
+        assert_eq!(recorder.shadow.label, Some(SEALED), "{name}");
+        eprintln!("{name}: {SEALED}");
+    }
+    recorder.finish(&mut c);
+    for (i, (name, ..)) in flights.iter().enumerate() {
+        let live = if i == 0 {
+            dir.join("live.wosc")
+        } else {
+            dir.join(format!("live-{}.wosc", i + 1))
+        };
+        assert!(
+            fs::read(&live)? == fs::read(dir.join(format!("{name}.wosc")))?,
+            "{name} live and offline captures differ"
+        );
+        if !keep {
+            fs::remove_file(live)?;
+        }
+        eprintln!("{name}: identical live and offline captures");
     }
     Ok(())
 }

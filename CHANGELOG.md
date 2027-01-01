@@ -4,7 +4,7 @@
 
 - **Your group's board gets your new best times by itself**, if you want that. Put your group's `sender` program beside `runs/`: after a finished run or stage the game starts it in the background and shows on the screen what it answers, for example that your time was confirmed. Without that file nothing is sent, as before. `run_send 0` stops it. See [Send times to a group by yourself](README.md#send-times-to-a-group-by-yourself).
 
-- **Live run test** (optional Linux client). An invited player can share the inputs of one fresh Anubis main attempt with a trusted operator while keeping a local capture. Losing the connection leaves practice running. Normal rooms and offline play don't send these inputs. See [Live run test](rooms/README.md#live-run-test-linux).
+- **Live run test** (optional Linux client). With a trusted operator's session invitation, you can restart on Anubis or switch between the main run and individual stages without relaunching. Each fresh start shares movement inputs and each clean finish gets a separate local recording. A lost connection leaves practice running. One-attempt invitations still work. Normal rooms and offline play don't send these inputs. See [Repeatable invited sessions](rooms/README.md#repeatable-invited-session).
 
 - **Invite friends to Anubis practice** (optional Linux build). See each other as coloured figures and type `say` in the console to chat. Run the room on one computer or a private LAN. The room shares poses and chat, not inputs or saves. You can keep surfing and recording if it goes offline. See [Practice rooms](rooms/README.md).
 
