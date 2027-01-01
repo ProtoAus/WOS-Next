@@ -26,6 +26,10 @@ See [Practice saves and the input clock](SAVES.md) for the `saves` and `clock` s
 
 The `surflab` suite checks two integer decisions extracted from [the optional offline tool](../../tools/surflab/README.md). Given an uninterrupted stage clock and a positive time to beat, `viable` admits exactly the inputs strictly after departure and before a tie. `paired` requires two complete, non-overlapping 24-tick observation windows within a combined 204-tick budget. Six mutations test both overly loose and overly strict boundaries. These proofs concern the extracted expressions under Rattle semantics, not floating-point motion, contact identity or optimal routes. Run the corresponding Rust tests with `cargo test --locked --manifest-path tools/surflab/Cargo.toml`.
 
+The separate `finder` suite reads the Rust `gap` and `gain` expressions used by [surf-find](../../tools/surflab/FINDER.md). For a positive stage time that fits in its main interval, `gap` accounts for every remaining tick exactly once. For two increasing pairs of split ticks, `gain` is zero on a tie or loss and exactly the difference on a win. Four negative controls omit one term each. This proves the local arithmetic under Rattle semantics, not the replay, interval selection or reachability of a faster route.
+
+`landing` checks separation and integer row bounds in the [landing forecast](../../tools/surflab/README.md#landing-forecast-checks), including high-end clamping, not floating-point physics or the completeness of any line search.
+
 ## Rewind and timing
 
 The `rewind` suite checks the native rewind confirmation rule and models the stricter of the saved and replayed timer classifications for each clock. It requires counterexamples for skipping a prompt when the previous try opens first, ignoring a clean stage, and trusting only the replayed classification. It does not prove the viewer, IO or replay engine. Rust regressions in `src/play/record/tests/recovery.rs` and `src/play/watch/again/tests.rs` exercise the actual checkpoint, save and viewer paths. Tests marked `#[ignore]` require the indicated local fixtures and exclusive mover access.
@@ -55,7 +59,7 @@ From the repository root:
 python3 -B verification/rattle/verify.py --rattle /path/to/rattle --source /path/to/source.tar.gz all
 ```
 
-Use `all` for `story`, `events`, `saves`, `clock`, `surflab`, `rewind`, `visibility`, `rooms` and `textures` together. Use a single suite name for a focused run (default `story`). Suites have separate case names and must each include both proofs and deliberate regressions. `PASS` means theorem and typing succeeded. `REJECT` means a bad variant produced a counterexample for its specified clause. Both are expected. A failed check returns a nonzero exit status.
+Use `all` for `story`, `events`, `saves`, `clock`, `surflab`, `rewind`, `visibility`, `rooms`, `textures`, `finder` and `landing` together. Use a single suite name for a focused run (default `story`). Suites have separate case names and must each include both proofs and deliberate regressions. `PASS` means theorem and typing succeeded. `REJECT` means a bad variant produced a counterexample for its specified clause. Both are expected. A failed check returns a nonzero exit status.
 
 The runner checks the pinned logic once per invocation, asks Rattle for each expression's obligations, generates AnTT `grind_qf` proof terms and requires both theorem and typing success. The CLI runs without networking, in a disposable sandbox with the pinned sources and generated proofs read-only, not the repository or the player's files. This is a preview toolchain, not an independent audit of the checker or its trusted logic.
 

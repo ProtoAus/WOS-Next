@@ -112,6 +112,42 @@ impl Ui {
             }
         }
         self.bar(&b.list, b.hover == Hit::Rows);
+        if b.guide.stages > 0 {
+            let [x, y, w, h] = b.panel;
+            let buttons = b.guide_buttons();
+            let mut right = x + 12.;
+            for (r, hit, text) in &buttons {
+                let on = b.hover == *hit;
+                let primary = matches!(hit, Hit::Guide(0 | 2));
+                self.button(
+                    *r,
+                    text,
+                    if on {
+                        HOVER
+                    } else if primary {
+                        SELECTED
+                    } else {
+                        WELL
+                    },
+                    if primary || on { ICE } else { INK },
+                );
+                right = r[0] + r[2] + 12.;
+            }
+            let tip = if !b.pinned {
+                "Tap Tab for Surf Finder controls."
+            } else if buttons.is_empty() {
+                "Choose a main stage to find a practice line."
+            } else if b.guide.shown == 0 {
+                "Surf Finder   /   F to search from rest. No demo needed."
+            } else if b.guide.searching {
+                "Finding a line..."
+            } else {
+                "Guide only"
+            };
+            if right < x + w - 72. {
+                self.clipped([right, y + h - 56.], SMALL, DIM, tip, x + w - right - 16.);
+            }
+        }
         let (tip, colour) = match (&b.note, b.lines.get(b.selected)) {
             (Some(note), _) => (note.as_str(), GOLD),
             _ if !b.pinned => ("Right-click for the pointer", DIM),

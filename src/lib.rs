@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Shared movement and timer. No rendering, desktop paths, user settings or network.
-#[cfg(feature = "checker")]
+#[cfg(any(feature = "checker", feature = "desktop"))]
 pub mod checker;
 pub mod commands;
 pub mod course;
+#[cfg(any(feature = "checker", feature = "desktop"))]
+pub mod labfeed;
 mod sha256;
 pub mod simulation;
 

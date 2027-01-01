@@ -2,6 +2,8 @@
 //! The lines of recorded runs over the world, seen through walls, and what
 //! happened on them: a sign for each jump, landing, top and bottom with the
 //! speed and the energy there. Looks as it did in WOS.
+mod finder;
+mod lab;
 use super::{Colour, Console, Ui};
 use crate::{
     play::{
@@ -442,6 +444,9 @@ impl Ui {
         let dt = (t - self.lines_at).clamp(0., 0.1);
         self.lines_at = t;
         let eye = Eye::new(view, self.screen);
+        if g.finder.active() && g.watch.is_none() && !c.hud.open {
+            self.finder_overlay(c, view, &g.finder);
+        }
         let mut labels = vec![];
         let watched = g.watch.as_ref().filter(|w| w.loading().is_none());
         let green = watched.filter(|_| c.num("run_line") > 0.);

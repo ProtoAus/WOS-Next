@@ -45,12 +45,12 @@ impl Drop for Movement {
 
 pub struct Snapshot {
     native: Movement,
-    attempt: Attempt,
+    pub(crate) attempt: Attempt,
     pub p: Player,
 }
 impl Snapshot {
     // Only called immediately on the current state in an observer or after a fork step.
-    fn capture(p: Player, c: &Course) -> Result<Self> {
+    pub(crate) fn capture(p: Player, c: &Course) -> Result<Self> {
         let native = Movement::save(&p)?;
         Ok(Self {
             native,
@@ -58,7 +58,7 @@ impl Snapshot {
             attempt: c.attempt(),
         })
     }
-    fn restore(&self, c: &mut Course) -> Result<Player> {
+    pub(crate) fn restore(&self, c: &mut Course) -> Result<Player> {
         let p = self.native.load()?;
         if !c.restore(self.attempt) || p != self.p || !self.attempt.running() {
             return Err("snapshot or course restore failed".into());
@@ -67,13 +67,13 @@ impl Snapshot {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sample {
     pub p: Player,
     pub normal: [f32; 3],
 }
 impl Sample {
-    fn read(p: Player) -> Self {
+    pub(crate) fn read(p: Player) -> Self {
         let mut normal = [0.; 3];
         unsafe { motion_ramp_normal(normal.as_mut_ptr()) };
         Self { p, normal }
@@ -203,6 +203,42 @@ impl Engine {
             cmd,
             route: base.route,
             steps: 0,
+        })
+    }
+    // Only the supplied departure state and proposed commands are available here.
+    // Use the real timed route observer to stop invalid branches immediately.
+    pub fn launch(
+        &mut self,
+        at: &Snapshot,
+        departure: usize,
+        zero: usize,
+        steps: usize,
+        control: impl Fn(Player, usize) -> Result<Input>,
+    ) -> Result<Vec<Sample>> {
+        let mut p = at.restore(&mut self.course)?;
+        let mut samples = Vec::new();
+        for i in 0..steps {
+            let input = control(p, i)?;
+            if !matches!(
+                self.step(&mut p, input, departure + i + 1, zero)?,
+                Step::Running
+            ) {
+                break;
+            }
+            if p.teleports != at.p.teleports || p.grounded != 0 {
+                break;
+            }
+            samples.push(Sample::read(p));
+        }
+        Ok(samples)
+    }
+    pub fn launches(&mut self, base: &Tape) -> Result<Guide> {
+        self.guide_with(base, MAX_WINDOWS, |rides, zero, end| {
+            rides
+                .iter()
+                .map(|r| r.off + SPAN + 1)
+                .filter(|&i| i > zero + SPAN && i + SPAN < end)
+                .collect()
         })
     }
     pub fn gravity(&self) -> f32 {

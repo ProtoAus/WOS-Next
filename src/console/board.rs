@@ -2,6 +2,7 @@
 //! The times of this map, on the key of +showscores. Held, it is only a look
 //! and the mouse stays with the game. A short press, or a right click while it
 //! is held, keeps it open with the pointer. A page of the menus' window.
+mod guide;
 use super::{
     Console,
     picker::Rect,
@@ -27,6 +28,7 @@ pub const KINDS: [&str; 2] = ["Clean", "Segmented"];
 pub enum Hit {
     Close,
     Kind(usize),
+    Guide(usize),
     Leg(usize),
     Row(usize),
     /// An entry of a row's menu.
@@ -165,6 +167,7 @@ pub struct Board {
     pub(super) drag: Option<(Hit, f32)>,
     /// Why the last click did nothing.
     pub note: Option<String>,
+    pub guide: guide::Guide,
     /// Still reading the folder, or no courses here at all.
     pub empty: &'static str,
     /// So many lines are shown in the world.
@@ -240,7 +243,7 @@ impl Board {
         self.panel = panel;
         let (left, right) = (x + INSET, x + w - INSET);
         let top = y + HEAD;
-        let bottom = y + h - FOOTER;
+        let bottom = y + h - FOOTER - if self.guide.stages > 0 { 40. } else { 0. };
         self.side
             .place([left, top, SIDE - 14., (bottom - top).max(1.)]);
         let from = left + SIDE + 8.;
@@ -331,6 +334,13 @@ impl Board {
         if inside(close(self.panel)) {
             return Hit::Close;
         }
+        if let Some((_, hit, _)) = self
+            .guide_buttons()
+            .into_iter()
+            .find(|(r, _, _)| inside(*r))
+        {
+            return hit;
+        }
         if let Some(i) = self.kinds.iter().position(|&r| inside(r)) {
             return Hit::Kind(i);
         }
@@ -382,6 +392,9 @@ impl Board {
                 "left" => self.pick_leg(self.leg.saturating_sub(1)),
                 "right" => self.pick_leg(self.leg + 1),
                 "s" if e.clicks == 0 => self.pick_kind(!self.segmented),
+                _ if e.clicks == 0 && self.guide_key(key) != Hit::None => {
+                    done = self.guide_key(key)
+                }
                 "return" | "enter" | "keypadenter" if e.clicks == 0 => {
                     done = Hit::Row(self.selected);
                 }
@@ -629,6 +642,7 @@ impl Console {
             (hit, _) => hit,
         };
         match hit {
+            Hit::Guide(i) => self.guide_action(i),
             Hit::Close => {
                 self.board.close();
                 self.release();

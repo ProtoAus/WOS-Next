@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **[Surf Finder](SURF-FINDER.md)**: tap Tab, pick a stage and choose **Find line**. Watch the search while you surf, slow down the guide or start an unranked drill. Green means the simulation replayed a complete finish; amber can still show a useful partial route.
+
 - **Rider motion**: walking follows distance travelled, feet step through turns and adjust to uneven ground, and jumps ease into a taller surf stance. Duck to brace low. Normal jumps no longer end with a landing thump. Crash playback is interpolated and stays on the wreck through map-triggered resets until a fresh press.
 
 - **Offline play**: pick an installed map with **Browse maps → Play offline**, even with no lobbies. The map, route and player filters have more space around their buttons.

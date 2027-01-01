@@ -5,6 +5,7 @@ use std::{ffi::c_void, ptr::NonNull};
 mod backend_tests;
 pub mod board;
 pub mod demoline;
+pub mod finder;
 mod history;
 #[cfg(test)]
 mod history_tests;
@@ -74,6 +75,7 @@ pub struct Game {
     pub watch: Option<Box<watch::Watch>>,
     /// Lines of runs to fly along.
     pub demolines: demoline::Demolines,
+    pub finder: finder::Finder,
     /// The rewind key was pressed in a clean run: once more, and it is no longer.
     asked: Option<std::time::Instant>,
     /// The way of the last watched run, and its number.
@@ -204,6 +206,7 @@ impl Game {
             times: Default::default(),
             watch: None,
             demolines: Default::default(),
+            finder: Default::default(),
             run_line: None,
             asked: None,
             warped: false,
@@ -422,7 +425,8 @@ impl Game {
             let a = xyz.as_deref().unwrap_or_default();
             let good = a.iter().all(|x| x.abs() < 1e6);
             // What moves the player belongs to the game, not to a replay.
-            const STAYS: [&str; 11] = [
+            const STAYS: [&str; 12] = [
+                "surfline",
                 "watch",
                 "demoline",
                 "viewer",
@@ -459,6 +463,29 @@ impl Game {
                             c.watch.show(self.watching());
                             c.log(&format!("error: {e}"));
                             c.board_failed(&e.to_string());
+                        }
+                    }
+                }
+                "surfline" => self.find_line(c, args),
+                "guide_practice" => {
+                    let stage = self.finder.stage;
+                    if stage > 0
+                        && let Some(course) = self.course.as_mut()
+                    {
+                        // A retry on the same leg normally preserves a running
+                        // main. This button explicitly starts a fresh drill.
+                        let single = course.staged();
+                        course.reset();
+                        match self.place(0, stage, single) {
+                            Ok(()) => {
+                                self.course.as_mut().unwrap().at_best(Kind::Practice);
+                                self.finder.cursor = 0.;
+                                self.finder.paused = false;
+                                c.log(&format!(
+                                    "Surf Finder: practising stage {stage} (unranked)."
+                                ));
+                            }
+                            Err(e) => c.log(&e.to_string()),
                         }
                     }
                 }
@@ -699,6 +726,7 @@ impl Game {
     }
     /// The player quits or takes another map: the run is given up.
     pub fn leave_map(&mut self) {
+        self.finder = Default::default();
         self.record.stop(self.ticks);
     }
     /// A placement, map restart or noclip: a new line and a new recording.

@@ -5,6 +5,15 @@ ramp? SurfLab reads a completed stage, measures its contacts and tries small
 steering changes in the headless movement engine. It prints a report. It does
 not modify the recording, write a new one or connect to a server.
 
+**No recording?** Use [solve](SOLVE.md) to search from the stage start. It uses
+[the static ramp atlas](ATLAS.md) and verifies any finish by native replay.
+These commands also need the atlas build prerequisites (liblzma and libzip).
+
+To **compare recorded lines** instead, use [surf-find](FINDER.md). It accepts
+whole runs as well as stages, separates clock gaps from timed sections and
+can show the ramp contacts on a selected stage. The commands below still
+use one stage from rest.
+
 ## Try a run (Linux)
 
 Use the [headless build prerequisites and capture instructions](../../REPLAYS.md).
@@ -118,3 +127,16 @@ SURFLAB_MAPS="$maps" SURFLAB_STAGE="$stage" \
 The [optional Rattle suite](../../verification/rattle/README.md#surflab) checks
 the integer cutoff and observation-window decisions, not the physics or search
 quality.
+
+### Landing forecast checks
+
+The offline finder indexes large ramp faces by three axis slabs. A candidate is kept only after the original closed-box test; the resulting faces are scored in their original order. This index changes search cost, not physics, verification, or the beam budget. Rust tests compare against a linear scan at boundaries and at the atlas cap. `landing` in the optional Rattle suite checks axis separation, row bounds, exact interior rows and high-end clamping. It does not prove floating-point physics or a route.
+
+To compare against the independent parallel Goose scan, run from the repository root with the optional Goose compiler (see `tests/loader/README.md`):
+
+```sh
+goose build --cc clang tools/surflab/tests/landing.goose -o landing-oracle
+SURFLAB_LANDING_ORACLE="$PWD/landing-oracle" GOOSE_THREADS=4 cargo test --release --locked --manifest-path tools/surflab/Cargo.toml --bin surflab goose_landing_oracle -- --ignored
+```
+
+The oracle uses only synthetic input over stdin/stdout. No helper or compiler is needed during play or ordinary solves.

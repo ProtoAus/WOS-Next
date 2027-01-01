@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Headless single-stage analysis. The only output is a local text report.
-mod adviser;
+mod atlas;
 mod contact;
 mod cutoff;
 mod planner;
@@ -8,14 +8,21 @@ mod search;
 mod sim;
 mod window;
 
-use std::{env, ffi::OsString, fs::File, io::Read, path::Path};
+use std::{env, ffi::OsString, path::Path};
+use surflab::{adviser, landmarks, recording};
 use wosnext::{
     Result,
-    commands::{MAX_BYTES, Tape},
+    commands::{Map, Route, Tape},
     simulation::Cmd,
 };
 
 const USAGE: &str = "Usage: surflab COMMAND MAPS STAGE.wosc [PASSES]
+  atlas MAPS MAP_NAME [PATCH]   Find static ramp candidates without a tape
+  path MAPS MAP_NAME FROM TO    Suggest a chain of patches (not a verified run)
+  discover MAPS MAP_NAME STAGE  Try short from-rest lines with no recording
+  solve MAPS MAP_NAME STAGE [WIDTH]  Search from rest (24 then 56, or one width 1..96)
+  trace MAPS STAGE.wosc         Compare verified contacts to map-only predictions
+  explore MAPS STAGE.wosc       Test new controls after observed launch states
   inspect   Show measured ramp entries, exits, speed and energy
   compare   Compare five ways to choose alternative lines
   geometry  Forecast steering at the next contact
@@ -24,7 +31,7 @@ const USAGE: &str = "Usage: surflab COMMAND MAPS STAGE.wosc [PASSES]
   optimise  Repeat the line search (PASSES: 1 to 8, default 3)
   refine    Run two optimisation passes, then compare contact strategies
 
-Use a single stage captured from rest. Reports only; no recording written.";
+Tape commands require a single stage captured from rest. Reports only; no recording written.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -62,24 +69,6 @@ impl Mode {
         Ok(mode)
     }
 }
-fn load(path: &Path) -> Result<Tape> {
-    // Reject pipes without waiting for a writer. Linux O_NONBLOCK is ignored for regular files.
-    use std::os::unix::fs::OpenOptionsExt;
-    const O_NONBLOCK: i32 = 0o4000;
-    let file = File::options()
-        .read(true)
-        .custom_flags(O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err("recording must be a regular file".into());
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_BYTES {
-        return Err("recording exceeds single-stage limit".into());
-    }
-    Tape::decode(&bytes)
-}
 
 fn execute() -> Result<()> {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
@@ -87,8 +76,71 @@ fn execute() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
+    if let [command, maps, name, rest @ ..] = args.as_slice() {
+        let maps = Path::new(maps);
+        let map = || {
+            name.to_str()
+                .and_then(Map::named)
+                .ok_or("expected pinned map name")
+        };
+        let index = |s: &OsString| {
+            s.to_str()
+                .and_then(|s| s.parse::<usize>().ok())
+                .ok_or("expected patch number")
+        };
+        match (command.to_str(), rest) {
+            (Some("atlas"), [] | [_]) => {
+                let node = rest.first().map(index).transpose()?;
+                return atlas::Chart::build(maps, map()?)?.describe(node);
+            }
+            (Some("path"), [from, to]) => {
+                let (a, b) = (index(from)?, index(to)?);
+                return atlas::Chart::build(maps, map()?)?.suggest(a, b);
+            }
+            (Some("discover"), [_]) | (Some("solve" | "show"), [_] | [_, _]) => {
+                let map = map()?;
+                let n = rest[0]
+                    .to_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("expected stage number")?;
+                let route = if map.stages == 1 && n == 1 {
+                    Route::MAIN
+                } else {
+                    Route::stage(n)?
+                };
+                map.has(route)?;
+                let width = rest
+                    .get(1)
+                    .map(|s| {
+                        s.to_str()
+                            .and_then(|s| s.parse().ok())
+                            .filter(|w| (1..=96).contains(w))
+                            .ok_or("expected width 1..96")
+                    })
+                    .transpose()?;
+                let draw = command == "show";
+                let chart = atlas::Chart::prepare(maps, map, !draw)?;
+                return if command == "discover" {
+                    chart.discover(maps, map, route)
+                } else {
+                    chart.solve(maps, map, route, width, draw)
+                };
+            }
+            (Some("trace" | "explore"), []) => {
+                let tape = recording::load(Path::new(name))?;
+                let chart = atlas::Chart::build(maps, tape.map)?;
+                let mut engine = sim::Engine::open(maps, &tape)?;
+                if command == "explore" {
+                    let guide = engine.launches(&tape)?;
+                    return chart.explore(&mut engine, &guide);
+                }
+                return chart.audit(&engine.guide(&tape, 0)?);
+            }
+            _ => {}
+        }
+    }
     let mode = Mode::parse(&args)?;
-    let mut tape = load(Path::new(&args[2]))?;
+    let mut tape = recording::load(Path::new(&args[2]))?;
     let mut engine = sim::Engine::open(Path::new(&args[1]), &tape)?;
     let baseline = tape.elapsed_ticks;
     let dt = f64::from(Cmd::native_defaults().dt);

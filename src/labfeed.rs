@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Local SurfLab progress, not an input recording. One producer, one reader.
+//! No commands, restores, timer edits, player identities or arbitrary UI text.
+use crate::{Result, V, check, simulation::Player};
+use std::io::{BufRead, Read, Write};
+
+pub const BOARD: u8 = 1;
+pub const GROUND: u8 = 2;
+pub const CUT: u8 = 4;
+pub const JUMP: u8 = 8;
+pub const LAST: usize = 1600;
+pub const PATHS: usize = 24;
+pub const TAIL: usize = 96;
+const MAGIC: &[u8] = b"@surf7\n";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Phase {
+    Launch,
+    Search,
+    Verified,
+    Partial,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dot {
+    pub pos: V,
+    pub speed: f32,
+    pub flags: u8,
+}
+impl Dot {
+    pub fn sample(p: &Player, cut: bool, jump: bool) -> Self {
+        Self {
+            pos: p.pos,
+            speed: p.speed(),
+            flags: (u8::from(p.boarding != 0) * BOARD)
+                | (u8::from(p.grounded != 0) * GROUND)
+                | (u8::from(cut) * CUT)
+                | (u8::from(jump) * JUMP),
+        }
+    }
+}
+#[derive(Debug, PartialEq)]
+pub struct Batch {
+    pub phase: Phase,
+    pub width: u32,
+    pub round: u32,
+    pub steps: u32,
+    pub kept: u32,
+    /// Index of the first timed command; samples include the untimed run-up.
+    pub zero: usize,
+    pub lead: Vec<Dot>,
+    /// Selected paths' recent tails, never across teleports.
+    pub paths: Vec<Vec<V>>,
+    /// A sample of paths eliminated in this round, not necessarily bad moves.
+    pub pruned: Vec<Vec<V>>,
+}
+fn valid(p: V) -> bool {
+    p.iter().all(|n| n.abs() <= 1_000_000.)
+}
+fn number(r: &mut impl Read) -> Result<u32> {
+    let mut b = [0; 4];
+    r.read_exact(&mut b)?;
+    Ok(u32::from_le_bytes(b))
+}
+fn point(r: &mut impl Read) -> Result<V> {
+    Ok([
+        f32::from_bits(number(r)?),
+        f32::from_bits(number(r)?),
+        f32::from_bits(number(r)?),
+    ])
+}
+fn put(w: &mut impl Write, p: V) -> Result<()> {
+    for n in p {
+        w.write_all(&n.to_le_bytes())?;
+    }
+    Ok(())
+}
+fn paths(r: &mut impl Read) -> Result<Vec<Vec<V>>> {
+    let count = number(r)? as usize;
+    check(count <= PATHS, "too many preview paths")?;
+    (0..count)
+        .map(|_| {
+            let n = number(r)? as usize;
+            check((2..=TAIL).contains(&n), "bad preview length")?;
+            (0..n).map(|_| point(r)).collect()
+        })
+        .collect()
+}
+impl Batch {
+    pub fn final_line(&self) -> bool {
+        matches!(self.phase, Phase::Verified | Phase::Partial)
+    }
+    pub fn validate(&self) -> Result<()> {
+        check(
+            (1..=96).contains(&self.width)
+                && self.round <= 96
+                && self.kept <= 136
+                && self.steps <= 10_000_000,
+            "bad preview counters",
+        )?;
+        check(
+            self.lead.len() <= LAST && self.zero < self.lead.len() && self.zero < 200,
+            "bad lead length",
+        )?;
+        check(
+            self.lead
+                .iter()
+                .all(|p| p.flags < 16 && valid(p.pos) && (0.0..=100_000.).contains(&p.speed)),
+            "bad preview sample",
+        )?;
+        for group in [&self.paths, &self.pruned] {
+            check(
+                group.len() <= PATHS
+                    && group
+                        .iter()
+                        .all(|s| (2..=TAIL).contains(&s.len()) && s.iter().all(|&p| valid(p))),
+                "bad alternative",
+            )?;
+        }
+        Ok(())
+    }
+    pub fn write_to(&self, mut w: impl Write) -> Result<()> {
+        self.validate()?;
+        let mut buf = Vec::with_capacity(48 * 1024);
+        buf.extend_from_slice(MAGIC);
+        for n in [
+            self.phase as u32,
+            self.width,
+            self.round,
+            self.steps,
+            self.kept,
+            self.zero as u32,
+            self.lead.len() as u32,
+        ] {
+            buf.extend_from_slice(&n.to_le_bytes());
+        }
+        for d in &self.lead {
+            put(&mut buf, d.pos)?;
+            buf.extend_from_slice(&d.speed.to_le_bytes());
+            buf.push(d.flags);
+        }
+        for group in [&self.paths, &self.pruned] {
+            buf.extend_from_slice(&(group.len() as u32).to_le_bytes());
+            for path in group {
+                buf.extend_from_slice(&(path.len() as u32).to_le_bytes());
+                for &p in path {
+                    put(&mut buf, p)?;
+                }
+            }
+        }
+        w.write_all(&buf)?;
+        w.flush()?;
+        Ok(())
+    }
+    /// Ordinary short CLI diagnostics may precede a frame. Reject truncated
+    /// frames, oversized fields and nonfinite coordinates before rendering.
+    pub fn read_from(r: &mut impl BufRead) -> Result<Option<Self>> {
+        let mut line = vec![];
+        for _ in 0..256 {
+            line.clear();
+            if r.by_ref().take(4097).read_until(b'\n', &mut line)? == 0 {
+                return Ok(None);
+            }
+            check(
+                line.len() <= 4096 && line.ends_with(b"\n"),
+                "bad lab stream",
+            )?;
+            if line == MAGIC {
+                break;
+            }
+        }
+        check(line == MAGIC, "missing lab frame")?;
+        let phase = match number(r)? {
+            0 => Phase::Launch,
+            1 => Phase::Search,
+            2 => Phase::Verified,
+            3 => Phase::Partial,
+            _ => return Err("unknown search phase".into()),
+        };
+        let (width, round, steps, kept, zero, len) = (
+            number(r)?,
+            number(r)?,
+            number(r)?,
+            number(r)?,
+            number(r)? as usize,
+            number(r)? as usize,
+        );
+        check(len <= LAST, "oversized lead")?;
+        let mut lead = Vec::with_capacity(len);
+        for _ in 0..len {
+            let pos = point(r)?;
+            let speed = f32::from_bits(number(r)?);
+            let mut flags = [0];
+            r.read_exact(&mut flags)?;
+            lead.push(Dot {
+                pos,
+                speed,
+                flags: flags[0],
+            });
+        }
+        let b = Self {
+            phase,
+            width,
+            round,
+            steps,
+            kept,
+            zero,
+            lead,
+            paths: paths(r)?,
+            pruned: paths(r)?,
+        };
+        b.validate()?;
+        Ok(Some(b))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn example() -> Batch {
+        Batch {
+            phase: Phase::Search,
+            width: 24,
+            round: 4,
+            steps: 12500,
+            kept: 23,
+            zero: 1,
+            lead: vec![
+                Dot {
+                    pos: [1., 2., 3.],
+                    flags: JUMP,
+                    speed: 100.
+                };
+                2
+            ],
+            paths: vec![vec![[9.; 3]; 2]],
+            pruned: vec![],
+        }
+    }
+    #[test]
+    fn interleaving_and_eof() {
+        let b = example();
+        let mut data = b"iteration 4\n".to_vec();
+        b.write_to(&mut data).unwrap();
+        b.write_to(&mut data).unwrap();
+        let mut r = data.as_slice();
+        assert_eq!(Batch::read_from(&mut r).unwrap().unwrap(), b);
+        assert_eq!(Batch::read_from(&mut r).unwrap().unwrap(), b);
+        assert!(Batch::read_from(&mut r).unwrap().is_none());
+    }
+    #[test]
+    fn invalid_never_reaches_ui() {
+        let mut b = example();
+        let mut data = vec![];
+        b.write_to(&mut data).unwrap();
+        for end in 1..data.len() {
+            assert!(Batch::read_from(&mut &data[..end]).is_err());
+        }
+        data[MAGIC.len() + 24..MAGIC.len() + 28].fill(255);
+        assert!(Batch::read_from(&mut data.as_slice()).is_err());
+        b.lead[0].pos[2] = f32::NAN;
+        assert!(b.write_to(vec![]).is_err());
+        b.lead[0].pos[2] = 0.;
+        b.zero = b.lead.len();
+        assert!(b.validate().is_err());
+    }
+}

@@ -5,6 +5,10 @@ mod console;
 #[cfg(feature = "goose")]
 mod goose;
 mod input;
+#[path = "../tools/surflab/src/desktop.rs"]
+mod labworker;
+// Same module paths used when compiling the standalone SurfLab tool.
+use labworker::{adviser, atlas, contact, cutoff, landmarks, search, sim};
 mod loading;
 mod maps;
 mod material;
@@ -63,6 +67,11 @@ fn stats(timings: &[f64]) -> String {
 }
 fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if let [option, name, stage] = args.as_slice()
+        && option == "--surf-worker"
+    {
+        return labworker::run(std::path::Path::new("."), name, stage);
+    }
     paths::init(&mut args)?;
     #[cfg(feature = "rooms")]
     let remember = social::auto::configure(&mut args)?;
@@ -885,7 +894,9 @@ fn run() -> Result<()> {
         } else {
             c.room_actions.clear();
         }
+        g.finder_frame(&mut c, t);
         if c.board.open {
+            c.board.sync_guide(&c.level, &g);
             c.board.sync(&g);
         }
         if g.quit {
