@@ -2,6 +2,19 @@
 //! Final, stateless correction of an animated pose. All inputs are model space.
 use super::*;
 
+mod brace;
+
+const SEAT_HEIGHT: f32 = 20.;
+const BRACE_SIDE: f32 = 0.55;
+
+/// Model-space contacts on the posed shells, not projected IK targets.
+#[derive(Clone, Copy, Debug)]
+pub struct Scrape {
+    pub hand: Option<V>,
+    pub boot: V,
+    pub normal: V,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Plane {
     pub point: V,
@@ -58,12 +71,12 @@ fn pivot(chain: &mut [Joint], q: Q, at: V) {
     }
 }
 
-pub fn apply(p: &mut Pose, c: &Contact) {
+pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
     if ![c.ground, c.ramp, c.air, c.vertical, c.side, c.landing]
         .into_iter()
         .all(f32::is_finite)
     {
-        return;
+        return None;
     }
     let feet = c.feet.map(|f| f.and_then(surface));
     let support = c.ground + c.ramp;
@@ -71,7 +84,7 @@ pub fn apply(p: &mut Pose, c: &Contact) {
         && c.landing == 0.
         && (support == 0. || feet.iter().flatten().all(|&(n, d)| n == Z && d == 0.))
     {
-        return;
+        return None;
     }
     // Rising: drive one knee and trail the other toe. Float in a tuck at
     // the apex, then reach with both heels and open the chest for landing.
@@ -80,6 +93,11 @@ pub fn apply(p: &mut Pose, c: &Contact) {
     let mut shift = [0.; 3];
     let mut bank = [0.; 3];
     let mut up = Z;
+    let mut weight = 0.;
+    // Cross through a square stance on a head-on cut, not a left/right switch.
+    let lateral = -0.5 * feet.iter().flatten().map(|(n, _)| n[1]).sum::<f32>();
+    let side = (lateral / BRACE_SIDE).clamp(-1., 1.);
+    let uphill_side = side * side.abs() * (3. - 2. * side.abs());
     for ((i, side), plane) in [(3, 1.), (6, -1.)].into_iter().zip(feet) {
         let flat = p[i];
         let boot = &mut p[i];
@@ -99,9 +117,10 @@ pub fn apply(p: &mut Pose, c: &Contact) {
             let ramp = Joint::new(tilt, add(scale(n, d), scale(uphill, 8.)));
             let mut pos = add(flat.pos(), scale(Z, walk * dz));
             if edge > 0. {
-                let slide = sub(ramp.transform([x, y, 4.]), flat.pos());
+                let stance = [-11. * side * uphill_side, side * 8., 4.];
+                let slide = sub(ramp.transform(stance), flat.pos());
                 pos = add(pos, scale(slide, edge));
-                let yaw = unit([0., 0., flat.q[2], flat.q[3]]);
+                let yaw = turn(Z, 0.24 * side + 0.3 * uphill_side);
                 boot.q = towards(flat.q, yaw, edge);
                 let lift = sole(*boot) - ((1. - edge) * sole(flat) + 4. * edge);
                 pos = add(pos, scale(n, lift));
@@ -112,8 +131,9 @@ pub fn apply(p: &mut Pose, c: &Contact) {
                 shift,
                 scale(add(scale(Z, walk * dz), scale(ramp.pos(), edge)), 0.5),
             );
-            bank = add(bank, scale(n, 0.1 * walk + 0.27 * edge));
-            up = add(up, scale(sub(n, Z), 0.4 * edge));
+            bank = add(bank, scale(n, 0.1 * walk));
+            up = add(up, scale(sub(n, Z), 0.5 * edge));
+            weight += 0.5 * edge;
         }
         if c.air > 0. {
             let target = [
@@ -134,53 +154,63 @@ pub fn apply(p: &mut Pose, c: &Contact) {
     let lean = product(turn(X, roll), turn(Y, pitch));
     // Solve in the support frame so the knees fold away from a steep face
     // rather than straight through it. The upper body banks independently.
-    let carve = 1. - up[2];
-    let frame = Joint::new(unit([-up[1], up[0], 0., 1. + up[2]]), shift);
+    let normal = scale(up, dot(up, up).sqrt().recip());
+    let frame = Joint::new(unit([-normal[1], normal[0], 0., 1. + normal[2]]), shift);
     let local = frame.inverse();
     for i in [3, 6] {
         p[i] = local.concat(p[i]);
     }
-    p[0].p[2] -= 11. * carve + 5. * c.landing;
-    legs(p);
+    p[0].p[2] -= 5. * c.landing;
+    let seat = [-3., 3. * uphill_side, SEAT_HEIGHT];
+    p[0] = Joint::new(
+        towards(p[0].q, turn(Z, 0.32 * uphill_side), weight),
+        add(p[0].pos(), scale(sub(seat, p[0].pos()), weight)),
+    );
+    legs(p, weight);
     for j in &mut p[..7] {
         *j = frame.concat(*j);
     }
     let chest = p[0].transform([0., 0., 4.]);
     pivot(&mut p[7..], lean, chest);
-    if !c.carry {
+    if !c.carry && (c.air > 0. || c.landing > 0.) {
         for (i, side) in [(11, 1.), (14, -1.)] {
-            let spread = (0.55 + 0.65 * tuck) * c.air + 0.6 * carve + 0.35 * c.landing;
+            let spread = (0.55 + 0.65 * tuck) * c.air + 0.35 * c.landing;
             let sweep = 0.55 * rise * c.air - 0.3 * c.landing;
             let q = product(turn(X, side * spread), turn(Y, sweep));
             let shoulder = p[i].pos();
             pivot(&mut p[i..i + 3], q, shoulder);
         }
     }
+    if weight > 0. {
+        brace::upper(p, frame, uphill_side, weight, c);
+    }
+    brace::scrape(p, c, feet, uphill_side)
 }
 
-fn legs(p: &mut Pose) {
+fn legs(p: &mut Pose, weight: f32) {
     // Intersect both legs' vertical reach intervals before compromising
     // either plant. Keep ankles below their hips so the knee pole is defined.
-    const REACH: f32 = 27.;
+    // Ease off full extension as the knees take the load.
+    let max_reach = 27. - weight;
     let mut lower: f32 = -12.;
     let mut upper: f32 = 12.;
     for (i, side) in [(1, 1.), (4, -1.)] {
         attach(p, i, 0, [0., 5. * side, -1.]);
         let [x, y, z] = sub(p[i + 2].pos(), p[i].pos());
         lower = lower.max(z + 5.);
-        upper = upper.min(z + (REACH * REACH - x * x - y * y).max(0.).sqrt());
+        upper = upper.min(z + (max_reach * max_reach - x * x - y * y).max(0.).sqrt());
     }
     let dz = 0f32.min(upper).max(lower).min(12.);
     p[0].p[2] += dz;
-    for i in [1, 4] {
+    for (i, side) in [(1, 1.), (4, -1.)] {
         p[i].p[2] += dz;
         // An impossible step or ledge releases the lower boot, never a link.
         let mut delta = sub(p[i + 2].pos(), p[i].pos());
         delta[2] = delta[2].min(-5.);
-        let reach = dot(delta, delta).sqrt().max(REACH);
-        let pos = add(p[i].pos(), scale(delta, REACH / reach));
+        let reach = dot(delta, delta).sqrt().max(max_reach);
+        let pos = add(p[i].pos(), scale(delta, max_reach / reach));
         p[i + 2] = Joint::new(p[i + 2].q, pos);
-        bend(p, i, 13.5, X);
+        bend(p, i, 13.5, [1., side * 0.42 * weight, 0.]);
     }
 }
 

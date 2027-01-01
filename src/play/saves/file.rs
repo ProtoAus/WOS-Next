@@ -11,7 +11,9 @@ use crate::{
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
+    os::unix::fs::MetadataExt,
     path::Path,
+    sync::{Arc, Mutex},
 };
 
 const MAGIC: &str = "WOS-NEXT-SAVE 1";
@@ -170,20 +172,51 @@ pub fn write(path: &Path, map: &str, h: &Head, line: &Line) -> Result<()> {
     out.extend(line.points.iter().flatten().flat_map(|x| x.to_le_bytes()));
     Ok(put(path, &out)?)
 }
-/// Which name its recording has, whatever map it is of. None: not a save.
-pub fn spare(path: &Path) -> Option<bool> {
-    let mut start = vec![];
-    let file = fs::File::open(path).ok()?;
-    file.take(HEAD).read_to_end(&mut start).ok()?;
-    let text = String::from_utf8_lossy(&start);
-    let mut lines = text.lines();
-    (lines.next()? == MAGIC).then(|| {
-        let head = lines.take_while(|l| !l.starts_with("line "));
-        head.into_iter().any(|l| l == "name b")
-    })
+// An atomic rename changes the inode. Include change time in case a removed
+// inode was reused. Never let a failed creation claim somebody else's save.
+#[derive(Clone, Copy, PartialEq)]
+struct Version(u64, u64, i64, i64);
+
+fn version(m: &fs::Metadata) -> Version {
+    Version(m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
 }
 
-fn parse(path: &Path, map: &str, whole: bool) -> Result<(Head, Line)> {
+#[derive(Clone, Copy)]
+struct Published {
+    version: Version,
+    slot: Option<bool>, // None for a pose-only save.
+}
+
+/// Jobs for one list entry share the last *published* slot, not the last
+/// request. Only the writer touches the mutex; the game just clones the handle.
+#[derive(Clone, Default)]
+pub struct Publication(Arc<Mutex<Option<Published>>>);
+
+impl Publication {
+    pub fn current(&self, path: &Path) -> Result<Option<bool>> {
+        let disk = match fs::symlink_metadata(path) {
+            Ok(m) => Some(version(&m)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let last = *self.0.lock().unwrap();
+        check(
+            disk == last.map(|p| p.version),
+            "save changed on disk; reopen the map",
+        )?;
+        Ok(last.and_then(|p| p.slot))
+    }
+
+    pub fn published(&self, path: &Path, h: &Head) -> Result<()> {
+        *self.0.lock().unwrap() = Some(Published {
+            version: version(&fs::symlink_metadata(path)?),
+            slot: h.tape.map(|_| h.spare),
+        });
+        Ok(())
+    }
+}
+
+fn parse(path: &Path, map: Option<&str>, whole: bool) -> Result<(Head, Line, Version)> {
     let info = fs::symlink_metadata(path)?;
     check(
         info.is_file() && info.len() <= HEAD + (BREAKS * 4 + (POINTS + 2) * 12) as u64,
@@ -192,6 +225,7 @@ fn parse(path: &Path, map: &str, whole: bool) -> Result<(Head, Line)> {
     let mut file = BufReader::new(fs::File::open(path)?);
     let mut h = Head::default();
     let mut named = false;
+    let mut slot = false;
     let mut used = 0;
     let mut text = String::new();
     let mut next = |text: &mut String, file: &mut BufReader<fs::File>| -> Result<()> {
@@ -211,9 +245,17 @@ fn parse(path: &Path, map: &str, whole: bool) -> Result<(Head, Line)> {
         match k {
             "map" => {
                 let (name, bytes) = v.split_once(' ').ok_or_else(bad)?;
-                check(name.eq_ignore_ascii_case(map), "save of another map")?;
+                check(
+                    map.is_none_or(|map| name.eq_ignore_ascii_case(map)),
+                    "save of another map",
+                )?;
                 h.map_bytes = bytes.parse()?;
                 named = true;
+            }
+            "name" => {
+                check(!slot && v == "b", "ambiguous recording name")?;
+                slot = true;
+                h.line(k, v)?;
             }
             "line" => {
                 let n = v
@@ -262,12 +304,28 @@ fn parse(path: &Path, map: &str, whole: bool) -> Result<(Head, Line)> {
             "bad line in save",
         )?;
     }
-    Ok((h, line))
+    Ok((h, line, version(&file.get_ref().metadata()?)))
 }
 
+pub fn open(path: &Path, map: &str) -> Result<(Head, Publication)> {
+    let (h, _, v) = parse(path, Some(map), false)?;
+    let last = Some(Published {
+        version: v,
+        slot: h.tape.map(|_| h.spare),
+    });
+    Ok((h, Publication(Arc::new(Mutex::new(last)))))
+}
+
+/// Cleanup must interpret the header just like loading, including pose-only saves.
+pub fn recording(path: &Path) -> Result<Option<bool>> {
+    let h = parse(path, None, false)?.0;
+    Ok(h.tape.map(|_| h.spare))
+}
+
+#[cfg(test)]
 pub fn head(path: &Path, map: &str) -> Result<Head> {
-    Ok(parse(path, map, false)?.0)
+    Ok(parse(path, Some(map), false)?.0)
 }
 pub fn line(path: &Path, map: &str) -> Result<Line> {
-    Ok(parse(path, map, true)?.1)
+    Ok(parse(path, Some(map), true)?.1)
 }

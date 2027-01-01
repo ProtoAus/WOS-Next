@@ -86,6 +86,25 @@ pub fn maps() -> PathBuf {
     Path::new(root()).join("maps")
 }
 
+/// A developer checkout may read the adjacent legacy installation. Never
+/// write downloads there or create a maps/ that would hide that installation.
+pub fn install_maps() -> PathBuf {
+    if root() == "." {
+        "maps".into()
+    } else {
+        "cache/maps".into()
+    }
+}
+
+pub fn course_maps(id: &str) -> PathBuf {
+    let base = maps();
+    if root() != "." && !base.join(format!("zones/local/{id}.json")).exists() {
+        install_maps()
+    } else {
+        base
+    }
+}
+
 pub fn screenshots() -> &'static str {
     if portable() { "screenshots" } else { "shots" }
 }

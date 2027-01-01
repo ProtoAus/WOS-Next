@@ -6,7 +6,7 @@ use super::{
         board::File as Listed,
         saves::{
             self, Line,
-            file::{self as save, Head},
+            file::{self as save, Head, Publication},
         },
     },
     data::{self, Piece},
@@ -29,8 +29,8 @@ pub enum Job {
     /// A run for the leaderboard. Without a folder it stays in memory.
     Keep(Run, Option<PathBuf>),
     Save(Box<ToSave>),
-    /// Saves of this folder, by number and which name their recording has.
-    Forget(PathBuf, Vec<(u32, bool)>),
+    /// Resolve each recording after any earlier jobs for this entry.
+    Forget(PathBuf, Vec<(u32, Publication)>),
     Remove(PathBuf),
     /// The run under way, in case the game crashes. None: it is over.
     Live(Option<Run>, PathBuf),
@@ -39,6 +39,8 @@ pub enum Job {
     /// Pieces in this folder that belong to nothing: an earlier game was ended
     /// while it wrote.
     Sweep(PathBuf),
+    /// Also remove old orphaned save recordings under the save directory lock.
+    SweepSaves(PathBuf),
 }
 
 /// A save on its way to the disk. There it is whole or not at all.
@@ -51,14 +53,13 @@ pub struct ToSave {
     pub head: Head,
     pub line: Line,
     pub run: Option<Run>,
-    /// Written over an older one, whose recording had this name.
-    pub over: Option<bool>,
+    pub publication: Publication,
 }
 
 /// What became of a job.
 pub enum Said {
     Kept(Box<Listed>),
-    Saved(u64, Result<(), String>),
+    Saved(u64, Result<bool, String>),
     Failed(String),
 }
 #[derive(Default)]
@@ -120,15 +121,25 @@ fn strays(dir: &Path) -> pack::Result<()> {
             continue;
         };
         let owner = saves::path(dir, id);
-        // One that cannot be read may still need it.
-        let needed = owner.exists() && save::spare(&owner).is_none_or(|s| s == spare);
-        if !needed && old(&e)? {
-            change(&e.path(), || remove(&e.path()))?;
+        if !old(&e)? {
+            continue;
         }
+        // Leave both slots alone if the save is unreadable or ambiguous.
+        match fs::symlink_metadata(&owner) {
+            Ok(_) if save::recording(&owner).is_ok_and(|slot| slot != Some(spare)) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => continue,
+        }
+        // A previous rename may have landed without its final sync.
+        file::settle(dir)?;
+        change(&e.path(), || remove(&e.path()))?;
     }
     Ok(())
 }
 fn sweep(dir: &Path) -> pack::Result<()> {
+    if !dir.join(PARTS).is_dir() {
+        return Ok(());
+    }
     let mut parts = vec![];
     for e in fs::read_dir(dir.join(PARTS))? {
         let e = e?;
@@ -157,49 +168,64 @@ fn change(path: &Path, act: impl FnOnce() -> Result<(), String>) -> Result<(), S
     Ok(())
 }
 
-/// The recording first, then the file that names it, and only then is anything
-/// of an older one taken away: whenever this stops, one of the two is whole.
-fn save(s: ToSave) -> Result<(), String> {
+/// Stage in A unless the published save still needs A.
+fn stage_on_b(has_tape: bool, live_b: bool) -> bool {
+    has_tape && !live_b
+}
+
+/// Choose a slot here, not when the game queues the job: a previous job
+/// could have failed either side of the rename, even if it reported an error.
+fn save(mut s: ToSave) -> pack::Result<bool> {
+    fs::create_dir_all(&s.dir)?;
+    let _lock = own(&s.dir)?;
     let path = saves::path(&s.dir, s.id);
-    let tape = saves::tape_path(&s.dir, s.id, s.head.spare);
-    let write = || -> pack::Result<()> {
-        pack::check(s.over.is_some() || !path.exists(), "file name is taken")?;
-        if let Some(run) = &s.run {
-            run.write(&tape)?;
-            let parts = s.dir.join(PARTS);
-            if parts.is_dir() {
-                file::settle(&parts)?;
-            }
+    let previous = s.publication.current(&path)?;
+    if let Some(run) = &s.run {
+        s.head.spare = stage_on_b(previous.is_some(), previous.unwrap_or(false));
+        let tape = saves::tape_path(&s.dir, s.id, s.head.spare);
+        if tape.try_exists()? {
+            // Retrying after a failed final sync: first make the observed
+            // header durable, then we can reuse the slot it no longer names.
             file::settle(&s.dir)?;
         }
-        save::write(&path, &s.map, &s.head, &s.line)?;
-        Ok(file::settle(&s.dir)?)
-    };
-    let done = write().map_err(|e| e.to_string());
-    let gone = match (&done, s.over) {
-        (Ok(()), Some(spare)) => saves::tape_path(&s.dir, s.id, spare),
-        (Err(_), _) if save::spare(&path) != Some(s.head.spare) => tape,
-        _ => return done,
-    };
-    // What is left behind takes room, nothing worse.
-    if let Err(e) = change(&gone, || remove(&gone)) {
-        eprintln!("{e}");
+        run.write(&tape)?;
+        let parts = s.dir.join(PARTS);
+        if parts.try_exists()? {
+            file::settle(&parts)?;
+        }
+        file::settle(&s.dir)?;
     }
-    done
+    save::write(&path, &s.map, &s.head, &s.line)?;
+    s.publication.published(&path, &s.head)?;
+    file::settle(&s.dir)?;
+    // On uncertain publication leave both names for the next sweep.
+    if let Some(spare) = previous {
+        let gone = saves::tape_path(&s.dir, s.id, spare);
+        if let Err(e) = change(&gone, || remove(&gone)) {
+            eprintln!("{e}");
+        }
+    }
+    Ok(s.head.spare)
 }
 /// First what names a recording, then the recordings, then their pieces: any
 /// number of saves for the cost of one.
-fn forget(dir: &Path, all: &[(u32, bool)]) -> Result<(), String> {
+fn forget(dir: &Path, all: &[(u32, Publication)]) -> pack::Result<()> {
+    let _lock = own(dir)?;
     let mut parts = vec![];
-    for (id, _) in all {
-        remove(&saves::path(dir, *id))?;
+    let mut tapes = vec![];
+    for (id, publication) in all {
+        let path = saves::path(dir, *id);
+        if let Some(spare) = publication.current(&path)? {
+            tapes.push(saves::tape_path(dir, *id, spare));
+        }
+        remove(&path)?;
     }
-    for (id, spare) in all {
-        let tape = saves::tape_path(dir, *id, *spare);
+    file::settle(dir)?;
+    for tape in tapes {
         parts.extend(Run::parts(&tape).unwrap_or_default());
         remove(&tape)?;
     }
-    release(dir, parts).map_err(|e| format!("{}: {e}", dir.display()))
+    release(dir, parts)
 }
 
 fn remove(path: &Path) -> Result<(), String> {
@@ -212,12 +238,33 @@ fn remove(path: &Path) -> Result<(), String> {
     }
 }
 
-/// This folder's run under way belongs to this game as long as the file lives:
-/// two games may play the same map. The system gives it back after a crash.
-pub fn own(dir: &Path) -> Result<File, String> {
+/// Held for the life of a live run, or for one mutation in the separate
+/// practice-saves folder. The system gives it back after a crash.
+pub struct Ownership(File);
+
+impl Drop for Ownership {
+    fn drop(&mut self) {
+        // A helper starting on another thread may still have a copy of this
+        // descriptor until exec. Closing our copy alone can block the next save.
+        let _ = self.0.unlock();
+    }
+}
+
+#[test]
+fn releasing_a_directory_does_not_wait_for_a_helper_to_exec() {
+    let dir = super::tests::Folder::new("writer-lock");
+    let owner = own(&dir.0).unwrap();
+    let inherited = owner.0.try_clone().unwrap();
+    assert!(own(&dir.0).is_err());
+    drop(owner);
+    let _next = own(&dir.0).unwrap();
+    drop(inherited);
+}
+
+pub fn own(dir: &Path) -> Result<Ownership, String> {
     let lock = File::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     match lock.try_lock() {
-        Ok(()) => Ok(lock),
+        Ok(()) => Ok(Ownership(lock)),
         Err(TryLockError::WouldBlock) => Err("another game plays this map".into()),
         Err(TryLockError::Error(e)) => Err(format!("{}: {e}", dir.display())),
     }
@@ -225,7 +272,7 @@ pub fn own(dir: &Path) -> Result<File, String> {
 /// The run under way, and whether it can be kept at all.
 #[derive(Default)]
 struct Live {
-    lock: Option<File>,
+    lock: Option<Ownership>,
     off: bool,
     /// Something else could not be written: this may be all there is of a run.
     only: bool,
@@ -270,11 +317,13 @@ impl Writer {
                         }
                         Job::Save(s) => {
                             let ticket = s.ticket;
-                            let done = save(*s);
+                            let done = save(*s).map_err(|e| e.to_string());
                             live.only |= done.is_err();
                             Some(Said::Saved(ticket, done))
                         }
-                        Job::Forget(dir, all) => forget(&dir, &all).err().map(Said::Failed),
+                        Job::Forget(dir, all) => forget(&dir, &all)
+                            .err()
+                            .map(|e| Said::Failed(format!("{}: {e}", dir.display()))),
                         Job::Remove(path) => {
                             let done = change(&path, || remove(&path));
                             done.err().map(Said::Failed)
@@ -286,12 +335,16 @@ impl Writer {
                             None
                         }
                         Job::Sweep(dir) => {
-                            let strays = dir.is_dir().then(|| strays(&dir));
-                            let pieces = dir.join(PARTS).is_dir().then(|| sweep(&dir));
-                            for done in strays.into_iter().chain(pieces) {
-                                if let Err(e) = done {
-                                    eprintln!("{}: {e}", dir.display());
-                                }
+                            // Don't contend with crash recovery's live-run lock.
+                            if let Err(e) = sweep(&dir) {
+                                eprintln!("{}: {e}", dir.display());
+                            }
+                            None
+                        }
+                        Job::SweepSaves(dir) => {
+                            let Ok(_lock) = own(&dir) else { continue };
+                            if let Err(e) = strays(&dir).and_then(|()| sweep(&dir)) {
+                                eprintln!("{}: {e}", dir.display());
                             }
                             None
                         }

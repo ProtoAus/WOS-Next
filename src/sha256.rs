@@ -24,10 +24,7 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
 }
 
 /// Same file checksum, without allocating a second copy of a long recording.
-pub(crate) fn read_exact(
-    mut input: impl std::io::Read,
-    length: usize,
-) -> std::io::Result<[u8; 32]> {
+pub fn read_exact(mut input: impl std::io::Read, length: usize) -> std::io::Result<[u8; 32]> {
     let mut state = START;
     let mut buf = [0; 16384];
     let mut left = length;

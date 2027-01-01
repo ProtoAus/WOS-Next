@@ -125,6 +125,9 @@ impl Studio {
             input.gear,
         );
         let mut sample = super::terrain::demonstrate(&mut pose, surface, t, input.gear & 1 != 0);
+        if !input.particles {
+            sample.skid = None;
+        }
         let mut light = aperture(t, 0);
         if controls.crash != self.replay {
             self.replay = controls.crash;
@@ -135,11 +138,9 @@ impl Studio {
         }
         let fallen = self.crash.apply(&mut pose, t, &mut light);
         let gear = if fallen { input.gear & 2 } else { input.gear };
-        let [_, _, w, h] = input.rect;
-        let mut unit = super::preview_scale(w, h);
-        if surface != 0 {
-            unit = unit.min(h / 92.);
-        }
+        let w = input.rect[2];
+        let (mut center, mut unit) = super::preview_frame(input.rect, gear, surface);
+        let mut yaw = input.yaw;
         if fallen {
             sample = Default::default();
             // Follow the fallen body in the viewer only. Never move a live
@@ -157,16 +158,41 @@ impl Studio {
                 j.p[0] -= s * centre;
                 j.p[1] -= c * centre;
             }
-        } else if gear & 1 != 0 {
-            unit = unit.min(w / 78.);
         }
-        let mut instance =
-            Instance::preview(input.rect, input.screen, input.yaw, unit, input.paint);
+        let palette = Palette::new(pose, gear);
+        if !fallen && matches!(surface, 2 | 3) {
+            // Look along the contacted arm from the outside of either bank.
+            // Keep manual rotation relative to this angle. Reframe the camera,
+            // not the joints: the grid, sparks and picking ray share its origin.
+            yaw += if surface == 2 { -16. } else { 62. };
+            let (s, c) = yaw.to_radians().sin_cos();
+            let mut lo = f32::MAX;
+            let mut hi = f32::MIN;
+            let mut include = |[x, y, _]: [f32; 3], radius| {
+                let u = s * x + c * y;
+                lo = lo.min(u - radius);
+                hi = hi.max(u + radius);
+            };
+            for j in pose {
+                include(j.pos(), 9.);
+            }
+            if gear & 1 != 0 {
+                include(palette.grip.transform(super::gear::TIP), 3.);
+            }
+            if gear & 2 != 0 {
+                include(palette.pack.pos(), 11.);
+            }
+            unit = unit.min((w - 24.) / (hi - lo + 5.));
+            center[0] += 0.5 * (lo + hi) * unit;
+            center[1] -= 8.5 * unit;
+        }
+        let mut instance = Instance::preview(center, input.screen, yaw, unit, input.paint);
         instance.pose(0, gear);
         instance.light(1., if controls.closed { 0. } else { light });
         Some(super::Preview {
             instance,
-            palette: Palette::new(pose, gear),
+            palette,
+            center,
             gear,
             rect: input.rect,
             mode: controls.mode,
@@ -188,6 +214,7 @@ pub struct PlayerMotion {
     gear: u8,
     final_pose: Pose,
     terrain: super::terrain::Tracker,
+    pub scrape: Option<rig::contact::Scrape>,
 }
 #[cfg(feature = "rooms")]
 impl PlayerMotion {
@@ -217,15 +244,15 @@ impl PlayerMotion {
             lean.clamp(-1., 1.),
             ghost.gear,
         );
-        if let Some(surf) = surf {
+        self.scrape = surf.and_then(|surf| {
             self.terrain.conform(
                 &mut self.final_pose,
                 ghost,
                 (s, instance.origin[3]),
                 t,
                 surf,
-            );
-        }
+            )
+        });
         self.final_pose
     }
 }

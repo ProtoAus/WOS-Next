@@ -309,6 +309,25 @@ fn long_stall_keeps_recent_input_and_caps_catch_up() {
 }
 
 #[test]
+fn clipped_hitch_can_owe_84_ticks_before_the_release_at_its_deadline() {
+    let (mut c, mut g) = preview();
+    let mut q = Input::new(0);
+    // 10 ms carried in + 250 ms at 5x = 84 ticks, not 83.
+    q.frame(10 * MS, &mut c, &mut g, false, |_, _| panic!());
+    c.run("host_timescale 5");
+    q.pending.push(sample(15, 2, "W", 0., 0.));
+    q.pending.push(sample(1000, 3, "W", 0., 0.));
+    let f = q.frame(1000 * MS, &mut c, &mut g, false, |_, c| {
+        assert!(c.down("+forward"));
+        true
+    });
+    assert_eq!(f.cut, Duration::from_millis(740));
+    assert_eq!(f.ticks, 84);
+    assert!(f.left.is_zero());
+    assert!(!c.down("+forward"));
+}
+
+#[test]
 fn time_scale_changes_only_future_ticks_and_quit_stops_commands() {
     let (mut c, mut g) = preview();
     c.run("bind w host_timescale 2");

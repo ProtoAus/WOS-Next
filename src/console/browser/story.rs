@@ -8,7 +8,7 @@ mod tests;
 
 use super::{Browser, Connection, Hit, Map, Rect, inside, part, row};
 use crate::play::{
-    board::week_start,
+    board::{in_window, week_start},
     record::{file::Time, now},
 };
 pub(super) use next::{History, history};
@@ -49,8 +49,7 @@ pub struct Mission {
 }
 impl Mission {
     pub fn active(&self, at: u64) -> bool {
-        self.window
-            .is_none_or(|(from, to)| (from..to).contains(&at))
+        self.window.is_none_or(|(from, to)| in_window(at, from, to))
     }
 }
 pub struct Chapter {
@@ -196,7 +195,7 @@ impl Browser {
             .ok()
             .map(|i| &self.maps[i])
     }
-    pub fn mission_map(&self) -> Result<&Map, &'static str> {
+    pub(super) fn mission_target(&self) -> Result<&Map, &'static str> {
         let book = self.book();
         let m = book.mission().ok_or("No mission")?;
         if m.map.is_empty() {
@@ -213,10 +212,14 @@ impl Browser {
         }
         // Public data is not a launch command. Resolve the exact map against
         // the local catalogue. Free play can preview a WOS main, not a bonus.
-        let map = self
-            .course_map(m)
-            .filter(|m| m.installed)
-            .ok_or("Not installed")?;
+        self.course_map(m).ok_or("Not installed")
+    }
+    pub fn mission_map(&self) -> Result<&Map, &'static str> {
+        let map = self.mission_target()?;
+        if !map.installed {
+            return Err("Not installed");
+        }
+        let m = self.book().mission().unwrap();
         if !(map.timed.contains(&(m.track, 0)) || self.story.wos && m.track == 0) {
             return Err("Timer unavailable");
         }

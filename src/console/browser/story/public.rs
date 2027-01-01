@@ -70,6 +70,15 @@ pub(crate) struct Snapshot {
     pub revision: String,
     pub pending: bool,
 }
+
+// `at` dates the ladder computation, not the independently resolved mark.
+// Protect a *resolved* rider on the other tab before clearing it. An empty
+// tab must not hold up the first link. Ties allow changes within one second.
+#[cfg(feature = "menu-web")]
+fn fresh(incoming: u64, here: u64, other: u64, changed: bool, resolved: bool) -> bool {
+    incoming >= here && (!changed || !resolved || incoming >= other)
+}
+
 #[cfg(feature = "menu-web")]
 impl Public {
     pub(crate) fn request(&self, index: usize, now: Instant) -> Option<Request> {
@@ -93,25 +102,30 @@ impl Public {
             return;
         }
         let i = req.index;
-        // A freshly resolved mark is shared by both ladders. Don't briefly
-        // show the previous identity when switching pages, or leave an
-        // unlinked tab sleeping through the successful link on the other.
         let other = 1 - i;
-        if let Ok(s) = &result
-            && s.at >= self.sync[i].at
-            && req.profile.len() == 8
-            && self.sync[other].who != s.who
-        {
-            self.books[other] = Book::default();
-            self.sync[other] = Sync::default();
-            self.status[other].clear();
-        }
-        let sync = &mut self.sync[i];
-        let old = &mut self.books[i];
+        let sibling = &self.sync[other];
+        let resolved = !sibling.who.is_empty();
+        let changed = req.profile.len() == 8 && result.as_ref().is_ok_and(|s| sibling.who != s.who);
         let status = match result {
             Err(_) => "WOS unavailable. Retrying...",
-            Ok(s) if s.at < sync.at => "Waiting for newer results...",
+            Ok(s) if !fresh(s.at, self.sync[i].at, sibling.at, changed, resolved) => {
+                "Waiting for newer results..."
+            }
             Ok(mut s) => {
+                // Only an admitted snapshot may invalidate the sibling tab.
+                // Also wake it immediately on a first link or a real relink.
+                if changed {
+                    self.books[other] = Book::default();
+                    self.sync[other] = Sync::default();
+                    self.status[other].clear();
+                }
+                let sync = &mut self.sync[i];
+                let old = &mut self.books[i];
+                if !s.who.is_empty() && s.who != sync.who {
+                    // A still-computing new profile shouldn't inherit the
+                    // unresolved mark's (possibly 32 second) retry delay.
+                    sync.retries = 0;
+                }
                 let status = if s.pending {
                     "Updating results..."
                 } else if !req.profile.is_empty() && s.who.is_empty() {
@@ -138,6 +152,7 @@ impl Public {
             }
         };
         self.status[i] = status.into();
+        let sync = &mut self.sync[i];
         let delay = if status.is_empty() {
             sync.retries = 0;
             // A newly linked public directory may show a real player before

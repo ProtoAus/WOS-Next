@@ -1,0 +1,42 @@
+# Optional Rattle checks
+
+The game and Cargo tests don't require Rattle. This is a developer check for a few small decisions where both accepting a bad change **and** rejecting a good one matter. Run the ordinary Rust regressions first:
+
+```sh
+cargo test --offline --locked --features menu-web --bin wosnext 'browser::story::tests'
+```
+
+## Story Mode and Events
+
+`story.py` reads the actual `fresh` and `updated_total` signatures and expressions from `src/console/browser/story/` on every run. It makes them public to the checker and adds totality and contract clauses. If you change a function's shape, review its extraction and controls. The checker tests the two expressions under Rattle's semantics, **not** arbitrary Rust, compiled game code, HTTP ordering or the whole update path.
+
+* `fresh` assumes a positive ladder timestamp, as required by the wire decoder. Each tab protects its own accepted time. An account change that would clear a resolved rider on the other tab must also be at least as recent as that tab. Equal times work. An unlinked tab must not hold back the first confirmed identity. `at` is a score calculation time, not a version number for an account link.
+* `updated_total` assumes a local book of at most six missions, at most three trophies each, with an existing medal already included in the total and a new medal no worse than it. It proves the total changes by exactly the difference, never decreases, and stays constant on an equal medal. Rust tests exercise those assumptions with real catalogue cuts, duplicate finishes and bonus routes.
+* We also require explicit counterexamples for four intentional regressions: the old cross-tab overwrite, blocking first link, rejecting ties and double-counting medals. The preview prover can prove the `usize` rule but doesn't certify a `usize` counterexample with an abstract pointer width. A **separate** paired `u32` version checks that negative control; it doesn't replace the production-width proof. A timeout, parser failure, unsupported proof or missing witness is not a passing negative control.
+
+## Weekly events
+
+`events.py` checks the exact Rust `in_window` expression. It accepts the first instant of an event, rejects its end and rejects every instant outside it. It also requires a counterexample for each off-by-one error. Live mission results, run history and recording cleanup use the same decision. The proof does not cover filesystem changes or determine when a week begins. The Rust regression `weekly_winners_survive_cleanup_even_outside_the_all_time_top_ten` exercises real cleanup selection across Monday 00:00 UTC for mains and bonuses.
+
+## Practice saves and input timing
+
+See [Practice saves and the input clock](SAVES.md) for the `saves` and `clock` suites, including the native retry and hitch regressions.
+
+## Running the checker
+
+Use Linux x86-64, Python 3.12+, `nice`, `bwrap` (Bubblewrap with user namespaces), a writable temporary directory and these exact local inputs. The script does not download or install anything. Do not run an unknown compiler or bypass the pins. The inputs and upstream licenses are separate from the game.
+
+* Rattle preview [source revision 3237c149](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56), [source tar.gz](https://codeload.github.com/anthropics/rattle/tar.gz/3237c1496bb7566637d2bacf51c67d8c984d4e56) (leave compressed).
+* [Third-party x86-64 Linux preview archive](https://github.com/aarondcarr/rattle-automata/releases/download/build-3237c1496/rattle-3237c1496-x86_64-linux.tar.gz), SHA-256 `b789cff3596df023e9e2111917d9581af5771f19610c300db3619bec0fd88441`. Check the archive before extracting `rattle` and `notices` into a disposable tools directory. Use only if you trust this build; a matching digest alone doesn't establish that. `verify.py` pins the **executable**, compressed source and generated library manifest independently.
+
+From the repository root:
+
+```sh
+python3 -B verification/rattle/verify.py --rattle /path/to/rattle --source /path/to/source.tar.gz all
+```
+
+Use `all` for `story`, `events`, `saves` and `clock` together. Use a single suite name for a focused run (default `story`). Suites have separate case names and must each include both proofs and deliberate regressions. `PASS` means theorem and typing succeeded. `REJECT` means a bad variant produced a counterexample for its specified clause. Both are expected. A failed check returns a nonzero exit status.
+
+The runner checks the pinned logic once per invocation, asks Rattle for each expression's obligations, generates AnTT `grind_qf` proof terms and requires both theorem and typing success. The CLI runs without networking, in a disposable sandbox with the pinned sources and generated proofs read-only, not the repository or the player's files. This is a preview toolchain, not an independent audit of the checker or its trusted logic.
+
+Keep verification small. Add a Rust replay of every actionable counterexample, especially boundary inputs and positive controls. The runner accepts a suite module with `cases()` yielding `(unique_name, function_name, source, expected_failed_clause)` where the last field is `None` for a proof or a one-based postcondition number for a negative control.

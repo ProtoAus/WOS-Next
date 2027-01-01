@@ -304,16 +304,24 @@ void main(){
    if(has(2))a=surf_layer_edge(a,texture(modulation,uv).rg);
    base=mix(base,layer(secondLayer,st,p,N),a);
  }
-#ifndef SOLID
- if(base.a<flags.z)discard;
-#endif
 #ifdef HOLES
+ if(base.a<flags.z)discard;
  return;
+#endif
+ float opacity=params.w==0.?1.:base.a;
+#ifndef SOLID
+ if(flags.z<0.){
+   // Hardware alpha-to-coverage. Keep the material's threshold at half
+   // coverage and the edge about one pixel wide, even in a close-up.
+   float ref=-flags.z;
+   float width=min(max(fwidth(base.a),.25),2.*min(ref,1.-ref));
+   opacity=clamp(.5+(base.a-ref)/width,0.,1.);
+   if(opacity==0.)discard;
+ }else if(base.a<flags.z)discard;
 #endif
  if(has(256)){
    base.rgb=surf_detail(base.rgb,texture(detail,st*detailParams.x),detailParams.y,int(detailParams.z));
  }
- float opacity=params.w==0.?1.:base.a;
  if(has(16384)&&kind!=2 && vertexLight.y==0.)opacity*=vertexLight.x;
  base.rgb*=tint.rgb;
  vec3 light=vec3(1.);

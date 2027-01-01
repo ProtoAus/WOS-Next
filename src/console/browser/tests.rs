@@ -193,6 +193,76 @@ fn editions_live_catalogue() {
     }
 }
 #[test]
+fn headers_fit_titles_and_controls_at_every_scale() {
+    for screen in [
+        [720., 480.],
+        [800., 480.],
+        [1280., 800.],
+        [1366., 768.],
+        [1920., 1080.],
+        [3840., 2160.],
+    ] {
+        let l = Layout::new(screen, true, true, false);
+        let [_, y, _, height] = l.lab_toggle();
+        let [stage, panel] = l.fitting();
+        assert_eq!(stage[1], panel[1]);
+        let margin = y - panel[1];
+        assert!(margin >= 4. && (2. * margin + height - l.fitting_header()).abs() < 0.1);
+        assert!(l.fitting_header() + 13. * l.scale < panel[3] * 0.138);
+        assert!(l.filters[1] >= l.left[1] + l.header());
+        assert!(l.social_tabs[1] >= l.social[1] + l.header());
+        assert!(l.source[1] + l.source[3] <= l.board[1] + l.header());
+        let mut b = Browser::new(false);
+        b.go(4);
+        b.resize(screen);
+        let [card, button] = b.layout.placeholder();
+        assert!(inside(card, middle(button)));
+        assert_eq!(b.hit(middle(button)), Hit::Back);
+        assert_ne!(b.hit(middle(b.layout.play)), Hit::Back);
+    }
+}
+#[test]
+fn welcome_action_tracks_the_content_area_and_releases_to_live_maps() {
+    let mut b = catalogue();
+    for screen in [
+        [720., 480.],
+        [800., 480.],
+        [1024., 768.],
+        [1280., 800.],
+        [1920., 1080.],
+        [3440., 1440.],
+        [3840., 2160.],
+    ] {
+        b.resize(screen);
+        for status in [
+            Connection::Unavailable,
+            Connection::Disconnected,
+            Connection::Online,
+        ] {
+            b.presence(status, vec![]);
+            let l = &b.layout;
+            let [x, y, w, h] = l.play;
+            assert!(inside(l.welcome(), [x, y]) && inside(l.welcome(), [x + w, y + h]));
+            assert_eq!(
+                b.hit(middle(l.play)),
+                if status == Connection::Disconnected {
+                    Hit::Retry
+                } else {
+                    Hit::Back
+                }
+            );
+            for i in 0..PAGES.len() {
+                assert_eq!(b.hit(middle(part(l.nav, i, PAGES.len()))), Hit::Page(i));
+            }
+        }
+        b.presence(Connection::Online, vec![rider("Azure", "surf_001")]);
+        assert!(b.selected().is_some());
+        assert!(inside(b.layout.detail, middle(b.layout.play)));
+        assert_eq!(b.hit(middle(b.layout.play)), Hit::Load);
+        b.presence(Connection::Online, vec![]);
+    }
+}
+#[test]
 fn lobby_first_filters_and_exact_target() {
     let mut b = catalogue();
     assert_eq!(b.page, 0);

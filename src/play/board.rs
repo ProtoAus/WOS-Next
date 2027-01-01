@@ -152,8 +152,18 @@ pub fn week_start(at: u64) -> u64 {
     at.saturating_sub(MONDAY) / WEEK * WEEK + MONDAY
 }
 
+/// The same half-open window governs live finishes, history and pruning.
+/// At the Monday boundary a run belongs only to the new event.
+pub fn in_window(at: u64, start: u64, end: u64) -> bool {
+    start <= at && at < end
+}
+
 /// What may go: neither among the best of anything nor new.
 fn surplus(files: &[File]) -> Vec<usize> {
+    surplus_at(files, super::record::now())
+}
+
+fn surplus_at(files: &[File], now: u64) -> Vec<usize> {
     if files.len() <= NEWEST {
         return vec![];
     }
@@ -167,7 +177,7 @@ fn surplus(files: &[File]) -> Vec<usize> {
         .collect::<Vec<_>>();
     legs.sort_unstable();
     legs.dedup();
-    let week = week_start(super::record::now());
+    let week = week_start(now);
     for leg in legs {
         for kind in [Kind::Clean, Kind::Segmented] {
             let ranked = rows(files, leg, kind);
@@ -176,7 +186,7 @@ fn surplus(files: &[File]) -> Vec<usize> {
                 && leg.1 == 0
                 && let Some(r) = ranked
                     .iter()
-                    .find(|r| (week..week + WEEK).contains(&r.time.at))
+                    .find(|r| in_window(r.time.at, week, week + WEEK))
             {
                 keep[r.file] = true;
             }

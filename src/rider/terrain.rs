@@ -25,6 +25,8 @@ fn floor(z: f32) -> Plane {
 #[derive(Default, Clone, Copy)]
 pub struct Guide {
     pub label: &'static str,
+    pub skid: Option<super::Skid>,
+    pub time: f32,
     pub feet: [Option<Plane>; 2],
 }
 
@@ -44,14 +46,18 @@ pub fn demonstrate(p: &mut Pose, surface: usize, t: f32, carry: bool) -> Guide {
         }
         2 | 3 => {
             let side = if surface == 2 { 1. } else { -1. };
-            let angle = 0.92 + 0.12 * (t * 1.5).sin();
+            let angle = 1.02 + 0.09 * (t * 1.5).sin();
             c.ramp = 1.;
             c.side = side * 0.45;
             c.feet = [Some(Plane {
                 point: [0.; 3],
                 normal: [0., -side * angle.sin(), angle.cos()],
             }); 2];
-            if side > 0. { "Left edge" } else { "Right edge" }
+            if side > 0. {
+                "Left carve"
+            } else {
+                "Right carve"
+            }
         }
         4 => {
             let u = (t / 2.45).fract() * 1.5;
@@ -77,12 +83,15 @@ pub fn demonstrate(p: &mut Pose, surface: usize, t: f32, carry: bool) -> Guide {
         }
         _ => return Guide::default(),
     };
-    contact::apply(p, &c);
+    let skid =
+        contact::apply(p, &c).and_then(|marks| super::Skid::new(marks, [700., 0., 0.], 1., 0));
     for joint in p {
         joint.p[2] += lift;
     }
     Guide {
         label,
+        skid,
+        time: t,
         feet: c.feet,
     }
 }
@@ -144,7 +153,7 @@ impl Tracker {
         yaw: (f32, f32),
         t: f32,
         surf: &Surf,
-    ) {
+    ) -> Option<contact::Scrape> {
         let dt = self.last.map_or(0., |last| t - last);
         if !(0.0..0.24).contains(&dt) {
             *self = Self::default();
@@ -178,21 +187,40 @@ impl Tracker {
         let mut ramp = 0f32;
         let mut supported = false;
         for p in samples.iter().flatten() {
-            let slope = ((0.8 - p.normal[2]) / 0.18).clamp(0., 1.);
-            ramp = ramp.max(slope);
+            // Same boundary as the mover. A shallow surfable bank must
+            // reach a full plant too; the tracker handles the crossfade.
+            if p.normal[2] < 0.70 {
+                ramp = 1.;
+            }
             // Ignore the brief overlap on takeoff. A ramp has its own normal
             // speed; ascending along it is not a jump.
             supported |= dot(local(ghost.velocity), p.normal) < 140.;
         }
         self.state.carry = ghost.gear & 1 != 0;
-        self.update(
+        let marks = self.update(
             pose,
             samples,
             supported,
             ramp,
             [c * y - s * x, vz],
             if first { 0. } else { dt },
-        );
+        )?;
+        // The pose eases off a seam. Hot metal must not continue throwing
+        // sparks into empty space while that visual blend completes.
+        let on_face = |point| {
+            samples.iter().flatten().any(|p| {
+                p.normal[2] < 0.70
+                    && dot(p.normal, marks.normal) > 0.97
+                    && dot(p.normal, add(point, scale(p.point, -1.))).abs() < 1.25
+            })
+        };
+        if !supported || !on_face(marks.boot) {
+            return None;
+        }
+        Some(contact::Scrape {
+            hand: marks.hand.filter(|&v| on_face(v)),
+            ..marks
+        })
     }
 
     fn update(
@@ -203,7 +231,7 @@ impl Tracker {
         ramp: f32,
         [side, vz]: [f32; 2],
         dt: f32,
-    ) {
+    ) -> Option<contact::Scrape> {
         let mix = if dt == 0. { 1. } else { 1. - (-19. * dt).exp() };
         let state = &mut self.state;
         if supported {
@@ -244,6 +272,16 @@ impl Tracker {
             state.air = 0.;
         }
         state.ramp += ((if supported { ramp } else { 0. }) - state.ramp) * mix;
+        // Settle promptly even on short ramps instead of waiting for the
+        // asymptotic tail. Entering from air must still respect its weight.
+        if supported && ramp == 1. && state.ramp > 0.975 {
+            state.ramp = 1.;
+            if state.air < 0.025 {
+                state.air = 0.;
+            }
+        } else if state.ramp < 0.001 {
+            state.ramp = 0.;
+        }
         state.ramp = state.ramp.min(1. - state.air);
         state.ground = 1. - state.air - state.ramp;
         state.vertical += (vz - state.vertical) * mix;
@@ -254,7 +292,7 @@ impl Tracker {
         if state.landing < 0.001 {
             state.landing = 0.;
         }
-        contact::apply(pose, state);
+        contact::apply(pose, state)
     }
 }
 
@@ -272,6 +310,34 @@ mod tests {
         let phases =
             [0.3, 0.85, 1.4, 1.79].map(|t| demonstrate(&mut pose.clone(), 4, t, false).label);
         assert_eq!(phases, ["Launch", "Apex", "Descent", "Touchdown"]);
+    }
+    #[cfg(feature = "rooms")]
+    #[test]
+    fn a_short_bank_settles_then_releases() {
+        let mut track = Tracker::default();
+        let normal = [0., -0.8, 0.6];
+        let bank = Plane {
+            normal,
+            point: [0., 16., 0.],
+        };
+        let pose = rig::sample([0.; 3]);
+        let mut tick = |plane: Plane, ramp| {
+            track.update(
+                &mut pose.clone(),
+                [Some(plane); 2],
+                true,
+                ramp,
+                [0., 0.],
+                1. / 120.,
+            )
+        };
+        assert!(tick(floor(0.), 0.).is_none());
+        assert!(tick(bank, 1.).is_none());
+        for _ in 0..26 {
+            tick(bank, 1.);
+        }
+        assert!(tick(bank, 1.).unwrap().hand.is_some());
+        assert!(tick(floor(0.), 0.).is_none());
     }
     #[cfg(feature = "rooms")]
     #[test]

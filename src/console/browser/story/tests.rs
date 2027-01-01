@@ -208,23 +208,25 @@ fn tab_hits_drawer_and_text_do_not_fall_through_to_maps() {
 }
 
 #[cfg(feature = "menu-web")]
+fn reply(at: u64, pending: bool, who: &str, score: usize) -> Result<Snapshot, String> {
+    Ok(Snapshot {
+        at,
+        pending,
+        who: who.into(),
+        revision: "a".into(),
+        book: Book {
+            trophies: score,
+            player: who.into(),
+            ..Book::default()
+        },
+    })
+}
+
+#[cfg(feature = "menu-web")]
 #[test]
 fn first_link_retries_and_old_replies_cannot_win() {
     let mut p = Public::default();
     let t = Instant::now();
-    let reply = |at, pending, who: &str, score| {
-        Ok(Snapshot {
-            at,
-            pending,
-            who: who.into(),
-            revision: "a".into(),
-            book: Book {
-                trophies: score,
-                player: who.into(),
-                ..Book::default()
-            },
-        })
-    };
     let guest = p.request(0, t).unwrap();
     p.set("aaaaaaaa");
     p.accept(guest, reply(999, false, "", 0), t, 2);
@@ -248,6 +250,162 @@ fn first_link_retries_and_old_replies_cannot_win() {
     assert!(p.books[0].player.is_empty());
     assert!(p.request(0, linked).is_some());
     assert!(p.request(1, linked).is_some());
+}
+
+#[cfg(feature = "menu-web")]
+#[test]
+fn cross_tab_link_changes_protect_the_newer_rider() {
+    const A: &str = "aaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbb";
+    let now = Instant::now();
+    // Include Rattle's counterexample: Events at 1, Story at 2, Events
+    // never loaded. Exercise both directions with a single serial worker.
+    for other in [0, 1] {
+        let here = 1 - other;
+        for first in [1, 2, 3, 1_800_000_000, i64::MAX as u64] {
+            for at in [1, 2, 3, 1_800_000_000, i64::MAX as u64] {
+                for old in [A, B] {
+                    for who in ["", A, B] {
+                        let mut p = Public::default();
+                        p.set("1234abcd");
+                        p.accept(
+                            p.request(other, now).unwrap(),
+                            reply(first, false, old, 7),
+                            now,
+                            8,
+                        );
+                        let score = if who.is_empty() { 0 } else { 4 };
+                        p.accept(
+                            p.request(here, now).unwrap(),
+                            reply(at, false, who, score),
+                            now,
+                            8,
+                        );
+                        let (left, right) = (&p.books[other], &p.books[here]);
+                        if old == who {
+                            assert_eq!((left.trophies, right.trophies), (7, 4));
+                        } else if at < first {
+                            assert_eq!((left.trophies, right.trophies), (7, 0));
+                            assert_eq!(left.player, old);
+                            assert!(right.player.is_empty());
+                            assert!(p.request(here, now).is_none());
+                            let later = now + Duration::from_secs(2);
+                            let retry = p.request(here, later).unwrap();
+                            p.accept(retry, reply(first + 1, false, who, score), later, 8);
+                            assert!(p.books[other].player.is_empty());
+                            assert_eq!(p.books[here].player, who);
+                        } else {
+                            assert_eq!((left.trophies, right.trophies), (0, score));
+                            assert!(left.player.is_empty());
+                            assert_eq!(right.player, who);
+                            assert!(p.request(other, now).is_some());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "menu-web")]
+#[test]
+fn first_resolution_wakes_an_unlinked_tab_and_restarts_pending_backoff() {
+    for here in [0, 1] {
+        let other = 1 - here;
+        for pending in [false, true] {
+            let mut p = Public::default();
+            let mut now = Instant::now();
+            p.set("1234abcd");
+            for delay in [2, 4, 8, 16, 32] {
+                p.accept(
+                    p.request(here, now).unwrap(),
+                    reply(1, false, "", 0),
+                    now,
+                    8,
+                );
+                now += Duration::from_secs(delay);
+            }
+            p.accept(
+                p.request(other, now).unwrap(),
+                reply(2, false, "", 0),
+                now,
+                8,
+            );
+            assert!(p.request(other, now).is_none());
+            // A link is resolved separately from the ladder calculation.
+            // The unlinked other tab must not block the first valid profile.
+            let who = "aaaaaaaaaaaa";
+            let mut snapshot = reply(1, pending, who, 0).unwrap();
+            if !pending {
+                snapshot.book.player.clear();
+            }
+            p.accept(p.request(here, now).unwrap(), Ok(snapshot), now, 8);
+            assert!(p.request(other, now).is_some());
+            assert!(p.request(here, now).is_none());
+            let later = now + Duration::from_secs(2);
+            let retry = p
+                .request(here, later)
+                .expect("new link should retry in two seconds");
+            p.accept(retry, reply(3, false, who, 5), later, 8);
+            assert_eq!(p.books[here].trophies, 5);
+            assert!(p.status[here].is_empty());
+        }
+    }
+}
+
+#[test]
+fn local_trophies_count_each_best_medal_once_at_every_cut() {
+    let at = now();
+    let run = |ms: u64| clean(at, ms as f64 / 1000.);
+    for mut book in [next::story(), next::events(week_start(at))] {
+        // Use the actual catalogue cuts and routes, including event bonuses.
+        let goals: Vec<_> = book
+            .chapters
+            .iter()
+            .flat_map(|c| &c.levels)
+            .map(|m| {
+                (
+                    m.map.clone(),
+                    m.track,
+                    m.goals[1].under.unwrap(),
+                    m.goals[2].under.unwrap(),
+                )
+            })
+            .collect();
+        assert!(
+            goals.len() <= 6,
+            "update the trophy contract if the local ladder grows"
+        );
+        for (i, (map, track, silver, gold)) in goals.iter().enumerate() {
+            let mut finish = |ms, points, improved| {
+                let time = Time {
+                    leg: (*track, 0),
+                    ..run(ms)
+                };
+                assert_eq!(book.improve(map, time), improved);
+                assert_eq!(book.trophies, 3 * i + points);
+                assert_eq!(
+                    book.trophies,
+                    book.chapters
+                        .iter()
+                        .flat_map(|c| &c.levels)
+                        .map(|m| m.earned)
+                        .sum()
+                );
+                assert!(
+                    book.chapters
+                        .iter()
+                        .all(|c| c.locked == (book.trophies < c.bar))
+                );
+            };
+            finish(*silver, 1, true);
+            finish(silver - 1, 2, true);
+            finish(*gold, 2, true);
+            finish(gold - 1, 3, true);
+            finish(gold - 1, 3, false);
+            finish(*silver, 3, false);
+        }
+    }
 }
 
 #[test]

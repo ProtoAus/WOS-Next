@@ -11,8 +11,72 @@ impl Ui {
         if !p.lab {
             return;
         }
-        let begin = self.verts.len();
         let [x, y, w, h] = p.rect;
+        let clip = [x + 8., y + h * 0.12, w - 16., h * 0.80];
+        // Draw the support grid UNDER the model, not as an x-ray overlay.
+        // Its moving crossbars show the direction of travel even when still
+        // looking almost straight up the fall line. Pause freezes the grid.
+        let slope = p.sample.feet[0].filter(|f| f.normal[2] < 0.7);
+        if let Some(plane) = slope {
+            let [_, ny, nz] = plane.normal;
+            let at = |u: f32, v: f32| p.project([u, v * nz, -v * ny]);
+            let (a, b) = if ny < 0. { (-13., 53.) } else { (-53., 13.) };
+            let ink = |alpha| [0.33, 0.8, 0.92, alpha];
+            for i in -3..=3 {
+                let u = (i as f32 - (p.sample.time * 1.8).fract() + 0.5) * 8.;
+                self.stroke_in(
+                    [at(u, a), at(u, b)],
+                    1.4,
+                    ink(0.20 * (1. - (u / 28.).abs())),
+                    clip,
+                );
+            }
+            for i in 0..9 {
+                let v = a + (b - a) * i as f32 / 8.;
+                self.stroke_in([at(-24., v), at(24., v)], 1., ink(0.11), clip);
+            }
+        }
+        let begin = self.verts.len();
+        if p.mode == 0
+            && let Some(skid) = p.sample.skid
+        {
+            skid.emit(p.sample.time, |f| {
+                let [r, g, b] = f.rgb;
+                let tint = [r, g, b, f.alpha];
+                let a = p.project(f.a);
+                if f.a != f.b {
+                    self.stroke_in(
+                        [a, p.project(f.b)],
+                        (2. * p.unit * f.radius).clamp(1.25, 3.5),
+                        tint,
+                        clip,
+                    );
+                } else {
+                    let [cx, cy] = a;
+                    let radius = p.unit * f.radius;
+                    // Crop the UVs as well as the soft disc when it crosses
+                    // the edge of the viewer, never the neighbouring controls.
+                    let [x, y, w, h] = clip;
+                    let l = (cx - radius).max(x);
+                    let top = (cy - radius).max(y);
+                    let w = (cx + radius).min(x + w) - l;
+                    let h = (cy + radius).min(y + h) - top;
+                    if w > 0. && h > 0. {
+                        self.quad(
+                            [l, top, w, h],
+                            [
+                                (l - cx) / radius,
+                                (top - cy) / radius,
+                                w / radius,
+                                h / radius,
+                            ],
+                            tint,
+                            [5., 0., 0., 0.],
+                        );
+                    }
+                }
+            });
+        }
         let center = x + w * 0.5;
         let size = (h / 40.).clamp(12., 17.);
         let mut note = p.crash.unwrap_or(if p.sample.label.is_empty() {
@@ -24,6 +88,9 @@ impl Ui {
         // part of the robot and cannot intercept the surface picking ray.
         for (i, sample) in p.sample.feet.into_iter().enumerate() {
             let Some(plane) = sample else { continue };
+            if slope.is_some() && p.mode == 0 {
+                continue;
+            }
             let [x, y, _] = p.palette.body[[3, 6][i]].pos();
             let [_, ny, nz] = plane.normal;
             let at = [x, y, plane.point[2] - y * ny / nz];

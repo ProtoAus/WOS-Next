@@ -869,11 +869,10 @@ pub fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Names are on the disk as well after this, not only what is in the files.
 pub fn settle(dir: &Path) -> std::io::Result<()> {
     disk::step(dir)?;
-    // Where a folder cannot be opened, the system looks after that itself.
-    match fs::File::open(dir) {
-        Ok(dir) if cfg!(unix) => dir.sync_all(),
-        _ => Ok(()),
+    if cfg!(unix) {
+        fs::File::open(dir)?.sync_all()?;
     }
+    Ok(())
 }
 
 /// A test takes the disk away here: from some step on nothing works any more in

@@ -14,6 +14,7 @@ mod mounts;
 mod pace;
 mod pack;
 mod paths;
+mod photos;
 mod play;
 mod replay;
 mod rider;
@@ -125,6 +126,9 @@ fn run() -> Result<()> {
         128
     };
     check(cache_mib <= 512, "--texture-cache-mib expects 0..512")?;
+    if has("--photo-queue") {
+        return photos::run(&args, cache_mib << 20);
+    }
     if has("--materials") {
         let prefix = opt(&args, "--materials")
             .filter(|s| !s.starts_with('-'))
@@ -315,6 +319,9 @@ fn run() -> Result<()> {
     }
     if has("--help") {
         println!(
+            "4K map photography: --photo-queue [--menu-web] [--map NAME] [--list]  (see PHOTOS.md)"
+        );
+        println!(
             "Run without a map for Lobbies / Maps. See MENU.md for [MAP] --lobby DIR, [MAP] --lan-lobby DIR, --menu-web and --classic-menu. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --export-run RUN.run NEW.wosc [--stage N] | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
         );
         #[cfg(feature = "shadow")]
@@ -500,7 +507,14 @@ fn run() -> Result<()> {
         browser.story.storage(!has("--factory"));
         if directory {
             browser.status = console::browser::Connection::Connecting;
-            browser.start_map = selected.map(maps::name).transpose()?;
+            if let Some(raw) = selected {
+                match maps::name(raw) {
+                    Ok(name) => browser.start_map = Some(name),
+                    #[cfg(feature = "menu-web")]
+                    Err(_) if browser.request_hosted(raw) => (),
+                    Err(e) => return Err(e),
+                }
+            }
         }
         c.browser = Some(Box::new(browser));
     }

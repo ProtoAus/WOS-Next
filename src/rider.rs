@@ -9,9 +9,11 @@ pub mod gear;
 pub mod hit;
 mod playback;
 mod rig;
+mod skid;
 mod terrain;
 pub use crash::{Crashes, Debris};
 pub use playback::Studio;
+pub use skid::Skid;
 #[cfg(feature = "rooms")]
 mod world;
 use crate::scene::V;
@@ -87,12 +89,14 @@ pub struct Request {
     pub controls: Controls,
     pub now: f32,
     pub physics: bool,
+    pub particles: bool,
 }
 pub struct Preview {
     pub instance: Instance,
     pub palette: gear::Palette,
     pub gear: u8,
     pub rect: [f32; 4],
+    pub center: [f32; 2],
     pub mode: usize,
     pub lab: bool,
     pub crash: Option<&'static str>,
@@ -102,18 +106,18 @@ pub struct Preview {
 }
 impl Preview {
     pub fn project(&self, [x, y, z]: V) -> [f32; 2] {
-        let [u, v, w, h] = self.rect;
+        let [u, v] = self.center;
         let (s, c) = (self.instance.motion[3], self.instance.origin[3]);
         // Match the slight elevation of rider.vert, including its depth shear.
         [
-            u + 0.5 * w - (s * x + c * y) * self.unit,
-            v + 0.5 * h + (34. - z - (c * x - s * y) * 0.135) * self.unit,
+            u - (s * x + c * y) * self.unit,
+            v + (34. - z - (c * x - s * y) * 0.135) * self.unit,
         ]
     }
     pub fn ray(&self, at: [f32; 2]) -> (V, V) {
-        let [u, v, w, h] = self.rect;
-        let y = (u + 0.5 * w - at[0]) / self.unit;
-        let z = 34. + (v + 0.5 * h - at[1]) / self.unit;
+        let [u, v] = self.center;
+        let y = (u - at[0]) / self.unit;
+        let z = 34. + (v - at[1]) / self.unit;
         let (s, c) = (self.instance.motion[3], self.instance.origin[3]);
         (
             [-84. * c + y * s, 84. * s + y * c, z + 84. * 0.135],
@@ -173,8 +177,18 @@ pub fn cost(count: usize, near: u32, equipped: u32) -> (usize, usize) {
     )
 }
 
-pub fn preview_scale(w: f32, h: f32) -> f32 {
-    (w / 63.).min(h * 0.88 / 78.)
+/// Frame the 78-unit motion envelope between the header and the caption.
+/// Keep the camera steady through a stride; the floor shadow uses it too.
+pub fn preview_frame([x, y, w, h]: [f32; 4], gear: u8, surface: usize) -> ([f32; 2], f32) {
+    let width = if gear & 1 != 0 { 78. } else { 63. };
+    // Leave additional headroom for steps and the launch arc in the lab.
+    let height = match surface {
+        1 => 86.,
+        4 => 92.,
+        _ => 78.,
+    };
+    let unit = (w / width).min(h * 0.76 / height);
+    ([x + w * 0.5, y + h * 0.52], unit)
 }
 fn cycle(base: u32, t: f32) -> [f32; 3] {
     let at = t.rem_euclid(6.);
@@ -210,15 +224,10 @@ impl Instance {
         let byte = |x: f32| (255. * x.clamp(0., 1.)).round() as u32;
         self.paint[2] = (byte(alpha) | (byte(aperture) << 8)) as f32;
     }
-    fn preview(rect: [f32; 4], screen: [f32; 2], yaw: f32, scale: f32, paint: [u32; 2]) -> Self {
-        let [x, y, w, h] = rect;
+    fn preview([x, y]: [f32; 2], screen: [f32; 2], yaw: f32, scale: f32, paint: [u32; 2]) -> Self {
         let [sw, sh] = screen;
         let mut preview = Self::new(
-            [
-                (2. * x + w) / sw - 1.,
-                1. - (2. * y + h) / sh,
-                2. * scale / sw,
-            ],
+            [2. * x / sw - 1., 1. - 2. * y / sh, 2. * scale / sw],
             yaw.to_radians().sin_cos(),
             [0.; 3],
             paint,
@@ -332,6 +341,7 @@ mod tests {
                 gear: 3,
                 yaw,
                 physics: false,
+                particles: true,
             };
             for crash in [0, 1] {
                 req.controls.crash = crash;
@@ -347,6 +357,114 @@ mod tests {
                     }
                 }
                 req.now += 0.1;
+            }
+        }
+    }
+    fn shell(p: &Preview) -> impl Iterator<Item = V> {
+        ASSET[16..16 + 2480 * 12]
+            .as_chunks::<12>()
+            .0
+            .iter()
+            .map(|v| {
+                let local = std::array::from_fn(|i| {
+                    i16::from_le_bytes([v[2 * i], v[2 * i + 1]]) as f32 / 512.
+                });
+                p.palette.body[v[6] as usize].transform(local)
+            })
+    }
+    #[test]
+    fn rider_clears_the_header_and_caption_through_each_motion() {
+        for (screen, gear) in [([800., 480.], 0), ([1920., 1080.], 3)] {
+            let layout = crate::console::browser::layout::Layout::new(screen, false, false, false);
+            let rect = layout.fitting()[0];
+            let [_, y, _, h] = rect;
+            let top = y + layout.fitting_header() + h * 0.02;
+            let bottom = y + h * 0.92;
+            for stance in 0..STANCES.len() {
+                for surface in [0, 1, 4] {
+                    let mut studio = Studio::default();
+                    for tick in 0..26 {
+                        let p = studio
+                            .show(Some(Request {
+                                screen,
+                                rect,
+                                stance,
+                                gear,
+                                now: tick as f32 * 0.1,
+                                yaw: 157. + tick as f32 * 45.,
+                                paint: [0; 2],
+                                physics: false,
+                                particles: true,
+                                controls: Controls {
+                                    surface,
+                                    lab: surface != 0,
+                                    ..Default::default()
+                                },
+                            }))
+                            .unwrap();
+                        for point in shell(&p) {
+                            let v = p.project(point)[1];
+                            assert!(
+                                (top..bottom).contains(&v),
+                                "{screen:?} stance {stance} surface {surface} tick {tick}: {v} outside {top}..{bottom}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn ramp_preview_keeps_the_shell_and_contact_marks_in_the_card() {
+        for screen in [[800., 480.], [1280., 800.], [3840., 2160.]] {
+            let rect = crate::console::browser::layout::Layout::new(screen, false, false, false)
+                .fitting()[0];
+            let [x, y, w, h] = rect;
+            for surface in [2, 3] {
+                for gear in [0, 3] {
+                    let mut studio = Studio::default();
+                    for tick in 0..24 {
+                        let req = Request {
+                            screen,
+                            rect,
+                            now: tick as f32 * 0.1,
+                            yaw: 157. + 30. * tick as f32,
+                            paint: [0; 2],
+                            stance: 1,
+                            gear,
+                            physics: false,
+                            particles: true,
+                            controls: Controls {
+                                surface,
+                                lab: true,
+                                ..Default::default()
+                            },
+                        };
+                        let p = studio.show(Some(req)).unwrap();
+                        let check = |point| {
+                            let [u, v] = p.project(point);
+                            assert!(
+                                u > x && u < x + w && v > y + h * 0.105 && v < y + h * 0.94,
+                                "{screen:?} bank {surface} gear {gear} yaw {} at {u},{v}",
+                                req.yaw
+                            );
+                        };
+                        shell(&p).for_each(check);
+                        if gear & 1 != 0 {
+                            check(p.palette.grip.transform(gear::TIP));
+                        }
+                        let mut glows = 0;
+                        p.sample.skid.unwrap().emit(p.sample.time, |f| {
+                            // A streak starts at zero length at time zero.
+                            // Only the two hot cores count as contact marks.
+                            if f.a == f.b && f.alpha > 0.9 && f.radius > 1. {
+                                check(f.a);
+                                glows += 1;
+                            }
+                        });
+                        assert_eq!(glows, if gear & 1 == 0 { 2 } else { 1 });
+                    }
+                }
             }
         }
     }

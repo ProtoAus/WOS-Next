@@ -2,6 +2,8 @@
 
 A standalone surf game for Linux. Practise a route, race your best time or join friends on a private network. Bring your own trusted `.bsp` maps.
 
+For a resumable free-camera tour of your maps, run `./wosnext --photo-queue`. Click or press F9 to save a clean 3840×2160 PNG and load the next map. [Photo queue, review gallery and retakes](PHOTOS.md).
+
 ## Build on Linux
 
 Install Git, Rust with Cargo, Python 3, GCC, Make, binutils and `glslc`, plus the development packages for SDL3, FreeType, libzip, liblzma, zstd and zlib.

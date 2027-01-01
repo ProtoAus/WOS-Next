@@ -79,6 +79,39 @@ fn the_best_and_the_newest_stay_and_the_rest_may_go() {
 }
 
 #[test]
+fn weekly_winners_survive_cleanup_even_outside_the_all_time_top_ten() {
+    use super::{BEST, WEEK, surplus_at, week_start};
+    let monday = 1_800_230_400; // 18 January 2027, Monday 00:00 UTC
+    assert_eq!(week_start(monday), monday);
+    assert_eq!(week_start(monday - 1), monday - WEEK);
+    assert_eq!(week_start(monday + WEEK - 1), monday);
+    assert_eq!(week_start(monday + WEEK), monday + WEEK);
+    for track in [0, 2] {
+        let finish = |at, seconds| {
+            let mut r = run(at, seconds, Kind::Clean);
+            r.time.as_mut().unwrap().leg = (track, 0);
+            r.splits.clear();
+            r
+        };
+        let mut runs = (1..=BEST as u64)
+            .map(|i| finish(monday - i, i as f64))
+            .collect::<Vec<_>>();
+        let winner = runs.len();
+        runs.push(finish(monday, 50.));
+        runs.push(finish(monday + 1, 51.));
+        // An even faster run exactly at the upper bound belongs to next week.
+        let next = runs.len();
+        runs.push(finish(monday + WEEK, 40.));
+        for i in 1..=NEWEST as u64 {
+            runs.push(finish(monday + WEEK + i, 60. + i as f64));
+        }
+        let files = list(runs);
+        assert_eq!(surplus_at(&files, monday + WEEK - 1), [winner + 1, next]);
+        assert_eq!(surplus_at(&files, monday + WEEK), [winner, winner + 1]);
+    }
+}
+
+#[test]
 fn only_our_own_whole_files_are_read() {
     for (name, yes) in [
         ("179-main-9.120.run", true),

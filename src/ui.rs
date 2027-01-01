@@ -14,7 +14,9 @@ mod editor;
 mod inspector;
 mod keys;
 mod lines;
+pub(crate) mod marks;
 mod panels;
+mod photos;
 mod picker;
 pub(crate) mod place;
 mod saves;
@@ -542,6 +544,8 @@ impl Ui {
     ) {
         if let Some(browser) = c.front_browser() {
             let look = window::look(c);
+            // Only the backdrop animates. Keep the expensive list/text cache hot.
+            self.browser_background(browser, std::time::Instant::now());
             self.cached(
                 |ui| &mut ui.picker,
                 (browser.revision.wrapping_add(c.picker.revision), 0, look),

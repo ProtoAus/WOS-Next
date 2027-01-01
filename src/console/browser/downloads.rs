@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! One transfer independent of the thumbnail/leaderboard queue. A transfer
+//! may outlive its menu selection; a request to join or play never may.
+#[cfg(test)]
+mod tests;
+use super::{Browser, Connection, Map};
+use crate::maps::{
+    compat,
+    install::{Job, Offer},
+};
+
+#[derive(PartialEq, Eq)]
+struct MissionKey {
+    public: bool,
+    chapter: usize,
+    number: usize,
+    track: usize,
+    window: Option<(u64, u64)>,
+}
+#[derive(PartialEq, Eq)]
+struct Intent {
+    page: usize,
+    id: String,
+    offer: Offer,
+    player: Option<String>,
+    builds: Vec<[u8; 32]>,
+    mission: Option<MissionKey>,
+}
+pub(super) struct Transfer {
+    intent: Intent,
+    launch: bool,
+    job: Option<Job>,
+    label: String,
+    scanned: bool,
+}
+impl Browser {
+    /// The player supplied an exact map on the lobby command line. Resolve
+    /// against live offers only, never interpolate this argument into a URL.
+    pub fn request_hosted(&mut self, raw: &str) -> bool {
+        let id = raw.trim().to_ascii_lowercase();
+        let id = id.strip_suffix(".bsp").unwrap_or(&id);
+        if !self.web || !super::catalogue::valid(id) {
+            return false;
+        }
+        self.requested = Some(id.to_owned());
+        true
+    }
+    pub(super) fn requested_download(&mut self) {
+        if self.requested.is_none() {
+            return;
+        }
+        if self.status == Connection::Disconnected {
+            self.requested = None;
+            return;
+        }
+        if self.status != Connection::Online || !self.io.remote_ready {
+            return;
+        }
+        let id = self.requested.take().unwrap();
+        let Some(m) = self.maps.iter().find(|m| m.id == id && m.offer.is_some()) else {
+            self.note = format!("{id} is not available for download. Choose a map");
+            self.changed();
+            return;
+        };
+        self.picks.insert(m.family().to_owned(), m.is_css());
+        self.query = id.clone();
+        self.go(1);
+        if let Some(i) = self.visible.iter().position(|i| self.maps[*i].id == id) {
+            self.select(i);
+            if self.selected().is_some_and(|m| m.installed) {
+                self.start_map = Some(id);
+            } else {
+                self.request_download(false);
+            }
+        }
+        self.changed();
+    }
+    fn download_map(&self) -> Option<&Map> {
+        if !self.web || self.status == Connection::Disconnected || self.drawer() || self.looking {
+            return None;
+        }
+        if self.missions() {
+            if self.story.standings || self.story.editing {
+                return None;
+            }
+            let map = self.mission_target().ok()?;
+            let track = self.book().mission()?.track;
+            (compat::course(&map.id) || self.story.wos && track == 0).then_some(map)
+        } else if self.page < 2 {
+            self.selected()
+        } else {
+            None
+        }
+    }
+    fn downloadable(&self) -> Option<(&Map, &Offer)> {
+        let m = self.download_map()?;
+        // An installed free-play map remains playable. A timed mission can
+        // fetch its missing, engine-pinned zone document without replacing it.
+        if m.installed && !(self.missions() && m.timed.is_empty() && compat::course(&m.id)) {
+            return None;
+        }
+        Some((m, m.offer.as_ref()?))
+    }
+    fn intent(&self) -> Option<Intent> {
+        let m = self.download_map()?;
+        let mut builds = Vec::new();
+        let player = if self.page == 0 {
+            self.target.clone()
+        } else {
+            None
+        };
+        if self.page == 0 {
+            for peer in self.playing(m) {
+                if player.as_ref().is_none_or(|name| *name == peer.name)
+                    && !builds.contains(&peer.build)
+                {
+                    builds.push(peer.build);
+                }
+            }
+            if builds.is_empty() {
+                return None;
+            }
+            builds.sort_unstable();
+        }
+        let mission = if self.missions() {
+            let book = self.book();
+            let which = book.mission()?;
+            Some(MissionKey {
+                public: self.story.wos,
+                chapter: book.chapter,
+                number: which.number,
+                track: which.track,
+                window: which.window,
+            })
+        } else {
+            None
+        };
+        Some(Intent {
+            page: self.page,
+            id: m.id.clone(),
+            offer: m.offer.clone()?,
+            player,
+            builds,
+            mission,
+        })
+    }
+    pub fn download_button(&self) -> Option<String> {
+        let (map, offer) = self.downloadable()?;
+        if let Some(t) = &self.download {
+            return Some(if t.intent.id != map.id {
+                "Busy".into()
+            } else if t.job.is_some() {
+                "Cancel".into()
+            } else {
+                t.label.clone()
+            });
+        }
+        Some(if map.installed {
+            "Get timer".into()
+        } else if self.status == Connection::Online {
+            "Get & play".into()
+        } else {
+            format!("Get {} MiB", offer.mib())
+        })
+    }
+    pub fn download_hint(&self) -> Option<String> {
+        if let Some(t) = &self.download {
+            return Some(format!(
+                "{}   {}   /   {} MiB     F8  Cancel{}",
+                t.intent.id,
+                t.label,
+                t.intent.offer.mib(),
+                if t.launch { "     Play when ready" } else { "" }
+            ));
+        }
+        let (m, offer) = self.downloadable()?;
+        let size = if m.installed {
+            "timer".into()
+        } else {
+            format!("{} MiB", offer.mib())
+        };
+        Some(format!(
+            "Enter   Download {size} from World of Surf{}",
+            if self.status == Connection::Online {
+                " and play"
+            } else {
+                ""
+            }
+        ))
+    }
+    pub fn download_progress(&self) -> Option<f32> {
+        let t = self.download.as_ref()?;
+        (t.intent.id == self.downloadable()?.0.id).then(|| t.job.as_ref().map_or(1., Job::fraction))
+    }
+    pub(super) fn request_download(&mut self, click: bool) -> bool {
+        let Some((map, _)) = self.downloadable() else {
+            return false;
+        };
+        if let Some(t) = &self.download {
+            if click && t.intent.id == map.id {
+                self.cancel_download();
+            }
+            return true;
+        }
+        let Some(intent) = self.intent() else {
+            self.note = "Lobby changed. Choose a current racer".into();
+            self.changed();
+            return true;
+        };
+        match intent.offer.clone().start(intent.builds.clone()) {
+            Ok(job) => {
+                self.note.clear();
+                self.download = Some(Transfer {
+                    intent,
+                    launch: self.status == Connection::Online,
+                    job: Some(job),
+                    label: "Starting".into(),
+                    scanned: false,
+                });
+            }
+            Err(e) => self.note = e,
+        }
+        self.changed();
+        true
+    }
+    pub(super) fn disarm(&mut self) {
+        self.requested = None;
+        if let Some(t) = self.download.as_mut()
+            && t.launch
+        {
+            t.launch = false;
+            self.changed();
+        }
+    }
+    pub(super) fn check_intent(&mut self) {
+        if let Some(t) = self.download.as_ref()
+            && t.launch
+            && (self.status != Connection::Online || self.intent().as_ref() != Some(&t.intent))
+        {
+            self.disarm();
+        }
+    }
+    pub(super) fn cancel_download(&mut self) -> bool {
+        let Some(t) = self.download.as_ref() else {
+            return false;
+        };
+        if let Some(job) = &t.job {
+            job.cancel()
+        }
+        self.disarm();
+        true
+    }
+    pub(super) fn scanned_download(&mut self, ok: bool) {
+        // Disregard a reply to an older, already in-flight scan.
+        if !self.io.scan
+            && let Some(t) = &mut self.download
+            && t.job.is_none()
+        {
+            if ok {
+                t.scanned = true;
+            } else {
+                self.download = None;
+            }
+        }
+    }
+    pub(super) fn poll_download(&mut self, names: &mut Option<Vec<String>>) -> bool {
+        self.check_intent();
+        let Some(t) = &mut self.download else {
+            return false;
+        };
+        if let Some(job) = &mut t.job {
+            match job.poll() {
+                Some(Ok(())) => {
+                    *names = None;
+                    t.job = None;
+                    t.label = "Installed".into();
+                    self.io.scan = true;
+                    self.changed();
+                }
+                Some(Err(reason)) => {
+                    self.note = format!("{}: {reason}", t.intent.id);
+                    self.download = None;
+                    self.changed();
+                }
+                None => {
+                    let label = job.status();
+                    if label != t.label {
+                        t.label = label;
+                        self.changed();
+                    }
+                }
+            }
+            return false;
+        }
+        if !t.scanned {
+            return false;
+        }
+        let done = self.download.take().unwrap();
+        self.changed();
+        self.note = format!("Installed {}", done.intent.id);
+        // Re-enter the regular Play handler. It checks admission, active
+        // events, routes, player identity and room membership again.
+        done.launch && self.download_map().is_some_and(|m| m.installed)
+    }
+}

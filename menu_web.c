@@ -63,6 +63,48 @@ int menu_web_get(const char *url, uint8_t *data, size_t capacity, size_t *used,
   return (int)status;
 }
 
+// Stream one map-service hop. Never let curl follow a Location: Rust checks
+// the content-addressed object name before making a second, independent GET.
+int menu_map_get(const char *url, size_t limit, void *ctx,
+                 curl_write_callback write_chunk, curl_xferinfo_callback progress,
+                 char *redirect, size_t capacity) {
+  CURL *c = curl_easy_init();
+  if (!c)
+    return 0;
+  long status = 0;
+  if (!curl_easy_setopt(c, CURLOPT_URL, url) &&
+      !curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https") &&
+      !curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L) &&
+      !curl_easy_setopt(c, CURLOPT_PROXY, "") &&
+      !curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L) &&
+      !curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L) &&
+      !curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L) &&
+      !curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 6000L) &&
+      !curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1024L) &&
+      !curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 30L) &&
+      !curl_easy_setopt(c, CURLOPT_TIMEOUT, 900L) &&
+      !curl_easy_setopt(c, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)limit) &&
+      !curl_easy_setopt(c, CURLOPT_USERAGENT, "WOS-Next/1") &&
+      !curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write_chunk) &&
+      !curl_easy_setopt(c, CURLOPT_WRITEDATA, ctx) &&
+      !curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L) &&
+      !curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, progress) &&
+      !curl_easy_setopt(c, CURLOPT_XFERINFODATA, ctx) &&
+      curl_easy_perform(c) == CURLE_OK) {
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    if (status == 302) {
+      char *location = NULL;
+      if (curl_easy_getinfo(c, CURLINFO_REDIRECT_URL, &location) == CURLE_OK &&
+          location && strlen(location) < capacity)
+        memcpy(redirect, location, strlen(location) + 1);
+      else
+        status = 0;
+    }
+  }
+  curl_easy_cleanup(c);
+  return (int)status;
+}
+
 // Same layout as Page in src/menu_web.rs. Never expose the parser's pointers.
 struct Entry {
   uint32_t rank, ms;

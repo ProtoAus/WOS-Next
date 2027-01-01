@@ -176,6 +176,80 @@ fn carrier_is_not_permanent_velocity_and_restart_clears_it() {
     assert_eq!(p.pos[0], 0.);
 }
 
+#[cfg(feature = "rooms")]
+#[test]
+fn contacts_from_real_sweeps_emit_only_for_visible_sliding_riders() {
+    use crate::scene::{Frustum, Scene};
+    let camera = |x| {
+        Frustum::new(
+            [x, 0., 252.],
+            [1., 0., 0.],
+            [0., -1., 0.],
+            [0., 0., 1.],
+            1.,
+            1.6,
+            1280.,
+        )
+    };
+    let mut scene = Scene::menu();
+    for side in [-1., 1.] {
+        let top = 192. * side;
+        let map = course(
+            &[[
+                [-96., -96., 200. - top],
+                [96., -96., 200. + top],
+                [0., 96., 200.],
+            ]],
+            &[],
+        );
+        let mut ghost = surf_rooms::Ghost {
+            id: 1,
+            gear: 0,
+            pose: surf_rooms::Pose {
+                yaw: 90.,
+                feet: [0., 0., 232.],
+                ..Default::default()
+            },
+            segment: 1,
+            alpha: 1.,
+            paint: [0; 2],
+            velocity: [0., 560., 0.],
+            phase: 0.,
+        };
+        let mut t = 1.;
+        let mut draw = |mut g: surf_rooms::Ghost, eye, count| {
+            scene.effects.clear();
+            let ghosts = scene.room_ghosts(false, 0, 0.);
+            for i in 0..count {
+                g.id = i + 1;
+                g.segment = (t * 100.) as u64;
+                ghosts.push((ZERO, g));
+            }
+            scene.draw_trails(camera(eye), t, Some(&map));
+            t += 0.1;
+            assert!(
+                scene
+                    .effects
+                    .iter()
+                    .all(|v| v.pos.into_iter().all(f32::is_finite))
+            );
+            scene.effects.len() / 6
+        };
+        let sparks = draw(ghost, -240., 1);
+        assert!((13..=16).contains(&sparks), "{sparks} quads on side {side}");
+        assert!(draw(ghost, -240., 31) <= 8 * 16);
+        assert_eq!(draw(ghost, 200., 1), 0);
+        assert_eq!(draw(ghost, -1500., 1), 0);
+        ghost.gear = 1;
+        assert!((6..=9).contains(&draw(ghost, -240., 1)));
+        ghost.velocity = ZERO;
+        assert_eq!(draw(ghost, -240., 1), 0);
+        ghost.velocity = [0., 600., 0.];
+        ghost.pose.feet[2] += 40.;
+        assert_eq!(draw(ghost, -240., 1), 0);
+    }
+}
+
 #[test]
 fn steep_surface_reports_entry_velocity_and_continuous_ramp() {
     // z = 2*x + 200. Drop onto the raised corner of the full box.

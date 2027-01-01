@@ -140,7 +140,7 @@ impl Scene {
 }
 
 /// The batch's fixed upload size.
-const FULL: usize = (3 << 20) / size_of::<Vertex>();
+pub(super) const FULL: usize = (3 << 20) / size_of::<Vertex>();
 
 pub(super) struct Lines {
     eye: V,

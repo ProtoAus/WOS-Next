@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Native full-screen map menu. Discovery, room membership, and online
 //! rankings are distinct: no remote display name becomes a console action.
-mod catalogue;
+pub(crate) mod catalogue;
+#[cfg(feature = "menu-web")]
+mod downloads;
 mod editions;
 mod io;
 pub mod layout;
@@ -174,6 +176,10 @@ pub struct Browser {
     pub offset: usize,
     pub key: Option<io::Key>,
     pub web: bool,
+    #[cfg(feature = "menu-web")]
+    download: Option<downloads::Transfer>,
+    #[cfg(feature = "menu-web")]
+    requested: Option<String>,
     pub note: String,
     io: io::Assets,
     views: [View; 2],
@@ -228,6 +234,10 @@ impl Browser {
             offset: 0,
             key: None,
             web,
+            #[cfg(feature = "menu-web")]
+            download: None,
+            #[cfg(feature = "menu-web")]
+            requested: None,
             note: String::new(),
             io: io::Assets::new(web),
             views: [
@@ -254,7 +264,16 @@ impl Browser {
             gear: c.num("rider_gear") as u8,
             controls: self.controls,
             physics: cfg!(feature = "box3d"),
+            particles: c.on("r_drawparticles"),
         })
+    }
+    #[cfg(not(feature = "menu-web"))]
+    pub fn download_button(&self) -> Option<String> {
+        None
+    }
+    #[cfg(not(feature = "menu-web"))]
+    pub fn download_hint(&self) -> Option<String> {
+        None
     }
     pub fn loaded(&self) -> bool {
         self.io.loaded
@@ -265,8 +284,20 @@ impl Browser {
     pub fn avatar(&self, id: &String) -> Option<usize> {
         self.io.avatar(id)
     }
-    pub fn photo(&self, m: &Map) -> Option<(u32, u32)> {
-        self.io.photo(m.photo.as_deref()?)
+    /// The display, media requests and late-reply check use exactly the same map.
+    pub fn background(&self) -> Option<&Map> {
+        if self.missions() {
+            self.book()
+                .mission()
+                .and_then(|mission| self.course_map(mission))
+        } else if self.page < 2 {
+            self.selected()
+        } else {
+            None
+        }
+    }
+    pub fn photo(&self, now: Instant) -> Option<(f32, f32)> {
+        self.io.photo(self.photo_id()?, now)
     }
     pub fn board(&self) -> Option<&Result<io::Page, String>> {
         self.io.page(self.key.as_ref()?)
@@ -331,6 +362,9 @@ impl Browser {
         );
         if self.build_switch().is_some() {
             self.layout.with_editions();
+        }
+        if self.page == 0 && self.visible.is_empty() {
+            self.layout.play = self.layout.welcome_action();
         }
         self.keep_mission();
         self.first = self
@@ -541,6 +575,8 @@ impl Browser {
                 self.restore();
             }
         }
+        #[cfg(feature = "menu-web")]
+        self.check_intent();
         self.include_activity();
         self.filter_players();
         self.changed();
@@ -715,7 +751,12 @@ impl Browser {
             return Hit::Retry;
         }
         if self.page >= 2 || self.page == 0 && self.visible.is_empty() {
-            return if has(l.play) { Hit::Back } else { Hit::None };
+            let action = if self.page >= 2 {
+                l.placeholder()[1]
+            } else {
+                l.play
+            };
+            return if has(action) { Hit::Back } else { Hit::None };
         }
         if self.page == 1 {
             for i in 0..12 {
@@ -1121,12 +1162,22 @@ impl Console {
     }
     pub fn browser_frame(&mut self) {
         if self.front_browser().is_none() {
+            #[cfg(feature = "menu-web")]
+            if let Some(b) = self.browser.as_mut() {
+                b.disarm();
+            }
             return;
         }
         let screen = self.screen();
         if let Some(b) = self.browser.as_mut() {
             b.resize(screen);
-            b.service(Instant::now())
+            b.service(Instant::now());
+            #[cfg(feature = "menu-web")]
+            b.requested_download();
+            #[cfg(feature = "menu-web")]
+            if b.poll_download(&mut self.map_names) {
+                self.browser_action(Hit::Load);
+            }
         }
     }
     #[cfg(feature = "rooms")]
@@ -1141,6 +1192,14 @@ impl Console {
     }
     pub(super) fn browser_event(&mut self, e: &Event, key: &str) {
         let screen = self.screen();
+        #[cfg(feature = "menu-web")]
+        if matches!(e.kind, 2 | 4 | 6 | 8) {
+            let b = self.browser.as_mut().unwrap();
+            b.requested = None;
+            if e.kind == 2 && key == "f8" && b.cancel_download() {
+                return;
+            }
+        }
         if (e.kind == 2 || e.kind == 6) && self.picker.error.take().is_some() {
             self.picker.revision = self.picker.revision.wrapping_add(1);
         }
@@ -1160,6 +1219,8 @@ impl Console {
                 "f10" => return self.actions.push_back("quit".into()),
                 "f5" => {
                     let b = self.browser.as_mut().unwrap();
+                    #[cfg(feature = "menu-web")]
+                    b.disarm();
                     b.io.refresh(b.web);
                     b.story.refresh();
                     b.changed();
@@ -1174,7 +1235,19 @@ impl Console {
         }
         let b = self.browser.as_mut().unwrap();
         b.resize(screen);
-        match b.input(e, key, self.mouse) {
+        let hit = b.input(e, key, self.mouse);
+        #[cfg(feature = "menu-web")]
+        {
+            b.check_intent();
+            if hit == Hit::Load && b.request_download(e.kind == 6 && e.clicks == 1) {
+                return;
+            }
+        }
+        self.browser_action(hit);
+    }
+    fn browser_action(&mut self, hit: Hit) {
+        let b = self.browser.as_mut().unwrap();
+        match hit {
             action @ (Hit::Paint(..) | Hit::Model | Hit::Gear(_)) => {
                 let (key, value) = match action {
                     Hit::Gear(i) => ("rider_gear", i as u32),

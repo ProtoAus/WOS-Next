@@ -122,7 +122,7 @@ fn description(k: &str) -> &'static str {
         "r_lockpvs" => "Keep the current set of visible clusters.",
         "r_drawworld" => "Draw world and brush models.",
         "r_drawentities" => "Draw imported model props.",
-        "r_drawparticles" => "Draw smoke, fire and baked map particles.",
+        "r_drawparticles" => "Draw ramp sparks and dust, smoke, fire and baked map particles.",
         "noclip" => "Toggle free flight. Hold jump to bypass teleports.",
         "restart" | "kill" => "Return to spawn without reloading the level.",
         "mounts" => {

@@ -136,7 +136,7 @@ impl Scene {
 }
 
 // Read one RGB sample without decompressing the full sky into CPU memory.
-fn texel(data: &[u8], fmt: u32, w: usize, x: usize, y: usize) -> Option<[u8; 3]> {
+pub(super) fn texel(data: &[u8], fmt: u32, w: usize, x: usize, y: usize) -> Option<[u8; 3]> {
     if fmt == 0 {
         let p = 4 * (w * y + x);
         return data.get(p..p + 3)?.try_into().ok();

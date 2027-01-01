@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Maps and photos**: install eligible maps from the browser and use the [photo queue](PHOTOS.md) to capture clean 4K takes. The updated menu adds native icons and clearer rider controls.
+- **Rendering**: improved sky filtering, foliage edges with multisampling and rider effects on ramps.
+- **Weekly events**: finishes, saved times and recording cleanup now use the same Monday 00:00 UTC cutoff. Developers can check the event, profile, save and input rules together with the [optional Rattle runner](verification/rattle/README.md).
+
+- **Practice saves**: retrying a failed overwrite no longer risks pairing your last good save with the wrong recording. If another game changes that save, reopen the map before replacing or deleting it.
+
+- **Story Mode and Events**: an older public result can no longer clear a newer rider on the other tab. Newly linked profiles still waiting on scores retry after two seconds instead of inheriting a long delay.
+
 - **One map, two builds**: Maps groups linked Momentum and CS:S versions together. Momentum is selected by default unless only CS:S is installed. Switch beside Play or press Ctrl+Left / Ctrl+Right. Times and lobby joins still use the exact build.
 
 - **Story Mode and Events**: earn medals on the six timed courses and take on a new set of weekly challenges. Clean finishes count straight away, even while older times are loading. With `--menu-web` you can also view the original WOS ladders and public profiles. Those results stay separate from your Next times. See [Story Mode and Events](MENU.md#story-mode-and-events).

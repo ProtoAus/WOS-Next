@@ -35,13 +35,15 @@ enum Command {
     Tiles(Vec<Tile>),
     #[cfg(feature = "menu-web")]
     Catalogue,
+    #[cfg(feature = "menu-web")]
+    ArtIndex,
     Board(Key),
     Avatar(String),
     Photo(String),
 }
 #[cfg_attr(not(feature = "menu-web"), allow(dead_code))]
 enum Reply {
-    Scan(Result<Vec<Map>, String>),
+    Scan(Result<Vec<Map>, String>, bool),
     History(super::story::History),
     #[cfg(feature = "menu-web")]
     Ladder(
@@ -51,6 +53,8 @@ enum Reply {
     Tiles(Vec<(Tile, Option<Vec<u8>>)>),
     #[cfg(feature = "menu-web")]
     Catalogue(Result<Vec<u8>, String>),
+    #[cfg(feature = "menu-web")]
+    ArtIndex(Result<std::collections::BTreeMap<String, String>, String>),
     Board(Key, Answer),
     Avatar(String, Result<Vec<u8>, String>),
     Photo(String, Result<(u32, u32, Vec<u8>), String>),
@@ -60,6 +64,7 @@ fn fetch(cmd: Command) -> Reply {
     use crate::menu_web as web;
     match cmd {
         Command::Catalogue => Reply::Catalogue(web::catalogue()),
+        Command::ArtIndex => Reply::ArtIndex(web::photo_index()),
         Command::Ladder(req) => {
             let snapshot = web::story::fetch(&req);
             Reply::Ladder(req, snapshot)
@@ -118,7 +123,7 @@ impl Worker {
                                 online = data
                             }
                             atlas = catalogue::Atlas::default();
-                            Reply::Scan(catalogue::load(online.as_deref()))
+                            Reply::Scan(catalogue::load(online.as_deref()), online.is_some())
                         }
                         Command::History(week) => Reply::History(super::story::history(week)),
                         Command::Tiles(mut ids) => {
@@ -206,6 +211,15 @@ impl<T: PartialEq> Pool<T> {
     }
 }
 
+#[cfg(test)]
+mod background_tests;
+
+struct Photo {
+    id: String,
+    aspect: f32,
+    ready: Instant,
+}
+
 pub(super) struct Assets {
     disk: Option<Worker>,
     net: Option<Worker>,
@@ -214,10 +228,16 @@ pub(super) struct Assets {
     pub loaded: bool,
     tiles: Pool<Tile>,
     avatars: Pool<String>,
-    photo: Option<(String, u32, u32)>,
+    photo: Option<Photo>,
+    failed_photo: Option<String>,
+    photo_target: Option<String>,
+    #[cfg(feature = "menu-web")]
+    online_art: Option<std::collections::BTreeMap<String, String>>,
     pages: VecDeque<(Key, Instant, Answer)>,
     next_web: Instant,
     loaded_catalogue: bool,
+    #[cfg(feature = "menu-web")]
+    pub remote_ready: bool,
     pub settle: Instant,
     pub dirty: bool,
 }
@@ -233,9 +253,15 @@ impl Assets {
             tiles: Pool::new(),
             avatars: Pool::new(),
             photo: None,
+            failed_photo: None,
+            photo_target: None,
+            #[cfg(feature = "menu-web")]
+            online_art: None,
             pages: VecDeque::new(),
             next_web: now,
             loaded_catalogue: !web,
+            #[cfg(feature = "menu-web")]
+            remote_ready: false,
             settle: now,
             dirty: true,
         }
@@ -252,17 +278,22 @@ impl Assets {
     pub fn avatar(&self, handle: &String) -> Option<usize> {
         self.avatars.find(handle).map(|i| 128 + i)
     }
-    pub fn photo(&self, uuid: &str) -> Option<(u32, u32)> {
-        self.photo
-            .as_ref()
-            .filter(|(id, w, _)| id == uuid && *w > 0)
-            .map(|(_, w, h)| (*w, *h))
+    pub fn photo(&self, uuid: &str, now: Instant) -> Option<(f32, f32)> {
+        let image = self.photo.as_ref().filter(|p| p.id == uuid)?;
+        let elapsed = now.saturating_duration_since(image.ready).as_secs_f32();
+        let t = (elapsed / 0.32).min(1.);
+        Some((t * t * (3. - 2. * t), image.aspect))
     }
     pub fn refresh(&mut self, web: bool) {
         self.scan = true;
         self.loaded_catalogue = !web;
         self.pages.clear();
         self.photo = None;
+        self.failed_photo = None;
+        #[cfg(feature = "menu-web")]
+        {
+            self.online_art = None;
+        }
         self.avatars = Pool::new();
         self.dirty = true;
     }
@@ -270,6 +301,10 @@ impl Assets {
 impl Browser {
     pub(super) fn service(&mut self, now: Instant) {
         self.mission_clock(now);
+        if self.web && self.photo_id() != self.io.photo_target.as_deref() {
+            self.io.photo_target = self.photo_id().map(str::to_owned);
+            self.io.settle = now + Duration::from_millis(155);
+        }
         if self.io.disk.is_none() {
             self.io.disk = Worker::start(false);
             if self.io.disk.is_none() {
@@ -287,7 +322,9 @@ impl Browser {
         for reply in replies.into_iter().flatten() {
             let backoff = match &reply {
                 #[cfg(feature = "menu-web")]
-                Reply::Catalogue(Err(e)) | Reply::Ladder(_, Err(e)) => retry(e),
+                Reply::Catalogue(Err(e)) | Reply::Ladder(_, Err(e)) | Reply::ArtIndex(Err(e)) => {
+                    retry(e)
+                }
                 Reply::Board(_, Err(e)) | Reply::Avatar(_, Err(e)) | Reply::Photo(_, Err(e)) => {
                     retry(e)
                 }
@@ -296,11 +333,27 @@ impl Browser {
             match reply {
                 Reply::History(scan) => self.story.merge(scan),
                 #[cfg(feature = "menu-web")]
+                Reply::ArtIndex(result) => {
+                    if backoff.is_none() {
+                        self.io.online_art = Some(result.unwrap_or_default());
+                    }
+                }
+                #[cfg(feature = "menu-web")]
                 Reply::Ladder(req, result) => {
                     self.story.public.accept(req, result, now, self.layout.rows);
                     self.keep_mission();
                 }
-                Reply::Scan(result) => {
+                Reply::Scan(result, _online) => {
+                    #[cfg(feature = "menu-web")]
+                    {
+                        self.scanned_download(result.is_ok());
+                        if _online && !self.io.scan {
+                            self.io.remote_ready = result.is_ok();
+                            if result.is_err() {
+                                self.requested = None;
+                            }
+                        }
+                    }
                     self.io.loaded = true;
                     match result {
                         Ok(maps) => {
@@ -321,7 +374,10 @@ impl Browser {
                         self.io.catalogue = Some(bytes);
                         self.io.scan = true
                     }
-                    Err(_) => self.note = "Using local catalogue: directory unavailable".into(),
+                    Err(_) => {
+                        self.requested = None;
+                        self.note = "Using local catalogue: directory unavailable".into();
+                    }
                 },
                 Reply::Board(k, answer) => {
                     if self.key.as_ref() == Some(&k)
@@ -354,13 +410,17 @@ impl Browser {
                     }
                 }
                 Reply::Photo(id, result) => {
-                    if backoff.is_none()
-                        && self.selected().and_then(|m| m.photo.as_ref()) == Some(&id)
-                    {
-                        self.io.photo = Some(match result {
-                            Ok((w, h, bytes)) if upload(256, w, h, &bytes) => (id, w, h),
-                            _ => (id, 0, 0),
-                        });
+                    if backoff.is_none() && self.photo_id() == Some(&id) {
+                        match result {
+                            Ok((w, h, bytes)) if upload(256, w, h, &bytes) => {
+                                self.io.photo = Some(Photo {
+                                    id,
+                                    aspect: w as f32 / h as f32,
+                                    ready: Instant::now(),
+                                });
+                            }
+                            _ => self.io.failed_photo = Some(id),
+                        }
                     }
                 }
             }
@@ -386,13 +446,11 @@ impl Browser {
                 .take(self.layout.rows)
                 .filter(|_| self.missions())
                 .filter_map(|m| self.course_map(m));
-            for tile in missions
-                .chain(
-                    self.selected()
-                        .into_iter()
-                        .chain(self.visible_maps())
-                        .filter(|_| self.page < 2),
-                )
+            for tile in self
+                .background()
+                .into_iter()
+                .chain(missions)
+                .chain(self.visible_maps().filter(|_| self.page < 2))
                 .filter_map(|m| m.tile)
             {
                 if !self.io.tiles.contains(&tile) && !tiles.contains(&tile) {
@@ -437,6 +495,36 @@ impl Browser {
             self.io.next_web = now + Duration::from_secs(1);
         }
     }
+    pub(super) fn photo_id(&self) -> Option<&str> {
+        let m = self.background().filter(|m| m.public)?;
+        #[cfg(feature = "menu-web")]
+        if m.photo.is_none()
+            && let Some(index) = &self.io.online_art
+        {
+            return index
+                .get(&m.id)
+                .or_else(|| index.get(m.family()))
+                .map(String::as_str);
+        }
+        m.photo.as_deref()
+    }
+    fn photo_job(&self) -> Option<Command> {
+        #[cfg(feature = "menu-web")]
+        if self.io.online_art.is_none()
+            && self
+                .background()
+                .is_some_and(|m| m.public && m.photo.is_none() && m.tile.is_none())
+        {
+            return Some(Command::ArtIndex);
+        }
+        let uuid = self.photo_id()?;
+        if self.io.photo.as_ref().is_some_and(|p| p.id == uuid)
+            || self.io.failed_photo.as_deref() == Some(uuid)
+        {
+            return None;
+        }
+        Some(Command::Photo(uuid.to_owned()))
+    }
     fn web_job(&self, now: Instant) -> Option<Command> {
         if self.page >= 2 {
             #[cfg(feature = "menu-web")]
@@ -449,7 +537,10 @@ impl Browser {
             {
                 return Some(Command::Ladder(req));
             }
-            // Only visible portraits; no map leaderboard or photo downloads.
+            if let Some(photo) = self.photo_job() {
+                return Some(photo);
+            }
+            // Only visible portraits; no unrelated map leaderboard requests.
             if self.page == crate::rider::PAGE && self.drawer() || self.missions() && self.rail {
                 return self
                     .people
@@ -472,13 +563,8 @@ impl Browser {
         {
             return Some(Command::Board(k.clone()));
         }
-        if let Some(uuid) = self
-            .selected()
-            .filter(|m| m.public)
-            .and_then(|m| m.photo.as_ref())
-            && self.io.photo.as_ref().is_none_or(|(id, _, _)| id != uuid)
-        {
-            return Some(Command::Photo(uuid.clone()));
+        if let Some(photo) = self.photo_job() {
+            return Some(photo);
         }
         let missing = |id: &&String| !self.io.avatars.contains(id);
         if !self.roster

@@ -69,11 +69,16 @@ fn http_status(status: i32, retry: i64) -> Result<(), String> {
     }
 }
 
-fn get(url: &str, cap: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn init() -> Result<(), String> {
     static READY: OnceLock<bool> = OnceLock::new();
     if !READY.get_or_init(|| unsafe { menu_web_init() != 0 }) {
         return Err("HTTPS unavailable".into());
     }
+    Ok(())
+}
+
+fn get(url: &str, cap: usize) -> Result<Vec<u8>, String> {
+    init()?;
     let url = CString::new(url).map_err(|_| "Invalid URL")?;
     let mut data = vec![0; cap];
     let (mut used, mut retry) = (0, 0);
@@ -305,6 +310,31 @@ fn jpeg(data: &[u8], mut w: u32, mut h: u32) -> Result<(u32, u32, Vec<u8>), Stri
     }
     pixels.truncate((w * h * 4) as usize);
     Ok((w, h, pixels))
+}
+
+/// Optional public art index for portable installs without the legacy metadata.
+/// Art only: no map admission, edition associations or local DDS coordinates.
+pub fn photo_index() -> Result<std::collections::BTreeMap<String, String>, String> {
+    let raw = get(
+        "https://play.proto.bar/ftesurf/media/mapmeta.txt",
+        CATALOGUE_BYTES,
+    )?;
+    let text = std::str::from_utf8(&raw).map_err(|_| "Invalid map art index")?;
+    let mut lines = text.lines();
+    if lines.next() != Some("FTESURF-MAPMETA 1") {
+        return Err("Invalid map art index".into());
+    }
+    let mut photos = std::collections::BTreeMap::new();
+    for line in lines.take(32768).filter(|s| s.len() <= 1024) {
+        let mut f = line.split_ascii_whitespace();
+        if let (Some("meta"), Some(name), Some(id)) = (f.next(), f.next(), f.nth(6))
+            && name.len() <= 64
+            && uuid(id)
+        {
+            photos.insert(name.to_ascii_lowercase(), id.to_owned());
+        }
+    }
+    Ok(photos)
 }
 
 pub fn photo(id: &str) -> Result<(u32, u32, Vec<u8>), String> {

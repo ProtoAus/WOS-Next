@@ -277,6 +277,7 @@ pub(super) struct Trails {
     #[cfg(feature = "rooms")]
     probe_limit: f32,
     debris: Option<Box<crate::rider::Debris>>,
+    local_skid: Option<crate::rider::Skid>,
     #[cfg(feature = "rooms")]
     minimal: bool,
 }
@@ -307,6 +308,11 @@ impl Scene {
     pub fn configure_trails(&mut self, c: &Console, g: &mut Game, hud: bool) {
         self.configure_run(c, g, hud);
         let t = &mut self.trails;
+        t.local_skid = if g.player.boarding != 0 && c.on("r_drawparticles") {
+            crate::rider::Skid::local(g, c.num("rider_gear") as u8 & 1 != 0)
+        } else {
+            None
+        };
         let shown = hud
             && !g.watching()
             && c.on("cl_drawhud")
@@ -403,16 +409,26 @@ impl Scene {
     ) {
         let t = &mut self.trails;
         t.riders.clear();
+        if self.layers.particles
+            && let Some(local) = t.local_skid
+        {
+            super::skid::draw(&mut self.effects, camera, now, local);
+        }
         #[cfg(feature = "rooms")]
         {
             t.actors.retain(&t.ghosts);
+            let mut sparks = super::skid::Nearby::default();
             for &(rgb, ghost) in &t.ghosts {
                 if t.minimal {
                     draw_ghost(&mut self.effects, camera, rgb, ghost);
-                } else {
-                    queue_rider(&mut t.riders, &mut t.actors, camera, ghost, now, terrain);
+                } else if let Some((size, skid)) =
+                    queue_rider(&mut t.riders, &mut t.actors, camera, ghost, now, terrain)
+                    && self.layers.particles
+                {
+                    sparks.offer(size, skid);
                 }
             }
+            sparks.draw(&mut self.effects, camera, now);
             // A depth-tested normal, not a hitmarker that leaks through walls.
             if t.probe != 0 && !t.riders.instances.is_empty() {
                 let (eye, forward, _, _, _) = camera.axes();
@@ -490,16 +506,18 @@ pub(crate) fn queue_rider(
     g: surf_rooms::Ghost,
     t: f32,
     terrain: Option<&crate::play::surf::Surf>,
-) {
+) -> Option<(f32, crate::rider::Skid)> {
     let centre = add(g.pose.feet, [0., 0., 34.]);
     let b = Bound {
         centre,
         radius: 58.,
     };
     if !camera.shows(&b) {
-        return;
+        return None;
     }
-    actors.add(out, g, camera.size(&b, 68.) >= 48., t, terrain);
+    let size = camera.size(&b, 68.);
+    let skid = actors.add(out, g, size >= 48., t, terrain)?;
+    (size >= 76.).then_some((size, skid))
 }
 
 fn emit_wreck(

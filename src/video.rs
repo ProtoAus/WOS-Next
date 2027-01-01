@@ -188,6 +188,9 @@ unsafe extern "C" {
         fonts: *const Shader,
     ) -> i32;
     fn gpu_canvas(size: *mut u32);
+    fn gpu_photo_begin();
+    fn gpu_photo_canvas() -> i32;
+    fn gpu_photo_verify(path: *const c_char, preview: *const c_char) -> i32;
     fn gpu_wait_before_input() -> i32;
     fn gpu_follow_frames(on: i32);
     fn gpu_wait_done() -> i32;
@@ -380,12 +383,13 @@ impl Video {
                     GLYPHS as u32,
                     bitmap.as_mut_ptr(),
                     ATLAS_W,
-                    ATLAS_H,
+                    ATLAS_H - crate::ui::marks::HEIGHT,
                     fonts.as_ptr(),
                 )
             } != 0,
             "cannot rasterize the embedded WOS font atlas",
         )?;
+        crate::ui::marks::install(&mut bitmap);
         gpu.upload(
             s,
             Some(Texture {
@@ -396,6 +400,38 @@ impl Video {
             }),
         )?;
         Ok(gpu)
+    }
+    pub fn photo_begin(&mut self) {
+        // SAFETY: this thread owns the live SDL window throughout photo mode.
+        unsafe { gpu_photo_begin() };
+    }
+    pub fn photo_frame(
+        &mut self,
+        files: &Files,
+        scene: &mut Scene,
+        view: &View,
+        path: &str,
+        tile: &str,
+    ) -> Result<()> {
+        let master = CString::new(path)?;
+        let preview = CString::new(tile)?;
+        // SAFETY: the GPU thread owns the targets. Change culling, reflections
+        // and the render surface together; never enlarge a preview bitmap.
+        check(
+            unsafe { gpu_photo_canvas() } != 0,
+            "GPU could not allocate 4K targets",
+        )?;
+        self.size = [3840, 2160];
+        scene.forget_mirror();
+        let rendered = self.render(files, scene, view, &[], Some(path), None);
+        scene.forget_mirror();
+        self.canvas();
+        check(rendered?, "No visible window; restore it and retry")?;
+        // SAFETY: both paths remain live until synchronous verification ends.
+        check(
+            unsafe { gpu_photo_verify(master.as_ptr(), preview.as_ptr()) } != 0,
+            "4K PNG verification or thumbnail write failed",
+        )
     }
     pub fn canvas(&mut self) -> [f32; 2] {
         unsafe {

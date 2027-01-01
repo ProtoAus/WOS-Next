@@ -27,6 +27,8 @@ pub struct Map {
     /// Routes from the pinned timer document, never catalogue claims.
     pub timed: Vec<(usize, usize)>,
     pub public: bool,
+    #[cfg(feature = "menu-web")]
+    pub(crate) offer: Option<maps::install::Offer>,
     pub edition: Option<Edition>,
     pub(super) momentum: bool,
     pub(super) css: bool,
@@ -70,7 +72,7 @@ pub(super) fn file(path: &Path, cap: usize) -> Option<Vec<u8>> {
     }
     wosnext::bounded(path, cap).ok()
 }
-fn valid(name: &str) -> bool {
+pub(super) fn valid(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
             .bytes()
@@ -181,11 +183,18 @@ fn read_metadata(text: &str, entries: &mut Index, parents: &mut BTreeMap<String,
         m.tile = m.tile.filter(|t| keys.get(&t.page) == Some(&t.key));
     }
 }
-fn public_list(text: &str, entries: &mut Index, parents: &mut BTreeMap<String, String>) {
+fn public_list(
+    text: &str,
+    entries: &mut Index,
+    parents: &mut BTreeMap<String, String>,
+    _live: bool,
+) {
     let mut lines = text.lines();
     if lines.next() != Some("FTESURF-MAPDL 1") {
         return;
     }
+    #[cfg(feature = "menu-web")]
+    let mut seen = std::collections::BTreeSet::new();
     for line in lines.take(32768).filter(|s| s.len() <= 512) {
         let v: Vec<_> = line.split_ascii_whitespace().collect();
         // Current MAPDL v1 adds zoned, enabled, mode_enabled and an
@@ -202,6 +211,14 @@ fn public_list(text: &str, entries: &mut Index, parents: &mut BTreeMap<String, S
         let id = v[1].to_ascii_lowercase();
         let m = entries.entry(id.clone()).or_insert_with(|| Map::new(v[1]));
         m.public = true;
+        #[cfg(feature = "menu-web")]
+        if _live {
+            m.offer = if seen.insert(id.clone()) {
+                maps::install::Offer::from_row(&v)
+            } else {
+                None // Ambiguous slugs, including case-only collisions.
+            };
+        }
         m.momentum = v[3].contains(['m', 'b']);
         m.css = v[3].contains('k');
         if tier(v[4]) != 0 {
@@ -264,9 +281,11 @@ pub fn load(remote: Option<&[u8]>) -> Result<Vec<Map>, String> {
         read_metadata(&String::from_utf8_lossy(&data), &mut entries, &mut parents)
     }
     let local = file(&root.join("data/mapdl.txt"), 4 << 20);
-    for bytes in [local.as_deref(), remote].into_iter().flatten() {
-        if let Ok(text) = std::str::from_utf8(bytes) {
-            public_list(text, &mut entries, &mut parents)
+    for (live, bytes) in [(false, local.as_deref()), (true, remote)] {
+        if let Some(bytes) = bytes
+            && let Ok(text) = std::str::from_utf8(bytes)
+        {
+            public_list(text, &mut entries, &mut parents, live)
         }
     }
     inherit_art(&mut entries, &parents);
@@ -278,7 +297,7 @@ pub fn load(remote: Option<&[u8]>) -> Result<Vec<Map>, String> {
         m.installed = true;
         m.name = name;
         if maps::compat::course(&m.id)
-            && let Ok(course) = crate::course::Course::load(&paths::maps(), &m.id)
+            && let Ok(course) = crate::course::Course::load(&paths::course_maps(&m.id), &m.id)
         {
             m.timed = course.legs();
         }
@@ -402,6 +421,7 @@ mod tests {
             ),
             &mut e,
             &mut parents,
+            true,
         );
         for slug in ["surf_e", "surf_e_fix"] {
             e.insert(
@@ -439,6 +459,7 @@ mod tests {
             "FTESURF-MAPDL 1\ndl surf_b surf m 1 1 2026 0 1 0 surf_a\ndl bad;quit surf m 3 0 0 0 0 0",
             &mut e,
             &mut aliases,
+            true,
         );
         inherit_art(&mut e, &aliases);
         assert_eq!(e.len(), 2);
@@ -469,6 +490,20 @@ mod tests {
         );
         assert_eq!(entries["a"].podium[1][0].ms, 8000);
         assert!(entries["b"].podium[0].is_empty());
+    }
+    #[test]
+    #[cfg(feature = "menu-web")]
+    fn downloads_require_a_unique_live_entry() {
+        let mut e = Index::new();
+        let mut parents = BTreeMap::new();
+        let one = "FTESURF-MAPDL 1\ndl surf_a surf m 1 33 2026-01-01 0 0 0 - 0 1 1\n";
+        public_list(one, &mut e, &mut parents, false);
+        assert!(e["surf_a"].offer.is_none());
+        public_list(one, &mut e, &mut parents, true);
+        assert!(e["surf_a"].offer.is_some());
+        let two = format!("{one}dl Surf_A surf m 2 34 2026-01-01 0 0 0 - 0 1 1\n");
+        public_list(&two, &mut e, &mut parents, true);
+        assert!(e["surf_a"].offer.is_none());
     }
     #[test]
     fn atlas_bounds() {

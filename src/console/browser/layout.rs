@@ -163,11 +163,11 @@ impl Layout {
         let source = [dx + dw - inset - s(146.), board[1] + 4., s(146.), button];
         let close = [right - s(38.), (top - s(36.)) / 2., s(38.), s(36.)];
         let toggle = [close[0] - s(10.) - s(99.), close[1], s(99.), close[3]];
-        let start = pad + if w >= s(1140.) { s(194.) } else { 0. };
+        let start = pad + if w >= s(1140.) { s(223.) } else { 0. };
         let nav = [
             start,
             close[1],
-            (toggle[0] - start - gap).min(s(696.)),
+            (toggle[0] - start - gap).min(s(804.)),
             close[3],
         ];
         Self {
@@ -201,6 +201,25 @@ impl Layout {
             social_tabs,
             footer,
         }
+    }
+    pub fn welcome(&self) -> Rect {
+        let [x, y, _, h] = self.left;
+        let [right, _, w, _] = self.detail;
+        [x, y, right + w - x, h]
+    }
+    pub fn welcome_action(&self) -> Rect {
+        let [x, y, w, h] = self.welcome();
+        let s = self.scale;
+        [x + (w * 0.072).round(), y + h * 0.59, s * 197., s * 51.]
+    }
+    /// Standalone sections have no map banner. Keep their action in the
+    /// card instead of leaving it floating in the empty detail column.
+    pub fn placeholder(&self) -> [Rect; 2] {
+        let [x, y, w, _] = self.left;
+        let s = self.scale;
+        let panel = [x, y, w, 154. * s];
+        let button = [x + 14. * s, y + 94. * s, 150. * s, 40. * s];
+        [panel, button]
     }
     pub fn fitting(&self) -> [Rect; 2] {
         let [sw, sh] = self.screen;
@@ -236,9 +255,22 @@ impl Layout {
             4,
         )
     }
+    /// Header, including the title and any actions, in physical pixels.
+    pub fn header(&self) -> f32 {
+        (42. * self.scale).round()
+    }
+    pub fn fitting_header(&self) -> f32 {
+        (self.fitting()[1][3] * 0.105).round()
+    }
     pub fn lab_toggle(&self) -> Rect {
         let [x, y, w, h] = self.fitting()[1];
-        [x + w * 0.62, y + h * 0.033, w * 0.31, h * 0.074]
+        let height = (h * 0.072).round();
+        [
+            x + w * 0.62,
+            y + (self.fitting_header() - height) * 0.5,
+            w * 0.31,
+            height,
+        ]
     }
     pub fn lab_row(&self, row: usize, i: usize, n: usize) -> Rect {
         let [x, y, w, h] = self.fitting()[1];

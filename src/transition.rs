@@ -91,7 +91,8 @@ impl Start {
             .as_ref()
             .map(|_| "Free play: untimed, static collision. R returns to spawn.".to_owned());
         let course = if practice || live_anubis {
-            match Course::load(&crate::paths::maps(), level).and_then(|course| {
+            let courses = crate::paths::course_maps(level);
+            match Course::load(&courses, level).and_then(|course| {
                 course.validate_targets(&points)?;
                 check(
                     course.restart_target(0, 1).is_some(),
@@ -101,7 +102,7 @@ impl Start {
             }) {
                 Ok(course) => Some(course),
                 Err(_)
-                    if !crate::paths::maps()
+                    if !courses
                         .join(format!("zones/local/{level}.json"))
                         .try_exists()? =>
                 {

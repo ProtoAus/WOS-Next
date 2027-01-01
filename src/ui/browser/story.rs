@@ -41,15 +41,9 @@ impl Ui {
         let story = &b.story;
         let book = b.book();
         let [x, y, w, _] = l.left;
-        self.menu_panel(l.left, look);
-        self.menu_panel(l.detail, look);
-        self.title(
-            [x + 14. * s, y + 28. * s],
-            18. * s,
-            INK,
-            PAGES[b.page],
-            false,
-        );
+        self.menu_panel(l.left, l.header(), look);
+        self.menu_panel(l.detail, l.header(), look);
+        self.section(l.left, l.header(), s, TABS[b.page], PAGES[b.page]);
         let summary = if story.wos && book.player.is_empty() {
             "Public".into()
         } else if !story.wos && story.loading {
@@ -307,7 +301,7 @@ impl Ui {
                     line.push_str(&format!("    /    {count} stages"));
                 }
             }
-            self.clipped([left, y + 54. * s], 15. * s, ICE, &line, width);
+            self.clipped([left, y + l.header() + 18. * s], 15. * s, ICE, &line, width);
         }
         if story.wos {
             let id = &story.public.profile;
@@ -387,12 +381,13 @@ impl Ui {
             } else {
                 Hit::Load
             };
+            let download = b.download_button();
             self.menu_chip(
                 b,
                 hit,
                 l.play,
-                play.err().unwrap_or("Play mission"),
-                play.is_ok(),
+                download.as_deref().or(play.err()).unwrap_or("Play mission"),
+                download.is_some() || play.is_ok(),
             );
             let best = m
                 .and_then(|m| m.best)
@@ -510,12 +505,16 @@ impl Ui {
             } else {
                 Hit::Load
             };
+            let download = b.download_button();
             self.menu_chip(
                 b,
                 hit,
                 button,
-                play.err().unwrap_or("Practice in Next"),
-                play.is_ok(),
+                download
+                    .as_deref()
+                    .or(play.err())
+                    .unwrap_or("Practice in Next"),
+                download.is_some() || play.is_ok(),
             );
             button[2] + 12. * s
         } else {

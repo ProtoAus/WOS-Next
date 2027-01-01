@@ -2,6 +2,8 @@
 //! Local BSP loading. Only reviewed courses can stage native collision.
 pub mod compat;
 mod gold;
+#[cfg(feature = "menu-web")]
+pub mod install;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -14,8 +16,19 @@ pub const SKY: [&str; 6] = ["rt", "lf", "bk", "ft", "up", "dn"];
 // Rust collision queries with the same player mover.
 pub fn catalog() -> Result<Vec<(String, PathBuf)>> {
     let mut maps = vec![];
-    let entries = match fs::read_dir(crate::paths::maps()) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(maps),
+    scan(&mut maps, crate::paths::maps())?;
+    if crate::paths::root() != "." {
+        scan(&mut maps, crate::paths::install_maps())?;
+    }
+    // Prefer the original installation on a case-insensitive name collision.
+    maps.sort_by_cached_key(|(id, path)| (id.to_ascii_lowercase(), path.clone()));
+    maps.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+    Ok(maps)
+}
+
+fn scan(maps: &mut Vec<(String, PathBuf)>, root: PathBuf) -> Result<()> {
+    let entries = match fs::read_dir(root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         result => result?,
     };
     for entry in entries {
@@ -32,9 +45,7 @@ pub fn catalog() -> Result<Vec<(String, PathBuf)>> {
             maps.push((stem.to_string(), path));
         }
     }
-    maps.sort_by_cached_key(|(id, path)| (id.to_ascii_lowercase(), path.clone()));
-    maps.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
-    Ok(maps)
+    Ok(())
 }
 
 pub fn find(s: &str) -> Result<(String, PathBuf)> {

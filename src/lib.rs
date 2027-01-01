@@ -7,6 +7,8 @@ pub mod course;
 mod sha256;
 pub mod simulation;
 
+#[cfg(feature = "menu-web")]
+pub use sha256::read_exact as digest_reader;
 pub use sha256::sha256 as digest;
 use std::{fs::File, io::Read, path::Path};
 

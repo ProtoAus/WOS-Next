@@ -72,7 +72,8 @@ fn inspect(id: &str, path: &Path) -> Result<String> {
         }
     }
     let canonical = id.to_ascii_lowercase();
-    let zones = crate::paths::maps()
+    let courses = crate::paths::course_maps(&canonical);
+    let zones = courses
         .join(format!("zones/local/{canonical}.json"))
         .is_file();
     let (mode, reason) = if course(id) {
@@ -80,7 +81,7 @@ fn inspect(id: &str, path: &Path) -> Result<String> {
             ("incomplete", "unsupported-map-version")
         } else if !zones {
             ("practice", "untimed")
-        } else if crate::course::Course::load(&crate::paths::maps(), &canonical)
+        } else if crate::course::Course::load(&courses, &canonical)
             .and_then(|course| course.validate_targets(&super::viewpoints(&files)?))
             .is_err()
         {

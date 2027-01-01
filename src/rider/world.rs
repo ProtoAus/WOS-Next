@@ -31,12 +31,12 @@ impl Actors {
         near: bool,
         t: f32,
         surf: Option<&crate::play::surf::Surf>,
-    ) {
+    ) -> Option<super::Skid> {
         let mut instance = Instance::world(ghost);
         instance.light(ghost.alpha, playback::aperture(t, ghost.id));
         if !near {
             out.instances.push(instance);
-            return;
+            return None;
         }
         let pos = match self.animated.iter().position(|&(id, _)| id == ghost.id) {
             Some(i) => i,
@@ -46,8 +46,17 @@ impl Actors {
                 i
             }
         };
-        let pose = self.animated[pos].1.sample(ghost, instance, t, surf);
+        let actor = &mut self.animated[pos].1;
+        let pose = actor.sample(ghost, instance, t, surf);
         out.push(instance, pose, ghost.gear);
+        super::Skid::world(
+            actor.scrape?,
+            ghost.pose.feet,
+            (instance.motion[3], instance.origin[3]),
+            ghost.velocity,
+            ghost.alpha,
+            ghost.id,
+        )
     }
 }
 impl Batch {

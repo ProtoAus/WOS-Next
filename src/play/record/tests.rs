@@ -19,6 +19,8 @@ use crate::{
 };
 use std::{fs, sync::Arc};
 
+mod overwrite;
+
 const ALL: [Item; 24] = [
     Item::Tick,
     Item::Moves([450., -450., 0.], 5),
@@ -216,8 +218,15 @@ fn noise(run: &mut Run, seed: u64, n: usize) {
     }
 }
 
+fn published(dir: &std::path::Path, id: u32) -> crate::play::saves::file::Publication {
+    use crate::play::saves;
+    saves::file::open(&saves::path(dir, id), "surf_test")
+        .unwrap()
+        .1
+}
+
 /// A save with this recording and an empty line.
-fn to_save(run: Run, dir: &std::path::Path, id: u32, over: Option<bool>) -> Job {
+fn to_save(run: Run, dir: &std::path::Path, id: u32, replace: bool) -> Job {
     Job::Save(Box::new(ToSave {
         ticket: id.into(),
         dir: dir.to_owned(),
@@ -225,12 +234,15 @@ fn to_save(run: Run, dir: &std::path::Path, id: u32, over: Option<bool>) -> Job 
         map: "surf_test".into(),
         head: Head {
             tape: Some((run.data.len(), run.ticks)),
-            spare: over == Some(false),
             ..run.start
         },
         line: Line::default(),
         run: Some(run),
-        over,
+        publication: if replace {
+            published(dir, id)
+        } else {
+            Default::default()
+        },
     }))
 }
 
@@ -246,11 +258,11 @@ fn long_recordings_share_their_pieces_and_leave_none_behind() {
     let mut run = sample();
     let all = |run: &Run| run.data.since(0);
     // Short: everything in its own file.
-    w.send(to_save(run.clone(), &dir.0, 1, None));
+    w.send(to_save(run.clone(), &dir.0, 1, false));
     let mut kept = vec![(1, all(&run))];
     for n in 2..=5 {
         noise(&mut run, n.into(), 3);
-        w.send(to_save(run.clone(), &dir.0, n, None));
+        w.send(to_save(run.clone(), &dir.0, n, false));
         kept.push((n, all(&run)));
         w.finish();
         assert_eq!(parts(), 3 * (n as usize - 1), "after {n}");
@@ -258,13 +270,13 @@ fn long_recordings_share_their_pieces_and_leave_none_behind() {
     // Another way on from the third one.
     let mut other = Run::read(&at(3)).unwrap();
     noise(&mut other, 99, 1);
-    w.send(to_save(other.clone(), &dir.0, 6, None));
+    w.send(to_save(other.clone(), &dir.0, 6, false));
     kept.push((6, all(&other)));
     w.finish();
     assert_eq!(parts(), 13);
     // The same in another folder: other names of the same files.
     let more = dir.0.join("more");
-    w.send(to_save(other.clone(), &more, 1, None));
+    w.send(to_save(other.clone(), &more, 1, false));
     w.finish();
     let there = fs::read_dir(more.join("parts")).unwrap().flatten();
     let names = there.map(|e| std::os::unix::fs::MetadataExt::nlink(&e.metadata().unwrap()));
@@ -279,18 +291,21 @@ fn long_recordings_share_their_pieces_and_leave_none_behind() {
     }
     // Each goes with the last one that needs it, whatever the order.
     for (gone, left) in [(4, 13), (5, 7), (3, 7), (2, 7)] {
-        w.send(Job::Forget(dir.0.clone(), vec![(gone, false)]));
+        w.send(Job::Forget(
+            dir.0.clone(),
+            vec![(gone, published(&dir.0, gone))],
+        ));
         w.finish();
         assert_eq!(parts(), left, "without {gone}");
     }
     assert_eq!(Run::read(&at(6)).unwrap().data.since(0), all(&other));
     // Saved over by something short.
-    w.send(to_save(sample(), &dir.0, 6, Some(false)));
+    w.send(to_save(sample(), &dir.0, 6, true));
     w.finish();
     assert!(!dir.0.join("parts").exists() && !at(6).exists());
     assert_eq!(Run::read(&dir.0.join("0006b.run")).unwrap().ticks, 3262);
     // One is missing: an error, and never another run in its place.
-    w.send(to_save(other.clone(), &dir.0, 7, None));
+    w.send(to_save(other.clone(), &dir.0, 7, false));
     w.finish();
     drop((run, other));
     let name = Run::parts(&at(7)).unwrap().remove(2);
@@ -299,11 +314,20 @@ fn long_recordings_share_their_pieces_and_leave_none_behind() {
     assert!(error.contains("missing"), "{error}");
 }
 
+/// Faults belong to a folder, so independent tests can run in parallel.
+fn interrupt(dir: &std::path::Path, step: u32, write: impl FnOnce()) -> u32 {
+    use super::file::disk::ENDS;
+    ENDS.lock().unwrap().push((dir.to_owned(), step));
+    write();
+    let mut ends = ENDS.lock().unwrap();
+    let i = ends.iter().position(|(d, _)| d == dir).unwrap();
+    ends.swap_remove(i).1
+}
+
 /// The power goes at every single step of writing a save: whenever it does, the
 /// one from before or the new one is there with all it needs.
 #[test]
 fn a_save_is_whole_or_not_there_whenever_the_power_goes() {
-    use super::file::disk::ENDS;
     use crate::play::saves::{self, file as save};
     let dir = Folder::new("power");
     let mut w = super::writer::Writer::default();
@@ -326,16 +350,16 @@ fn a_save_is_whole_or_not_there_whenever_the_power_goes() {
             let _ = fs::remove_dir_all(dir.0.join(n));
             let _ = fs::remove_file(dir.0.join(n));
         }
-        w.send(to_save(one.clone(), &dir.0, 1, None));
+        w.send(to_save(one.clone(), &dir.0, 1, false));
         w.finish();
         assert_eq!(find(1), Some(first));
         let _ = fs::remove_file(saves::path(&dir.0, 2));
         while w.done().is_some() {}
-        ENDS.lock().unwrap().push((dir.0.clone(), step));
-        w.send(to_save(two.clone(), &dir.0, 1, Some(false)));
-        w.send(to_save(two.clone(), &dir.0, 2, None));
-        w.finish();
-        let left = ENDS.lock().unwrap().pop().unwrap().1;
+        let left = interrupt(&dir.0, step, || {
+            w.send(to_save(two.clone(), &dir.0, 1, true));
+            w.send(to_save(two.clone(), &dir.0, 2, false));
+            w.finish();
+        });
         let said = std::iter::from_fn(|| w.done()).map(|s| match s {
             Said::Saved(id, done) => (id, done.is_ok()),
             _ => panic!("another job"),
@@ -363,7 +387,7 @@ fn a_save_is_whole_or_not_there_whenever_the_power_goes() {
         one.write(path).unwrap();
     }
     let sweep = |w: &mut super::writer::Writer| {
-        w.send(Job::Sweep(dir.0.clone()));
+        w.send(Job::SweepSaves(dir.0.clone()));
         w.finish();
     };
     sweep(&mut w);

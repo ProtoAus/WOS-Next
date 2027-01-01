@@ -48,6 +48,7 @@ pub(super) enum Exact {
 
 pub struct Save {
     id: u32,
+    publication: file::Publication,
     /// Of this session alone: a number is used again.
     ticket: u64,
     pub head: file::Head,
@@ -207,9 +208,10 @@ impl Saves {
             ids.truncate(LIMIT);
         }
         for id in ids {
-            match file::head(&path(&dir, id), map) {
-                Ok(head) => self.list.push(Save {
+            match file::open(&path(&dir, id), map) {
+                Ok((head, publication)) => self.list.push(Save {
                     id,
+                    publication,
                     ticket: 0,
                     head,
                     exact: None,
@@ -300,7 +302,7 @@ impl Saves {
         }
         self.cursor = self.cursor.min(self.list.len().saturating_sub(1));
         self.touch();
-        let names = gone.iter().map(|s| (s.id, s.head.spare)).collect();
+        let names = gone.into_iter().map(|s| (s.id, s.publication)).collect();
         Some(Job::Forget(self.dir.clone()?, names))
     }
 
@@ -308,7 +310,7 @@ impl Saves {
     pub(super) fn written(
         &mut self,
         ticket: u64,
-        done: std::result::Result<(), String>,
+        done: std::result::Result<bool, String>,
     ) -> Option<String> {
         let Some(i) = self.waits.iter().position(|w| w.0 == ticket) else {
             // Of the map before this one.
@@ -318,7 +320,8 @@ impl Saves {
         let text = self.waits.remove(i).1;
         let i = self.list.iter().position(|s| s.ticket == ticket)?;
         match done {
-            Ok(()) => {
+            Ok(spare) => {
+                self.list[i].head.spare = spare;
                 self.list[i].on_disk = true;
                 // Something newer may have been said since.
                 if let Some(note) = self.note.as_mut().filter(|n| !n.bad)
@@ -369,7 +372,7 @@ impl Game {
             c.log(&note);
         }
         if let Some(dir) = &self.saves.dir {
-            self.record.writer.send(Job::Sweep(dir.clone()));
+            self.record.writer.send(Job::SweepSaves(dir.clone()));
         }
     }
 
@@ -563,17 +566,18 @@ impl Game {
     fn put_save(
         &mut self,
         at: Option<usize>,
-        mut head: file::Head,
+        head: file::Head,
         exact: Option<(Exact, Local)>,
         tape: Option<Tape>,
         line: Line,
     ) -> String {
         let s = &mut self.saves;
-        let over = at.map(|i| s.list[i].head.spare);
-        head.spare = over.is_some_and(|spare| !spare);
-        let id = match at {
-            Some(i) => s.list[i].id,
-            None => s.list.iter().map(|s| s.id).max().unwrap_or(0) + 1,
+        let (id, publication) = match at {
+            Some(i) => (s.list[i].id, s.list[i].publication.clone()),
+            None => (
+                s.list.iter().map(|s| s.id).max().unwrap_or(0) + 1,
+                file::Publication::default(),
+            ),
         };
         s.made += 1;
         let ticket = s.made;
@@ -586,11 +590,12 @@ impl Game {
                 head,
                 line: line.clone(),
                 run: tape.as_ref().map(|t| t.run.clone()),
-                over,
+                publication: publication.clone(),
             })));
         }
         let save = Save {
             id,
+            publication,
             ticket,
             head,
             exact,
@@ -890,6 +895,7 @@ impl Saves {
         self.list = (0..n)
             .map(|i| Save {
                 id: i as u32 + 1,
+                publication: file::Publication::default(),
                 ticket: 0,
                 head: file::Head {
                     player: Player {

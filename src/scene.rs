@@ -7,6 +7,7 @@ mod loading_tests;
 mod probes;
 mod props;
 mod rooms;
+mod sky_mips;
 pub(crate) use props::{pieces, platforms};
 pub(crate) use world::terrain;
 mod world;
@@ -87,6 +88,7 @@ mod fixtures;
 mod frustum;
 pub(crate) mod lights;
 mod mirror;
+mod skid;
 mod trails;
 pub(crate) use trails::LIFT;
 pub use trails::Path;
@@ -738,6 +740,7 @@ impl Scene {
         if let Err(err) = s.weather(f, &ents) {
             eprintln!("particle bake: {err}");
         }
+        s.filter_sky_materials();
         s.groups.sort_by_key(|g| {
             let m = s.lib.materials[g.material];
             let layer = if m.mode == 8 {

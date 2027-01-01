@@ -2,7 +2,8 @@
 //! Full-screen desktop map browser. Draw from the same geometry as input;
 //! there is no per-map widget tree, and only visible rows produce quads.
 use super::{
-    DIM, GOLD, ICE, INK, PANEL, Ui, WELL, alpha,
+    DIM, GOLD, ICE, INK, Ui, WELL, alpha,
+    marks::{Mark, TABS},
     window::{HOVER, Look, MINT, SELECTED},
 };
 use crate::console::{
@@ -16,63 +17,24 @@ use crate::console::{
 };
 use crate::rider;
 mod story;
+mod style;
+use style::SEA;
 
 fn clock(ms: u64) -> String {
     format!("{}:{:02}.{:03}", ms / 60000, ms / 1000 % 60, ms % 1000)
-}
-fn status(b: &Browser) -> &'static str {
-    match b.status {
-        Connection::Connecting => "Connecting to the room directory...",
-        Connection::Online => "No occupied maps yet.",
-        Connection::Unavailable => "No room invitation. Browse maps and times.",
-        Connection::Disconnected => "Directory disconnected. Check your invitation.",
-    }
 }
 fn mid([_, y, _, h]: Rect, size: f32) -> f32 {
     (y + (h + size * 0.70) * 0.5).round()
 }
 impl Ui {
-    fn menu_panel(&mut self, r: Rect, [opacity, corner, blur]: Look) {
+    fn menu_panel(&mut self, r: Rect, header: f32, [opacity, corner, blur]: Look) {
+        // Opt into browser chrome on the shared window pipeline.
         self.quad(
             r,
-            [0.; 4],
-            alpha(PANEL, opacity.max(0.86)),
-            [2., corner, 0., (blur != 0.) as u8 as f32],
+            [header, 1., 0., 0.],
+            [0.044, 0.066, 0.105, opacity.clamp(0.87, 0.96)],
+            [2., corner, 0., u8::from(blur != 0.) as f32],
         );
-    }
-    fn menu_chip(&mut self, b: &Browser, hit: Hit, rect: Rect, label: &str, active: bool) {
-        let [x, y, w, h] = rect;
-        let hot = hit == b.hover;
-        let fg = if active {
-            ICE
-        } else if hot {
-            INK
-        } else {
-            DIM
-        };
-        self.rect(
-            x,
-            y,
-            w,
-            h,
-            6.,
-            if active {
-                SELECTED
-            } else if hot {
-                HOVER
-            } else {
-                WELL
-            },
-        );
-        let mut size = (15. * b.layout.scale).round();
-        while size > 12. && self.width(size, label) > w - 5. {
-            size -= 1.
-        }
-        if self.width(size, label) > w - 5. {
-            self.clipped([x + 3., mid(rect, size)], size, fg, label, w - 6.);
-        } else {
-            self.text(x + w / 2., mid(rect, size), size, fg, label, false, true);
-        }
     }
     fn menu_image(&mut self, r: Rect, slot: usize, radius: f32) {
         self.quad(
@@ -108,7 +70,13 @@ impl Ui {
     }
     fn search_box(&mut self, r: Rect, text: &str, hint: &str, size: f32, active: bool) {
         let y = mid(r, size);
-        self.well(r, y, size);
+        self.rect(r[0], r[1], r[2], r[3], 6., [0.032, 0.055, 0.089, 0.92]);
+        self.mark(
+            Mark::Search,
+            [r[0] + 15., r[1] + r[3] * 0.5],
+            size.min(17.),
+            if active { SEA } else { DIM },
+        );
         self.clipped(
             [r[0] + 30., y],
             size,
@@ -120,97 +88,55 @@ impl Ui {
             self.rect(r[0] + 6., r[1] + r[3] - 2., r[2] - 12., 2., 1., ICE)
         }
     }
-    pub(super) fn browser(&mut self, b: &Browser, c: &Console, look: Look) {
-        let l = &b.layout;
-        let [w, h] = l.screen;
-        let s = l.scale;
-        self.rect(0., 0., w, h, 0., [0.052, 0.067, 0.112, 1.]);
-        let background = if b.missions() {
-            b.book().mission().and_then(|mission| b.course_map(mission))
-        } else {
-            b.selected()
-        };
-        if let Some(m) = background {
-            let image = b
-                .photo(m)
-                .map(|(a, z)| (256, a as f32 / z as f32))
-                .or_else(|| b.tile(m).map(|slot| (slot, 16. / 9.)));
-            if let Some((slot, aspect)) = image {
-                let u = (w / h / aspect).min(1.);
-                let v = (h / w * aspect).min(1.);
-                let v0 = if slot == 256 { 1. } else { 90. / 96. };
+    pub(super) fn browser_background(&mut self, b: &Browser, now: std::time::Instant) {
+        let [w, h] = b.layout.screen;
+        let base = [0.052, 0.067, 0.112, 1.];
+        if let Some(m) = b.background() {
+            let (sharp, aspect) = b.photo(now).unwrap_or((0., 1.));
+            let slot = if sharp < 1. { b.tile(m) } else { None };
+            if slot.is_some() || sharp > 0. {
                 self.quad(
                     [0., 0., w, h],
-                    [(1. - u) * 0.5, (1. - v) * 0.5 * v0, u, v * v0],
-                    [0.84, 0.88, 1., if slot == 256 { 0.59 } else { 0.34 }],
-                    [4., slot as f32, 0., 0.],
+                    [0., 0., 1., 1.],
+                    base,
+                    [6., slot.map_or(-1., |i| i as f32), sharp, aspect],
                 );
+                return;
             }
         }
-        self.rect(0., 0., w, l.left[1] - l.gap * 0.5, 0., alpha(WELL, 0.81));
-        if l.nav[0] - l.left[0] > 100. {
-            self.title(
-                [l.left[0], mid(l.nav, 19. * s)],
-                19. * s,
-                INK,
-                "World of Surf",
-                false,
-            )
-        }
-        for (i, title) in PAGES.iter().enumerate() {
-            self.menu_chip(
-                b,
-                Hit::Page(i),
-                part(l.nav, i, PAGES.len()),
-                title,
-                b.page == i,
-            )
-        }
-        self.menu_chip(b, Hit::Players, l.toggle, "Players", b.people_open());
-        self.menu_chip(b, Hit::Close, l.close, "X", false);
+        self.quad([0., 0., w, h], [0., 0., 1., 1.], [1.; 4], [7., 0., 0., 0.]);
+    }
+    pub(super) fn browser(&mut self, b: &Browser, c: &Console, look: Look) {
+        let l = &b.layout;
+        let s = l.scale;
+        self.masthead(b);
         if b.missions() {
             self.mission_page(b, look);
         } else if b.page == rider::PAGE {
             self.rider_page(b, c, look);
+        } else if b.page == 0 && b.selected().is_none() {
+            self.welcome(b);
         } else if b.page < 2 {
             self.menu_list(b, look);
             if b.selected().is_some() {
                 self.menu_detail(b, c, look)
-            } else if b.page == 0 {
-                if b.status == Connection::Disconnected {
-                    self.menu_chip(b, Hit::Retry, l.play, "Reconnect  F6", true);
-                } else {
-                    self.menu_chip(b, Hit::Back, l.play, "Browse maps", true);
-                }
-                self.clipped(
-                    [l.play[0], l.play[1] - 17. * s],
-                    16. * s,
-                    DIM,
-                    status(b),
-                    l.detail[2] - 8.,
-                );
             }
         } else {
-            self.menu_panel(l.left, look);
-            self.title(
-                [l.left[0] + 20., l.left[1] + 44. * s],
-                22. * s,
-                INK,
-                PAGES[b.page],
-                false,
-            );
+            let [panel, browse] = l.placeholder();
+            self.menu_panel(panel, l.header(), look);
+            self.section(panel, l.header(), s, Mark::Cup, PAGES[b.page]);
             self.label(
-                l.left[0] + 20.,
-                l.left[1] + 80. * s,
+                l.left[0] + 14. * s,
+                l.left[1] + l.header() + 30. * s,
                 16. * s,
                 DIM,
                 "Planned for a future update.",
             );
-            self.menu_chip(b, Hit::Back, l.play, "Browse maps", true);
+            self.menu_chip(b, Hit::Back, browse, "Browse maps", true);
         }
         if b.people_open() {
             if b.drawer() {
-                self.rect(0., l.left[1], w, l.left[3], 0., alpha(WELL, 0.65))
+                self.rect(0., l.left[1], l.screen[0], l.left[3], 0., alpha(WELL, 0.65))
             }
             self.menu_people(b, look, &c.level)
         }
@@ -220,8 +146,11 @@ impl Ui {
             .as_deref()
             .filter(|_| !c.picker.launch || b.note.is_empty())
             .unwrap_or(&b.note);
+        let download = b.download_hint();
         let text = if !warn.is_empty() {
             warn
+        } else if let Some(hint) = download.as_deref() {
+            hint
         } else if b.status == Connection::Disconnected {
             "F6  Reconnect     F10  Quit"
         } else if b.missions() && b.story.editing {
@@ -232,7 +161,7 @@ impl Ui {
             "Enter  Play     Up / Down  Mission     Left / Right  Chapter     Tab  WOS     Esc  Back"
         } else if b.page == rider::PAGE {
             if b.controls.lab {
-                "T Terrain    H View    B Visor    P Pause    K Crash    Left / Right Rotate    L Finish"
+                "T  Terrain    H  View    B  Visor    P  Pause    K  Crash    Left / Right  Rotate    L  Finish"
             } else {
                 "Left / Right  Rotate     Space  Pose     L  Rig lab     Esc  Lobbies     F10  Quit"
             }
@@ -247,10 +176,20 @@ impl Ui {
         } else {
             "Enter  Play    Left / Right  Route    Tab  Filter    F2  Bindings    F3  HUD    F5  Refresh    F10  Quit"
         };
+        if warn.is_empty() && download.is_none() {
+            self.hints(l.footer, s, text);
+            return;
+        }
         self.clipped(
             [l.footer[0], mid(l.footer, 14. * s)],
             14. * s,
-            if warn.is_empty() { DIM } else { GOLD },
+            if !warn.is_empty() {
+                GOLD
+            } else if download.is_some() {
+                MINT
+            } else {
+                DIM
+            },
             text,
             l.footer[2],
         );
@@ -258,16 +197,25 @@ impl Ui {
     fn rider_page(&mut self, b: &Browser, c: &Console, look: Look) {
         let l = &b.layout;
         let [stage, panel] = l.fitting();
-        self.menu_panel(stage, look);
-        self.menu_panel(panel, look);
+        let header = l.fitting_header();
+        self.menu_panel(stage, header, look);
+        self.menu_panel(panel, header, look);
+        // Under the model only, not under labels or the inspection overlay.
+        let [x, y, w, h] = stage;
+        self.quad(
+            [x + 2., y + header + 1., w - 4., h - header - 26.],
+            [0., 0., 1., 1.],
+            SEA,
+            [9., 0., 0., 0.],
+        );
         let [x, y, w, h] = panel;
         let s = l.scale.min(h / 525.);
         let left = x + 0.06 * w;
         let lab = b.controls.lab;
         self.label(
             left,
-            y + h * 0.075,
-            24. * s,
+            mid(l.lab_toggle(), 22. * s),
+            22. * s,
             INK,
             if lab { "Rig lab" } else { "Rider finish" },
         );
@@ -279,19 +227,21 @@ impl Ui {
             !lab,
         );
         let [sx, sy, sw, sh] = stage;
-        self.label(sx + 24. * s, sy + 32. * s, 14. * s, ICE, "RAGMAN  /  01");
-        let mut unit = rider::preview_scale(sw, sh);
-        if c.num("rider_gear") as u8 & 1 != 0 {
-            unit = unit.min(sw / 78.);
-        }
-        if lab && b.controls.surface != 0 {
-            unit = unit.min(sh / 92.);
-        }
-        if !lab || b.controls.surface == 0 || b.controls.surface == 4 {
+        self.mark(Mark::Rider, [sx + 25. * s, sy + header * 0.5], 22. * s, SEA);
+        self.title(
+            [sx + 45. * s, mid(l.lab_toggle(), 16. * s)],
+            16. * s,
+            INK,
+            "RAGMAN  /  01",
+            false,
+        );
+        let surface = if lab { b.controls.surface } else { 0 };
+        if matches!(surface, 0 | 4) {
+            let ([cx, cy], unit) = rider::preview_frame(stage, c.num("rider_gear") as u8, surface);
             for (half, depth) in [(16., 1.8), (13., 1.2), (10., 0.7)] {
                 self.rect(
-                    sx + sw * 0.5 - half * unit,
-                    sy + sh * 0.5 + (34. - depth) * unit,
+                    cx - half * unit,
+                    cy + (34. - depth) * unit,
                     2. * half * unit,
                     2. * depth * unit,
                     depth * unit,
@@ -442,7 +392,7 @@ impl Ui {
         let l = &b.layout;
         let s = l.scale;
         let catalog = b.page == 1;
-        self.menu_panel(l.left, look);
+        self.menu_panel(l.left, l.header(), look);
         let [x, y, w, _] = l.left;
         let label = if b.classes == 0 || !catalog {
             PAGES[b.page]
@@ -451,15 +401,17 @@ impl Ui {
         } else {
             "Free play"
         };
-        self.title(
-            [x + 14. * s, y + 28. * s],
-            18. * s,
-            INK,
+        self.section(
+            l.left,
+            l.header(),
+            s,
+            TABS[b.page],
             &format!("{label}  {}", b.visible.len()),
-            false,
         );
-        let summary = if catalog {
+        let summary = if catalog && b.visible_maps().any(|m| !m.podium[b.source].is_empty()) {
             format!("Top 3  /  Main  /  {}", SOURCES[b.source])
+        } else if catalog {
+            String::new()
         } else if b.status != Connection::Online {
             match b.status {
                 Connection::Connecting => "Connecting...",
@@ -484,10 +436,6 @@ impl Ui {
         if b.visible.is_empty() {
             let message = if !b.loaded() {
                 "Reading maps..."
-            } else if !catalog && b.status == Connection::Unavailable {
-                "Start with a lobby invitation to see live maps."
-            } else if !catalog {
-                "No live maps to show"
             } else if b.maps.is_empty() {
                 "No maps found. Install maps and press F5."
             } else {
@@ -524,15 +472,23 @@ impl Ui {
             }
             let tx = img[0] + img[2] + 10. * s;
             let right = x + w - 9. * s;
-            let cut = if catalog {
+            let podium = catalog && !m.podium[b.source].is_empty();
+            let cut = if catalog && !podium {
+                right
+            } else if catalog {
                 right - 117. * s
             } else {
                 right - (w * 0.39).min(212. * s)
             };
             let n = b.playing(m).count();
-            let title = if selected { ICE } else { INK };
+            let title = if selected { SEA } else { INK };
+            let info_y = if catalog && b.status == Connection::Online {
+                cy
+            } else {
+                cy + 10. * s
+            };
             self.clipped(
-                [tx, cy - if catalog { 16. * s } else { 3. * s }],
+                [tx, info_y - 16. * s],
                 16. * s,
                 title,
                 &m.name,
@@ -556,7 +512,7 @@ impl Ui {
                 }
             }
             self.clipped(
-                [tx, cy + if catalog { 5. * s } else { 16. * s }],
+                [tx, info_y + 5. * s],
                 14. * s,
                 if m.installed { DIM } else { GOLD },
                 &spec,
@@ -564,7 +520,7 @@ impl Ui {
             );
             if catalog {
                 let live = if b.status != Connection::Online {
-                    "-".into()
+                    String::new()
                 } else if n == 0 {
                     "Empty".into()
                 } else {
@@ -591,6 +547,9 @@ impl Ui {
                     a += 19. * s;
                     self.clipped([a, cy + 25. * s], 14. * s, INK, &p.name, cut - a - 3.);
                     a += self.width(14. * s, &p.name) + 8.;
+                }
+                if !podium {
+                    continue;
                 }
                 for (j, col) in [GOLD, DIM, [0.89, 0.57, 0.4, 1.]].into_iter().enumerate() {
                     let yc = cy + (j as f32 - 1.) * 22. * s;
@@ -652,6 +611,20 @@ impl Ui {
         let m = b.selected().unwrap();
         let [x, y, w, _] = l.detail;
         let n = b.playing(m).count();
+        let banner_height = l.board[1] - y - l.gap * 0.5;
+        // Crop the resident thumbnail in the header only when the map does
+        // not already fill the screen with a high resolution photograph.
+        if let Some(slot) = b.tile(m)
+            && b.photo(std::time::Instant::now()).is_none()
+        {
+            let v = (banner_height / w * 160. / 96.).min(90. / 96.);
+            self.quad(
+                [x, y, w, banner_height],
+                [0., (90. / 96. - v) * 0.5, 1., v],
+                [1.; 4],
+                [4., slot as f32, 11. * s, 1.],
+            );
+        }
         let tier = if m.tier == 0 {
             "Unrated".into()
         } else {
@@ -668,16 +641,12 @@ impl Ui {
         if bonuses > 0 {
             stats += &format!("   /   {bonuses} bonuses")
         }
+        let base = (l.play[1] - 51. * s).max(y + 13. * s);
+        self.mark(Mark::Layers, [x + 20. * s, base - 5. * s], 18. * s, SEA);
+        self.clipped([x + 36. * s, base], 15. * s, INK, &stats, w - 44. * s);
         self.clipped(
-            [x + 7., (l.play[1] - 51. * s).max(y + 13. * s)],
-            15. * s,
-            INK,
-            &stats,
-            w - 12.,
-        );
-        self.clipped(
-            [x + 6., l.play[1] - 15. * s],
-            (29. * s).clamp(18., 32.),
+            [x + 12. * s, l.play[1] - 15. * s],
+            (31. * s).clamp(18., 36.),
             INK,
             &m.name,
             w - 12.,
@@ -707,6 +676,8 @@ impl Ui {
         };
         if b.status == Connection::Disconnected {
             self.menu_chip(b, Hit::Retry, l.play, &title, true);
+        } else if let Some(download) = b.download_button() {
+            self.menu_chip(b, Hit::Load, l.play, &download, true);
         } else {
             self.menu_chip(b, Hit::Load, l.play, &title, can_play && !mismatched);
         }
@@ -726,18 +697,17 @@ impl Ui {
         if b.status == Connection::Online || b.roster {
             self.menu_chip(b, Hit::Roster, l.roster, &format!("{n} playing"), b.roster);
         }
-        self.menu_panel(l.board, look);
-        let top = l.board[1];
-        self.title(
-            [x + 12. * s, top + 27. * s],
-            17. * s,
-            INK,
+        self.menu_panel(l.board, l.header(), look);
+        self.section(
+            l.board,
+            l.header(),
+            s,
+            if b.roster { Mark::People } else { Mark::Clock },
             if b.roster {
                 "In this lobby"
             } else {
                 "Leaderboard"
             },
-            false,
         );
         if b.roster {
             self.menu_chip(b, Hit::Roster, l.source, "Leaderboard", false);
@@ -757,14 +727,17 @@ impl Ui {
                 )
             }
             if n == 0 {
-                self.message(
-                    b,
+                self.empty(
+                    l.board_list,
+                    Mark::People,
+                    "Lobby empty",
                     if b.status == Connection::Online {
                         "No players on this map"
                     } else {
                         "No active room connection"
                     },
-                )
+                    s,
+                );
             }
             return;
         }
@@ -835,14 +808,6 @@ impl Ui {
         let [bx, by, bw, _] = l.board_list;
         let gap = bx + bw - 7. * s;
         let clock_x = gap - 77. * s;
-        for (tx, label) in [
-            (bx + 6., "#"),
-            (bx + 48. * s, "Player"),
-            (clock_x - 36. * s, "Time"),
-            (gap - 43. * s, "To first"),
-        ] {
-            self.label(tx, by - 7. * s, 13. * s, DIM, label)
-        }
         let fallback = &m.podium[b.source];
         let (rows, total, leader) = match b.board() {
             Some(Ok(page)) => (&page.rows, page.total, page.leader),
@@ -878,7 +843,16 @@ impl Ui {
             self.menu_chip(b, Hit::Next, b.page_button(true), ">", false)
         }
         if rows.is_empty() {
-            self.message(b, "No times recorded")
+            self.message(b, "No times recorded");
+        } else {
+            for (tx, label) in [
+                (bx + 6., "#"),
+                (bx + 48. * s, "Player"),
+                (clock_x - 36. * s, "Time"),
+                (gap - 43. * s, "To first"),
+            ] {
+                self.label(tx, by - 7. * s, 13. * s, DIM, label);
+            }
         }
         for (i, r) in rows
             .iter()
@@ -931,14 +905,13 @@ impl Ui {
         }
     }
     fn message(&mut self, b: &Browser, msg: &str) {
-        let [x, y, w, _] = b.layout.board_list;
-        self.clipped(
-            [x + 9., y + 27. * b.layout.scale],
-            15. * b.layout.scale,
-            DIM,
+        self.empty(
+            b.layout.board_list,
+            Mark::Clock,
+            "No times to display",
             msg,
-            w - 18.,
-        )
+            b.layout.scale,
+        );
     }
     fn person_row(
         &mut self,
@@ -984,8 +957,8 @@ impl Ui {
         let l = &b.layout;
         let s = l.scale;
         let [x, y, w, _] = l.social;
-        self.menu_panel(l.social, look);
-        self.title([x + 14. * s, y + 28. * s], 18. * s, INK, "Players", false);
+        self.menu_panel(l.social, l.header(), look);
+        self.section(l.social, l.header(), s, Mark::People, "Players");
         let status = match b.status {
             Connection::Online => format!("{} online", b.players.len()),
             Connection::Connecting => "Connecting".into(),
@@ -1028,12 +1001,16 @@ impl Ui {
             } else {
                 "No other players online"
             };
-            self.clipped(
-                [x + 14., l.people[1] + 28. * s],
-                15. * s,
-                DIM,
+            self.empty(
+                l.people,
+                Mark::People,
+                if b.lookup.is_empty() {
+                    "No riders here"
+                } else {
+                    "No matches"
+                },
                 note,
-                w - 22.,
+                s,
             );
         }
     }

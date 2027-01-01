@@ -99,6 +99,12 @@ pub fn events(start: u64) -> Book {
     }
 }
 
+// The total already includes this mission's previous medal. Apply only
+// the gain, including when the best time changes but the medal doesn't.
+fn updated_total(total: usize, previous: usize, earned: usize) -> usize {
+    total + (earned - previous)
+}
+
 impl Book {
     pub(super) fn improve(&mut self, map: &str, t: Time) -> bool {
         if t.kind != Kind::Clean
@@ -130,7 +136,7 @@ impl Book {
             .map(|g| g.points)
             .max()
             .unwrap_or(0);
-        self.trophies += m.earned - before;
+        self.trophies = updated_total(self.trophies, before, m.earned);
         for c in &mut self.chapters {
             c.locked = self.trophies < c.bar;
         }
@@ -157,7 +163,7 @@ pub fn history(week: u64) -> History {
             {
                 return;
             }
-            let in_week = (week..week + WEEK).contains(&time.at);
+            let in_week = board::in_window(time.at, week, week + WEEK);
             if !in_week && time.leg.0 != 0 {
                 return;
             }

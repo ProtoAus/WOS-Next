@@ -214,13 +214,22 @@ impl Ui {
         (self.screen[1] / 1080.).round().clamp(1., 3.)
     }
 
-    pub(super) fn stroke(&mut self, [a, b]: [[f32; 2]; 2], width: f32, colour: Colour) {
+    pub(super) fn stroke(&mut self, line: [[f32; 2]; 2], width: f32, colour: Colour) {
+        let [w, h] = self.screen;
+        self.stroke_in(line, width, colour, [0., 0., w, h]);
+    }
+    pub(super) fn stroke_in(
+        &mut self,
+        [a, b]: [[f32; 2]; 2],
+        width: f32,
+        colour: Colour,
+        clip: [f32; 4],
+    ) {
         let d = [b[0] - a[0], b[1] - a[1]];
         let len = d[0].hypot(d[1]);
         if len > 1e-3 && colour[3] > 0. {
-            let [w, h] = self.screen;
             let style = [3., (width + 1.) * 0.5, 1. / len, 0.];
-            self.quad([b[0], b[1], d[0], d[1]], [0., 0., w, h], colour, style);
+            self.quad([b[0], b[1], d[0], d[1]], clip, colour, style);
         }
     }
 

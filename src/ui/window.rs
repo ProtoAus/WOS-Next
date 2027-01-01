@@ -31,21 +31,32 @@ impl Ui {
         self.rect(x, y, w, h, ITEM, bg);
         self.text(x + w / 2., y + h / 2. + 5.5, SMALL, fg, text, false, true);
     }
+    /// No texture coordinates on chrome: use the first component for the
+    /// title band. Keep hover masks, blur and the 64-byte quad unchanged.
+    pub(super) fn chrome(
+        &mut self,
+        r: Rect,
+        header: f32,
+        hover: u8,
+        [opacity, radius, blur]: Look,
+    ) {
+        self.quad(
+            r,
+            [header.round(), 0., 0., 0.],
+            alpha(PANEL, opacity),
+            [2., radius, hover as f32, u8::from(blur != 0.) as f32],
+        );
+    }
     pub(super) fn window(
         &mut self,
         r: Rect,
         title: &str,
         (note, colour): (&str, Colour),
         hover: u8,
-        [opacity, radius, blur]: Look,
+        look: Look,
     ) {
         let [x, y, w, _] = r;
-        self.quad(
-            r,
-            [0.; 4],
-            alpha(PANEL, opacity),
-            [2., radius, hover as f32, u8::from(blur != 0.) as f32],
-        );
+        self.chrome(r, HEADER, hover, look);
         let cy = y + HEADER / 2.;
         self.rect(x + 20., cy - 5., 10., 10., 5., ICE);
         self.title([x + 44., cy + 6.], 19., INK, title, false);

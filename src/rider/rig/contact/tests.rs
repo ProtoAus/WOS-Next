@@ -28,17 +28,22 @@ fn check(p: &Pose, carry: bool) {
     }
 }
 
-// Independent signed distance from the actual near boot, not a proxy box.
-fn clearance(boot: Joint, plane: Plane) -> f32 {
+// Independent measurements on the actual near shells, not proxy boxes.
+fn shell(bone: usize, joint: Joint) -> impl Iterator<Item = V> {
     ASSET[16..16 + 2480 * 12]
         .as_chunks::<12>()
         .0
         .iter()
-        .filter(|v| v[6] == 3)
-        .map(|v| {
+        .filter(move |v| v[6] as usize == bone)
+        .map(move |v| {
             let point = from_fn(|i| i16::from_le_bytes([v[2 * i], v[2 * i + 1]]) as f32 / 512.);
-            dot(sub(boot.transform(point), plane.point), plane.normal)
+            joint.transform(point)
         })
+}
+
+fn clearance(boot: Joint, plane: Plane) -> f32 {
+    shell(3, boot)
+        .map(|v| dot(sub(v, plane.point), plane.normal))
         .fold(f32::INFINITY, f32::min)
 }
 
@@ -232,5 +237,140 @@ fn rolling_toes_clear_the_plane_through_the_carve_crossfade() {
             }
         }
         prev = p;
+    }
+}
+
+fn ramp(normal: V) -> Contact {
+    let plane = Plane {
+        normal,
+        point: scale(normal, -12.),
+    };
+    Contact {
+        feet: [Some(plane); 2],
+        ramp: 1.,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn carve_locks_the_stride_and_mirrors_the_trailing_hand_and_heel() {
+    let [left, right] = [1., -1.].map(|side| {
+        let c = ramp([0., -0.8 * side, 0.6]);
+        let mut rest = animate([0.; 3], 0., 0., 0., false);
+        let scrape = apply(&mut rest, &c).unwrap();
+        assert!(rest[7].rotate(Z)[1] * side > 0.35);
+        assert!(scrape.boot[0] < -13. && scrape.hand.unwrap()[0] < -10.);
+        for key in [1., 3., 6., 7., 8., 9., 18., 30., 34.] {
+            let mut pose = animate([key, key, 0.], 1., 80., 1., false);
+            apply(&mut pose, &c);
+            check(&pose, false);
+            for i in [0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 14, 15, 16] {
+                close(pose[i].pos(), rest[i].pos());
+            }
+        }
+        rest
+    });
+    for (i, j) in [0, 4, 5, 6, 1, 2, 3, 7, 8, 9, 10, 14, 15, 16, 11, 12, 13]
+        .into_iter()
+        .enumerate()
+    {
+        let [x, y, z] = left[i].pos();
+        close([x, -y, z], right[j].pos());
+    }
+}
+
+#[test]
+fn scrape_uses_rendered_vertices_and_releases_the_hand_for_carry() {
+    for z in [0.69f32, 0.6, 0.35, 0.12] {
+        for y in [-0.55, 0.55, (1. - z * z).sqrt(), -(1. - z * z).sqrt()] {
+            for direction in [-1., 1.] {
+                let normal = [direction * (1. - z * z - y * y).max(0.).sqrt(), y, z];
+                let (boot, hand) = if y < 0. { (3, 13) } else { (6, 16) };
+                for carry in [false, true] {
+                    let mut p = animate([7., 34., 0.1], 1., direction * 89., direction, carry);
+                    let c = Contact {
+                        carry,
+                        side: direction,
+                        vertical: direction * 500.,
+                        ..ramp(normal)
+                    };
+                    let scrape = apply(&mut p, &c).unwrap();
+                    check(&p, carry);
+                    close(scrape.normal, normal);
+                    assert_eq!(scrape.hand.is_some(), !carry, "{normal:?}");
+                    for (bone, point) in [(boot, Some(scrape.boot)), (hand, scrape.hand)] {
+                        if let Some(point) = point {
+                            assert!(shell(bone, p[bone]).any(|v| v == point));
+                            assert!((dot(point, normal) + 12.).abs() < 0.001);
+                        }
+                    }
+                    for i in [3, 6, 12, 13, 15, 16] {
+                        let gap = shell(i, p[i])
+                            .map(|v| dot(v, normal) + 12.)
+                            .fold(f32::INFINITY, f32::min);
+                        assert!(gap >= -0.001, "{normal:?} bone {i} clipped: {gap}");
+                        if i == 3 || i == 6 || (i == hand && !carry) {
+                            assert!(gap < 0.001);
+                        } else {
+                            assert!(gap > 1.);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cuts_cross_a_continuous_neutral_stance_and_scrapes_require_a_plant() {
+    let input = animate([7., 34., 0.1], 0., 0., 0., false);
+    let mut last = input;
+    for tick in -150..=150 {
+        let y = tick as f32 / 250.;
+        let mut p = input;
+        let scrape = apply(&mut p, &ramp([(0.84 - y * y).sqrt(), y, 0.4]));
+        check(&p, false);
+        if tick > -150 {
+            for (a, b) in p.iter().zip(last) {
+                let step = sub(a.pos(), b.pos());
+                assert!(dot(step, step) < 1., "{y}: {step:?}");
+            }
+        }
+        if y.abs() < 0.55 {
+            assert!(scrape.and_then(|s| s.hand).is_none());
+        }
+        last = p;
+    }
+    let c = ramp([0., 0.8, 0.6]);
+    let far = Plane {
+        point: [0., -90., 0.],
+        normal: [0., 0.8, 0.6],
+    };
+    for c in [
+        Contact {
+            ramp: 0.98,
+            ground: 0.02,
+            ..c
+        },
+        Contact {
+            ramp: 0.999,
+            air: 0.001,
+            ..c
+        },
+        Contact { landing: 0.1, ..c },
+        Contact {
+            feet: [c.feet[0], None],
+            ..c
+        },
+        Contact {
+            feet: [Some(far); 2],
+            ..c
+        },
+        ramp([0., 0.6, 0.8]),
+        ramp([0.8, 0., 0.6]),
+    ] {
+        let mut p = input;
+        assert!(apply(&mut p, &c).is_none());
+        check(&p, false);
     }
 }

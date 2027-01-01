@@ -168,6 +168,7 @@ typedef struct {
 static Live live, live_staged;
 static Shader shaders[23];
 static SDL_GPUSampleCount samples;
+static bool cutout_aa;
 static SDL_GPUTextureFormat colour_format, swap_format;
 static int current_vsync = -1;
 static SDL_GPUPresentMode current_mode;
@@ -502,6 +503,15 @@ static int pipeline(int id, SDL_GPUShader *vert, SDL_GPUShader *frag, int set) {
     target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_DST_COLOR;
     target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_COLOR;
   }
+  // Coverage is a sample mask, not transparency in the resolved picture.
+  // Leave the target alpha opaque (including screenshots).
+  const bool coverage = cutout_aa && id == CUTOUT;
+  if (coverage) {
+    target.blend_state.enable_color_write_mask = true;
+    target.blend_state.color_write_mask = SDL_GPU_COLORCOMPONENT_R |
+                                          SDL_GPU_COLORCOMPONENT_G |
+                                          SDL_GPU_COLORCOMPONENT_B;
+  }
   SDL_GPUColorTargetDescription targets[] = {
       target, {.format = RANGE, .blend_state.enable_color_write_mask = depths}};
   SDL_GPUGraphicsPipelineCreateInfo ci = {
@@ -532,6 +542,11 @@ static int pipeline(int id, SDL_GPUShader *vert, SDL_GPUShader *frag, int set) {
                       .num_color_targets = write_range ? 2 : 1,
                       .depth_stencil_format = DEPTH,
                       .has_depth_stencil_target = true}};
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+  // FRONT_CUTOUT was folded into CUTOUT above. Use the same sample mask for
+  // colour and depth, including mirrored, lit and instanced foliage.
+  ci.multisample_state.enable_alpha_to_coverage = coverage;
+#endif
   sets[set][slot] = SDL_CreateGPUGraphicsPipeline(dev, &ci);
   REQUIRE(sets[set][slot]);
   return 1;
@@ -741,9 +756,26 @@ int gpu_wait_done(void) {
   forget_last();
   return 1;
 }
+// Photo mode renders a 16:9 preview and temporarily allocates native UHD
+// targets for the shutter. Neither the compositor nor the monitor sets PNG size.
+static bool photo_mode;
+int gpu_photo_canvas(void) {
+  photo_mode = true;
+  return (W == 3840 && H == 2160) || targets(3840, 2160, range_map != NULL);
+}
+void gpu_photo_begin(void) {
+  photo_mode = true;
+  SDL_SetWindowTitle(win, "World of Surf   /   Map photography");
+  SDL_SetWindowSize(win, 1600, 900);
+}
 void gpu_canvas(Uint32 *size) {
-  int w, h;
-  if (SDL_GetWindowSizeInPixels(win, &w, &h) && w >= 720 && h >= 480 &&
+  int w = 0, h = 0;
+  if (SDL_GetWindowSizeInPixels(win, &w, &h) && photo_mode && w > 0 && h > 0) {
+    int unit = SDL_clamp(SDL_min(w / 16, h / 9), 45, 240);
+    w = unit * 16;
+    h = unit * 9;
+  }
+  if (w >= 720 && h >= (photo_mode ? 405 : 480) &&
       w <= 8192 && h <= 8192 && ((Uint32)w != W || (Uint32)h != H)) {
     // Avoid repeated allocation attempts and log spam while an oversized
     // window can't be backed. A size change or restored display can retry.
@@ -772,6 +804,7 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw,
   rider.asset = asset;
   rider.size = asset_size;
   REQUIRE(SDL_Init(SDL_INIT_VIDEO));
+  photo_mode = false;
   W = 1920;
   H = 1200;
   win = SDL_CreateWindow("World of Surf     •     WOS Next", W, H,
@@ -787,6 +820,10 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw,
   samples = aa == 4   ? SDL_GPU_SAMPLECOUNT_4
             : aa == 2 ? SDL_GPU_SAMPLECOUNT_2
                       : SDL_GPU_SAMPLECOUNT_1;
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+  cutout_aa = samples != SDL_GPU_SAMPLECOUNT_1 &&
+              SDL_GetVersion() >= SDL_VERSIONNUM(3, 4, 0);
+#endif
   // Use a matching linear UNORM target where possible. Never ask the
   // swapchain to convert the shader's already display-encoded output.
   colour_format = RGBA;
@@ -1034,7 +1071,7 @@ static bool is_lamp(const Draw *d) {
   return !d->sky_layer && d->alpha && (d->mode == 10 || d->mode == 11);
 }
 static void bind_world(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
-                       const Frame *f, const Draw *d) {
+                       const Frame *f, const Draw *d, int pipeline_id) {
   if (d->mode == 12) {
     float system[28];
     memcpy(system, d->surface, sizeof(d->surface));
@@ -1079,6 +1116,12 @@ static void bind_world(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
                       f->specular,  d->normal != 1, d->cutoff,   d->base != 0,
                       d->tint[0],   d->tint[1],     d->tint[2],  d->tint[3],
                       d->scroll[0], d->scroll[1],   f->ldr_page, 0};
+  // Negative flags.z requests coverage instead of a binary test. Use the
+  // actual pipeline, not the material: the same draw can be wireframe or
+  // single-sample range-only. Endpoint thresholds stay binary.
+  if (cutout_aa && (pipeline_id == CUTOUT || pipeline_id == FRONT_CUTOUT) &&
+      d->cutoff > 0.f && d->cutoff < 1.f)
+    params[6] = -d->cutoff;
   memcpy(params + 16, d->surface, sizeof(d->surface));
   // phase.z: -1 without scene depth, -2 in the 3D sky, which also has no
   // picture of what is behind the water.
@@ -1169,7 +1212,7 @@ static void draw_list(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
             pass, 0, &(SDL_GPUTextureSamplerBinding){range_map, samplers[2]},
             1);
     }
-    bind_world(cmd, pass, f, d);
+    bind_world(cmd, pass, f, d, current);
     const bool solid = d->first < l->solid;
     SDL_GPUBuffer *indices = solid ? l->first : l->second;
     if (bound != indices) {
@@ -1259,7 +1302,7 @@ static int draw_range(SDL_GPUCommandBuffer *cmd, const Frame *f,
             SDL_GPU_INDEXELEMENTSIZE_32BIT);
       }
       if (step == FAR_HOLES)
-        bind_world(cmd, pass, f, d);
+        bind_world(cmd, pass, f, d, -1);
       if (!count)
         first = d->first;
       count += d->count;
@@ -1310,7 +1353,7 @@ static void draw_crowd(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
     // All but which triangles.
     if (!last ||
         memcmp(&last->base, &d->base, sizeof(*d) - offsetof(Draw, base)) != 0)
-      bind_world(cmd, pass, f, last = d);
+      bind_world(cmd, pass, f, last = d, id);
     SDL_DrawGPUIndexedPrimitives(pass, d->count, h->copies, d->first, h->vertex,
                                  h->from);
   }
@@ -1407,11 +1450,22 @@ static int draw_mirror(SDL_GPUCommandBuffer *cmd, const Frame *f,
 }
 static void blit(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *src,
                  SDL_GPUTexture *dst, Uint32 w, Uint32 h) {
-  SDL_BlitGPUTexture(
-      cmd, &(SDL_GPUBlitInfo){.source = {.texture = src, .w = W, .h = H},
-                              .destination = {.texture = dst, .w = w, .h = h},
-                              .load_op = SDL_GPU_LOADOP_DONT_CARE,
-                              .filter = SDL_GPU_FILTER_LINEAR});
+  SDL_GPUBlitInfo info = {.source = {.texture = src, .w = W, .h = H},
+                          .destination = {.texture = dst, .w = w, .h = h},
+                          .load_op = SDL_GPU_LOADOP_DONT_CARE,
+                          .filter = SDL_GPU_FILTER_LINEAR};
+  if (photo_mode && (w != W || h != H)) {
+    Uint32 unit = SDL_min(w / 16, h / 9);
+    if (unit) {
+      info.destination.w = unit * 16;
+      info.destination.h = unit * 9;
+      info.destination.x = (w - info.destination.w) / 2;
+      info.destination.y = (h - info.destination.h) / 2;
+      info.load_op = SDL_GPU_LOADOP_CLEAR;
+      info.clear_color.a = 1;
+    }
+  }
+  SDL_BlitGPUTexture(cmd, &info);
 }
 // Wall-clock costs on the render thread, not GPU timestamp queries.
 // Fences are polled once at the next frame; never wait for diagnostics.
@@ -1643,7 +1697,8 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
     if (final && fsize) {
       SDL_BindGPUGraphicsPipeline(pass, pipelines[ALPHA]);
       bind_world(cmd, pass, f,
-                 &(Draw){.normal = 1, .frames = 1, .mode = 5, .alpha = 1});
+                 &(Draw){.normal = 1, .frames = 1, .mode = 5, .alpha = 1},
+                 ALPHA);
       SDL_BindGPUVertexBuffers(
           pass, 0, &(SDL_GPUBufferBinding){streams[PARTICLES].buf, 0}, 1);
       SDL_DrawGPUPrimitives(pass, fsize / SCENE_STRIDE, 1, 0, 0);
@@ -1738,7 +1793,11 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
       colour_format == BGRA ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32,
       pixels, 4 * W);
   REQUIRE(surf);
-  bool ok = SDL_SavePNG(surf, shot);
+  // The world's alpha channel can carry renderer data, not transparency.
+  SDL_Surface *rgb = photo_mode ? SDL_ConvertSurface(surf, SDL_PIXELFORMAT_RGB24) : surf;
+  bool ok = rgb && SDL_SavePNG(rgb, shot);
+  if (rgb != surf && rgb)
+    SDL_DestroySurface(rgb);
   SDL_DestroySurface(surf);
   SDL_UnmapGPUTransferBuffer(dev, readback);
   SDL_ReleaseGPUTransferBuffer(dev, readback);
@@ -1746,6 +1805,19 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
     out->submit = SDL_GetTicksNS() - recorded;
   REQUIRE(ok);
   return 1;
+}
+// Verify the actual encoded master and make a small local contact sheet tile.
+int gpu_photo_verify(const char *path, const char *preview) {
+  SDL_Surface *image = SDL_LoadPNG(path);
+  if (!image)
+    return 0;
+  SDL_Surface *tile = image->w == 3840 && image->h == 2160
+      ? SDL_ScaleSurface(image, 384, 216, SDL_SCALEMODE_LINEAR) : NULL;
+  SDL_DestroySurface(image);
+  bool ok = tile && SDL_SavePNG(tile, preview);
+  if (tile)
+    SDL_DestroySurface(tile);
+  return ok;
 }
 // A full-screen browser has its own opaque backdrop. Reuse the ordinary
 // submission, upload and presentation path without any hidden scene draws.
