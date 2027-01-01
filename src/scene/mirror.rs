@@ -58,6 +58,12 @@ struct Face {
     corners: Vec<V>,
 }
 #[derive(Default)]
+struct PoolMask {
+    pool: Option<usize>,
+    mask: selection::GroupMask,
+}
+
+#[derive(Default)]
 pub(super) struct Mirrors {
     pools: Vec<Pool>,
     faces: Vec<Face>,
@@ -65,6 +71,7 @@ pub(super) struct Mirrors {
     owner: Vec<u32>,
     draws: Vec<Draw>,
     visible: Vec<u32>,
+    candidates: Vec<PoolMask>,
     // The list holds for every camera this one covers.
     list: Option<(usize, Frustum, Layers, bool)>,
     upload: bool,
@@ -470,6 +477,40 @@ impl Scene {
             upload: std::mem::take(&mut m.upload) as i32,
         }
     }
+    // The reflecting plane and the union of its water faces' visibility
+    // rows are fixed. Never substitute the player's (or mirrored eye's) row.
+    fn reflection_slot(&mut self, pool: usize) -> usize {
+        if self.mirrors.candidates.is_empty() {
+            // Budget 256 KiB of masks (always allow one). Make only the
+            // directory here: masks are filled as pools come into view.
+            let bytes = selection::GroupMask::bytes_for(self.groups.len());
+            let slots = (256 * 1024 / bytes.max(1)).clamp(1, 64);
+            self.mirrors
+                .candidates
+                .resize_with(slots.min(self.mirrors.pools.len()), PoolMask::default);
+        }
+        let slot = pool % self.mirrors.candidates.len();
+        if self.mirrors.candidates[slot].pool != Some(pool) {
+            // A collision replaces the old mask, reusing its allocation.
+            let mut mask = std::mem::take(&mut self.mirrors.candidates[slot].mask);
+            let level = &self.mirrors.pools[pool];
+            mask.fill(&self.groups, |id, g| {
+                self.reflected(g)
+                    && self.bounds[id].above(level.normal, level.dist)
+                    && g.clusters.iter().any(|&c| {
+                        level
+                            .seen
+                            .get(c as usize / 8)
+                            .is_none_or(|b| b & (1 << (c % 8)) != 0)
+                    })
+            });
+            self.mirrors.candidates[slot] = PoolMask {
+                pool: Some(pool),
+                mask,
+            };
+        }
+        slot
+    }
     // As for the main view, the list has some slack and is seldom rebuilt, and
     // rather early than in one frame with the main list.
     fn fill_mirror(&mut self, pool: usize, camera: Frustum, pixels: f32, all: bool) {
@@ -484,11 +525,12 @@ impl Scene {
         let mut visible = std::mem::take(&mut self.mirrors.visible);
         draws.clear();
         visible.clear();
-        let level = &self.mirrors.pools[pool];
+        let slot = self.reflection_slot(pool);
         let eye = camera.axes().0;
         let mut last = None;
         let mut glass = vec![];
-        for (id, g) in self.groups.iter().enumerate() {
+        for id in self.mirrors.candidates[slot].mask.groups() {
+            let g = &self.groups[id];
             let bound: &Bound = &self.bounds[id];
             let layer = if g.prop {
                 self.layers.props
@@ -498,18 +540,7 @@ impl Scene {
             // Only the far sky, not the small models in front of it, as in
             // Source. They are often most of the triangles in view.
             let far = g.sky_layer && self.lib.materials[g.material].mode != 6;
-            if !layer
-                || far && !all
-                || !self.reflected(g)
-                || !bound.above(level.normal, level.dist)
-                || !camera.visible(bound, 0.)
-                || !camera.notable(bound, pixels)
-                || !g.clusters.iter().any(|&c| {
-                    level
-                        .seen
-                        .get(c as usize / 8)
-                        .is_none_or(|b| b & (1 << (c % 8)) != 0)
-                })
+            if !layer || far && !all || !camera.visible(bound, 0.) || !camera.notable(bound, pixels)
             {
                 continue;
             }

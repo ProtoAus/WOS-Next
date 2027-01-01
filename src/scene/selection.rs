@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Camera-independent candidates for the main view. The sorted groups and
+//! Camera-independent candidates for the main and reflected views. The groups and
 //! their BSP memberships are immutable by the time a scene is first drawn.
 use super::*;
 
 #[derive(Default)]
 pub(super) struct Candidates {
     row: Option<i32>,
-    words: Vec<u64>,
+    mask: GroupMask,
 }
 
 // An eye outside the directory sees every cluster, including on maps with
@@ -32,22 +32,42 @@ impl Candidates {
         if self.row == Some(row) {
             return;
         }
-        self.words.clear();
-        self.words.extend(groups.chunks(64).map(|chunk| {
-            let mut mask = 0;
-            for (i, g) in chunk.iter().enumerate() {
-                if g.start != g.end && g.clusters.iter().any(|&c| seen(vis, row, c)) {
-                    mask |= 1 << i;
-                }
-            }
-            mask
-        }));
+        self.mask.fill(groups, |_, g| {
+            g.start != g.end && g.clusters.iter().any(|&c| seen(vis, row, c))
+        });
         self.row = Some(row);
     }
 
     pub(super) fn groups(&self) -> impl Iterator<Item = usize> + '_ {
+        self.mask.groups()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct GroupMask(Vec<u64>);
+
+impl GroupMask {
+    pub(super) fn bytes_for(groups: usize) -> usize {
+        groups.div_ceil(64) * size_of::<u64>()
+    }
+
+    pub(super) fn fill(&mut self, groups: &[Group], keep: impl Fn(usize, &Group) -> bool) {
+        self.0.clear();
+        self.0
+            .extend(groups.chunks(64).enumerate().map(|(block, chunk)| {
+                let mut mask = 0;
+                for (i, g) in chunk.iter().enumerate() {
+                    if keep(block * 64 + i, g) {
+                        mask |= 1 << i;
+                    }
+                }
+                mask
+            }));
+    }
+
+    pub(super) fn groups(&self) -> impl Iterator<Item = usize> + '_ {
         // Ascending set bits preserve material batching and tie order for glass.
-        self.words
+        self.0
             .iter()
             .copied()
             .enumerate()

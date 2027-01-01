@@ -126,6 +126,61 @@ fn the_picture_shows_the_roof_but_no_water() {
     assert!(s.mirror_capacity() >= m.indices as usize);
 }
 #[test]
+fn reflection_membership_follows_the_pool_not_the_eye() {
+    let mut s = level();
+    // The low pool sees cluster 0 and 1, the high pool just cluster 1.
+    // Both should see the unclustered roof, never the water or the floor.
+    s.groups[0].clusters = vec![-1];
+    let material = s.groups[0].material;
+    for (z, cluster) in [(350., 0), (80., 1), (350., 1), (-300., 0)] {
+        quad(&mut s, material, [512., 0.], 30., z);
+        s.groups.last_mut().unwrap().clusters = vec![cluster];
+    }
+    s.groups[5].prop = true;
+    s.bounds = Bound::all(&s, 1).unwrap();
+    s.find_water();
+    s.mirrors.pools[0].seen = vec![0b11];
+    s.mirrors.pools[1].seen = vec![0b10];
+    // Force a collision in both directions.
+    s.mirrors.candidates = vec![PoolMask::default()];
+    s.cluster = 0;
+    let mut draw = |pool: usize, props, x, expected: &[usize]| {
+        s.layers.props = props;
+        let level = &s.mirrors.pools[pool];
+        let view = eye([x, 0., 500.]).mirrored(level.normal, level.dist, OVERSCAN);
+        s.fill_mirror(pool, view, 800., false);
+        let indices: Vec<_> = expected
+            .iter()
+            .flat_map(|&id| {
+                let g = &s.groups[id];
+                &s.indices[g.start..g.end]
+            })
+            .copied()
+            .collect();
+        assert_eq!(s.mirrors.visible, indices);
+    };
+    draw(0, false, 0., &[0, 3, 4]);
+    draw(0, true, 0., &[0, 3, 4, 5]);
+    draw(0, true, 3000., &[]); // same water, looking away from the whole scene
+    draw(1, true, 0., &[0, 5]);
+    draw(0, true, 0., &[0, 3, 4, 5]);
+}
+
+#[test]
+fn masks_are_lazy_and_survive_only_while_the_scene_is_the_same() {
+    let mut s = level();
+    assert!(s.mirrors.candidates.is_empty());
+    assert_eq!(s.reflection_slot(0), 0);
+    assert_eq!(s.mirrors.candidates[1].pool, None);
+    assert_eq!(s.reflection_slot(1), 1);
+    s.forget_mirror(); // device lost, not a different level
+    assert_eq!(s.mirrors.candidates[0].pool, Some(0));
+    assert_eq!(s.mirrors.candidates[1].pool, Some(1));
+    s.find_water();
+    assert!(s.mirrors.candidates.is_empty());
+}
+
+#[test]
 fn a_picture_is_kept_until_it_is_old_or_far_off() {
     let mut s = level();
     let drawn = |s: &mut Scene, at: V, every: f32| s.mirror(&eye(at), SIZE, every, false).redraw;
