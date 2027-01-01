@@ -8,7 +8,7 @@ impl Browser {
         m.mode == Some(self.mode)
             && (!self.installed || m.installed)
             && (self.tier == 0 || self.tier % 11 == m.tier as usize)
-            && (self.classes == 0 || crate::maps::compat::course(&m.id) == (self.classes == 1))
+            && (self.classes == 0 || m.has_timer() == (self.classes == 1))
     }
     fn build_index(&self, id: &str) -> Option<usize> {
         self.maps
@@ -34,7 +34,18 @@ impl Browser {
             .filter(|&i| matches(&self.maps[i]))
             .min_by_key(|&i| {
                 let m = &self.maps[i];
-                (m.id != self.query, pick != Some(&m.id), !m.installed)
+                // Prefer a downloadable edition to an unavailable family head,
+                // but never override an exact query, a saved pick or local play.
+                #[cfg(feature = "menu-web")]
+                let unavailable = self.web && !m.installed && m.offer.is_none();
+                #[cfg(not(feature = "menu-web"))]
+                let unavailable = false;
+                (
+                    m.id != self.query,
+                    pick != Some(&m.id),
+                    !m.installed,
+                    unavailable,
+                )
             })
     }
     pub fn build_switch(&self) -> Option<&Edition> {

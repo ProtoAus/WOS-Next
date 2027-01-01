@@ -263,12 +263,21 @@ impl Game {
         let name = course
             .restart_target(track, stage)
             .ok_or("No such stage or bonus on this map")?;
-        check(
-            self.points
-                .iter()
-                .any(|(n, ..)| n.eq_ignore_ascii_case(name)),
-            "missing BSP destination",
-        )?;
+        if let Some(world) = self.surf.as_ref() {
+            check(
+                world
+                    .course_start(course, &self.points, track, stage)
+                    .is_some(),
+                "No clear start for this route",
+            )?;
+        } else {
+            check(
+                self.points
+                    .iter()
+                    .any(|(n, ..)| n.eq_ignore_ascii_case(name)),
+                "missing BSP destination",
+            )?;
+        }
         if single {
             course.arm(track, stage);
         } else {
@@ -290,6 +299,17 @@ impl Game {
         self.saves.new_line();
         if let Some(world) = &mut self.surf {
             self.player = world.restart();
+            if let Some(course) = &mut self.course {
+                let (track, stage) = course.restart_leg();
+                if let Some(p) = world.course_start(course, &self.points, track, stage) {
+                    self.player = p;
+                    course.restart();
+                } else {
+                    // A missing destination must not start a clock back at spawn.
+                    course.reset();
+                }
+                course.write_label(&mut self.course_label);
+            }
         } else if let Some(spawn) = self.camera {
             self.player = spawn
         } else {
@@ -648,6 +668,10 @@ impl Game {
                         c.log("Use spots [filter], then spot <number>");
                     }
                 }
+                "reload_timer" if self.course.is_none() && !c.level.is_empty() => {
+                    self.change = Some(c.level.clone());
+                    self.quit = true;
+                }
                 "map" if !args.eq_ignore_ascii_case(&c.level) => match crate::maps::name(args) {
                     Ok(name) => {
                         self.change = Some(name);
@@ -913,8 +937,14 @@ impl Game {
             return false;
         }
         let jumped = if let Some(world) = &mut self.surf {
-            debug_assert!(self.course.is_none());
-            world.step(&mut self.player, cmd, before) && cmd.noclip == 0
+            let jumped = world.step(&mut self.player, cmd, before) && cmd.noclip == 0;
+            if let Some(course) = self.course.as_mut().filter(|_| cmd.noclip == 0) {
+                let first = jumped && course.first_jump(self.prev.pos);
+                course.tick(&self.prev, &self.player, cmd.dt);
+                first
+            } else {
+                jumped
+            }
         } else {
             // Game owns the active native map until a switch or drop.
             unsafe {

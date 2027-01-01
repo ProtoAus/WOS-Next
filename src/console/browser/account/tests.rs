@@ -126,6 +126,20 @@ fn panel_is_explicit_and_cannot_run_commands_or_leak_a_pin_on_error() {
 }
 
 #[test]
+fn only_queue_placement_updates_for_an_open_personal_view() {
+    let mut c = Console::new("surf_example", false);
+    c.browser = Some(Box::new(super::super::Browser::new(false)));
+    c.browser.as_mut().unwrap().account.enabled = true;
+    c.placement_changed();
+    assert!(c.browser.as_ref().unwrap().account.refresh_after.is_none());
+    c.browser.as_mut().unwrap().account.open = true;
+    c.placement_changed();
+    let b = c.browser.as_ref().unwrap();
+    assert!(b.account.refresh_after.is_some());
+    assert!(!b.account.busy());
+}
+
+#[test]
 fn guest_or_profile_data_alone_never_enables_a_new_link() {
     let mut a = Account::default();
     a.line("pin 12345678");

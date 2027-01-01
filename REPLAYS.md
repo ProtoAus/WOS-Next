@@ -100,9 +100,15 @@ A successful replay means the local simulation matched the claimed finish,
 **not** that somebody played live, or that the run is ranked. The checker sends
 nothing.
 
+## Local timers and automatic submissions
+
+A downloaded zone document on another map gives you an **unranked local timer**, not a new checker target. Times live in `runs/local/<map>/` and are not input replays. The local BSP mover doesn't use the native verifier. Some legacy checkpoint and movement rules differ; see [Maps](MENU.md#hosted-map-downloads).
+
+On a configured installation, `run_record 1` and `run_send 1` allow a sender to submit eligible clean and segmented PBs on supported mains and stages for Next verification. Restart before the attempt. The original public WOS leaderboard is read-only, and TAS posting needs separate confirmation. Use `--offline` for a local session.
+
 ## Send times to a group by yourself
 
-The game sends no recordings and knows no server for them. If your group has a
+The game has no built-in replay server. If your group has a
 board, put a program called `sender` beside `runs/`. After a run with a time is
 saved, and once shortly after the start for what is still open, the game runs
 `./sender --auto GAME` in that folder. GAME is the running program, for

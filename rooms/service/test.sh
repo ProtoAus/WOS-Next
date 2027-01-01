@@ -24,6 +24,7 @@ reject() {
     fi
 }
 export WOS_REVISION=0123456789abcdef
+unset WOS_LOCAL_IPV4
 for ip in 172.32.0.1 2600:1234:5555::99; do
     if [[ $ip == *:* ]]; then
         ip -6 addr add "$ip/128" dev lo nodad
@@ -62,7 +63,26 @@ for ip in 172.32.0.1 2600:1234:5555::99; do
     mv "$work/address" "$server/address"
     reject "$binary" --service --directory "$server" "$WOS_BIND" "$WOS_REVISION"
     reject "$binary" --service --internet --directory "$server" "${WOS_BIND%:*}:47124" "$WOS_REVISION"
-    cargo test --offline --locked -j2 --manifest-path rooms/Cargo.toml --features relay --test service -- --ignored --nocapture
+    test_service=(cargo test --offline --locked -j2 --manifest-path rooms/Cargo.toml --features relay --test service -- --ignored --nocapture)
+    "${test_service[@]}"
+    service=("$binary" --service --internet --directory "$server" "$WOS_BIND" "$WOS_REVISION")
+    for bad in 0.0.0.0 127.0.0.1 169.254.1.1 100.64.0.1 192.0.2.1 172.32.0.1 ::1 192.168.88.10:47123; do
+        reject env WOS_LOCAL_IPV4="$bad" "${check[@]}"
+        reject env WOS_LOCAL_IPV4="$bad" "${service[@]}"
+    done
+    export WOS_LOCAL_IPV4=192.168.88.10
+    if [[ $ip == *:* ]]; then
+        reject "${check[@]}"
+        reject "${service[@]}"
+    else
+        ip addr add "$WOS_LOCAL_IPV4/32" dev lo
+        "${check[@]}" --guest-profile "$profile"
+        reject "$binary" --service --internet --directory "$server" "$ip:47124" "$WOS_REVISION"
+        reject env WOS_LOCAL_IPV4=192.168.88.11 "${service[@]}"
+        python3 -IB rooms/service/test_forward.py "${test_service[@]}"
+        echo 'Passed: pinned Internet clients via forwarded IPv4 service'
+    fi
+    unset WOS_LOCAL_IPV4
     umount "$server/members"
     trap 'rm -rf -- "$work"' EXIT
 done

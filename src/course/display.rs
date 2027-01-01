@@ -76,10 +76,10 @@ impl Course {
                 emit(kind, index != 0, points, z);
             };
             for (i, start) in track.starts.iter().enumerate() {
-                push(
-                    if i == 0 { Zone::Start } else { Zone::Stage },
-                    &start.region,
-                );
+                let kind = if i == 0 { Zone::Start } else { Zone::Stage };
+                for region in &start.regions {
+                    push(kind, region);
+                }
             }
             for checkpoint in &track.checkpoints {
                 for region in &checkpoint.0 {

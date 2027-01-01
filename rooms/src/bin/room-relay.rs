@@ -35,7 +35,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         [n] => n.parse()?,
         _ => return Err("expected one optional room size".into()),
     };
-    let relay = Relay::bind_in(Path::new(dir), addr.parse()?, revision, size, scope)?;
+    // WOS_LOCAL_IPV4 belongs only to the service; invitation files, LAN and
+    // interactive commands cannot opt into forwarding or change the endpoint.
+    let local = if service {
+        std::env::var_os("WOS_LOCAL_IPV4").filter(|ip| !ip.is_empty())
+    } else {
+        None
+    };
+    let relay = if let Some(ip) = local {
+        let ip = ip.to_str().ok_or("invalid WOS_LOCAL_IPV4")?.parse()?;
+        Relay::bind_forwarded(Path::new(dir), addr.parse()?, ip, revision, size)?
+    } else {
+        Relay::bind_in(Path::new(dir), addr.parse()?, revision, size, scope)?
+    };
     let relay = if directory { relay.directory() } else { relay };
     let relay = if public { relay.allow_guests()? } else { relay };
     #[cfg(target_os = "linux")]

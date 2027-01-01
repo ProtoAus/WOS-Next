@@ -37,6 +37,7 @@ fn completed(b: &mut Browser) {
     b.download = Some(Transfer {
         intent: b.intent().unwrap(),
         launch: true,
+        timer_only: b.download_map().unwrap().installed,
         job: None,
         label: "Installed".into(),
         scanned: false,
@@ -140,6 +141,7 @@ fn mission_rules_and_exact_timed_files_apply_before_download() {
     assert!(b.download_button(false).is_some());
     let index = b.maps.iter().position(|m| m.id == "surf_demise").unwrap();
     b.maps[index].installed = true;
+    b.maps[index].missing_zone = true;
     assert_eq!(b.download_button(false).as_deref(), Some("Get timer"));
     b.maps[index].timed = vec![(0, 0)];
     assert!(b.download_button(false).is_none());
@@ -235,15 +237,27 @@ fn live_get_and_play() {
     }
     assert!(fs::read_dir("maps").unwrap().next().is_none());
     let direct = std::env::var_os("WOS_MAP_TEST_DIRECT").is_some();
+    let local = std::env::var_os("WOS_MAP_TEST_BHOP").is_some();
+    let null = std::env::var_os("WOS_MAP_TEST_NULL").is_some();
+    let target = if null {
+        "surf_null"
+    } else if local {
+        "bhop_2006isback"
+    } else {
+        "surf_anubis"
+    };
     let mut c = Console::new("", false);
     c.picker.open = true;
     c.picker.launch = true;
     let mut b = Browser::new(true);
-    b.status = Connection::Online;
     if direct {
-        assert!(b.request_hosted("surf_anubis"));
+        b.status = Connection::Online;
+        assert!(b.request_hosted(target));
     } else {
-        b.go(1);
+        b.start_maps();
+        if local {
+            b.mode = super::super::catalogue::Mode::Bhop;
+        }
     }
     c.browser = Some(Box::new(b));
     let start = Instant::now();
@@ -259,7 +273,7 @@ fn live_get_and_play() {
             && let Some(i) = b
                 .visible
                 .iter()
-                .position(|&i| b.maps[i].id == "surf_anubis" && b.maps[i].offer.is_some())
+                .position(|&i| b.maps[i].id == target && b.maps[i].offer.is_some())
         {
             b.select(i);
             assert_eq!(b.download_button(false).as_deref(), Some("Get & play"));
@@ -272,8 +286,118 @@ fn live_get_and_play() {
         assert!(start.elapsed() < Duration::from_secs(120));
         std::thread::sleep(Duration::from_millis(16));
     }
-    assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_anubis"));
+    assert_eq!(c.actions.pop_front(), Some(format!("map {target}")));
     let m = c.browser.as_ref().unwrap().selected().unwrap();
     assert!(m.installed && m.timed.contains(&(0, 0)));
+    assert_eq!(m.local_timer, local || null);
+    if null {
+        use crate::transition::Mode;
+        assert!(crate::course::Course::load(std::path::Path::new("maps"), target).is_err());
+        assert_eq!(
+            Mode::select(target, false, true).unwrap().for_play(target),
+            Mode::Surf
+        );
+    }
     assert!(c.browser.as_ref().unwrap().download_button(false).is_none());
+}
+
+#[test]
+#[ignore = "set WOS_MAPDL_FIXTURE to a public MAPDL v1 export; no network"]
+fn every_enabled_build_is_selectable_by_exact_name() {
+    let path = std::env::var_os("WOS_MAPDL_FIXTURE").unwrap();
+    let raw = std::fs::read(path).unwrap();
+    let mut b = Browser::new(true);
+    b.start_maps();
+    b.replace_maps(super::super::catalogue::load(Some(&raw)).unwrap());
+    let mut found = 0;
+    for line in std::str::from_utf8(&raw).unwrap().lines().skip(1) {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        if fields.first() != Some(&"dl") || fields.len() < 14 || fields[12..14] != ["1", "1"] {
+            continue;
+        }
+        b.mode = match fields[2] {
+            "surf" => super::super::catalogue::Mode::Surf,
+            "bhop" => super::super::catalogue::Mode::Bhop,
+            _ => continue,
+        };
+        b.query = fields[1].to_ascii_lowercase();
+        b.refilter();
+        let i = b
+            .visible
+            .iter()
+            .position(|&i| b.maps[i].id == b.query)
+            .unwrap_or_else(|| panic!("Unlisted build {}", b.query));
+        b.select(i);
+        let selected = b.selected().unwrap();
+        assert!(selected.offer.is_some(), "No offer for {}", b.query);
+        if !selected.installed {
+            assert!(b.downloadable().is_some(), "{}", b.query);
+        }
+        found += 1;
+    }
+    assert!(found > 0);
+    eprintln!("Checked {found} enabled builds");
+}
+
+#[test]
+fn installed_missing_timer_is_explicit_and_failure_restores_play() {
+    let mut b = Browser::new(true);
+    let mut m = map("surf_sample");
+    m.installed = true;
+    m.missing_zone = true;
+    b.replace_maps(vec![m]);
+    b.go(1);
+    assert_eq!(b.download_button(false).as_deref(), Some("Timer & play"));
+    assert!(b.download_hint(false).unwrap().contains("Download timer"));
+    assert!(b.download.is_none());
+    b.web = false;
+    assert!(b.download_button(false).is_none());
+    b.web = true;
+    b.download_failed(&b.intent().unwrap(), "Timer unavailable");
+    assert!(b.note.contains("F5"));
+    assert!(b.download_button(false).is_none());
+    assert!(!b.request_download(false, false));
+    assert!(b.selected().unwrap().installed);
+    b.maps[0].missing_zone = true;
+    completed(&mut b);
+    b.maps[0].missing_zone = false;
+    b.io.scan = false;
+    b.scanned_download(true);
+    assert!(b.poll_download(&mut None));
+    assert!(!b.poll_download(&mut None));
+}
+#[test]
+fn downloadable_variant_beats_disabled_default_but_not_installed_or_explicit() {
+    let mut b = Browser::new(true);
+    let mut base = map("surf_sample");
+    base.offer = None;
+    let mut entries = [base, map("surf_sample_css")]
+        .into_iter()
+        .map(|m| (m.id.clone(), m))
+        .collect();
+    super::super::catalogue::editions(&mut entries, &Default::default());
+    b.replace_maps(entries.into_values().collect());
+    b.go(1);
+    assert_eq!(b.selected().unwrap().id, "surf_sample_css");
+    assert!(b.download_hint(false).unwrap().contains("+ timer"));
+    b.maps[0].installed = true;
+    assert_eq!(b.listed_build(0), Some(0));
+    b.query = "surf_sample_css".into();
+    assert_eq!(b.listed_build(0), Some(1));
+}
+#[test]
+fn fresh_install_without_a_gateway_timer_launches_once_and_does_not_repair_loop() {
+    let mut b = Browser::new(true);
+    b.replace_maps(vec![map("surf_sample")]);
+    b.go(1);
+    completed(&mut b);
+    b.maps[0].installed = true;
+    b.maps[0].missing_zone = true;
+    b.io.scan = false;
+    b.scanned_download(true);
+    assert!(b.poll_download(&mut None));
+    assert!(!b.poll_download(&mut None));
+    assert!(b.download_button(false).is_none());
+    assert!(!b.request_download(true, false));
+    assert!(b.note.contains("Timer unavailable"));
 }

@@ -91,6 +91,9 @@ fn recoverable(a: &Attempt) -> bool {
 #[derive(Default)]
 pub struct Recorder {
     map: String,
+    // The per-map local mover has no verifier or replayable input format.
+    // Keep its time-only files out of the sender's runs/<map>/*.run queue.
+    local: bool,
     pub map_bytes: u64,
     pub dir: Option<PathBuf>,
     /// The clock of the event or tick being handled, in SDL's nanoseconds.
@@ -340,8 +343,13 @@ impl Tape {
 }
 
 impl Recorder {
+    #[cfg(test)]
     pub fn open(&mut self, map: &str, disk: bool) {
+        self.open_map(map, disk, false);
+    }
+    pub(super) fn open_map(&mut self, map: &str, disk: bool, local: bool) {
         self.stop(0);
+        self.local = local;
         self.old.clear();
         self.last = None;
         self.known.clear();
@@ -349,7 +357,8 @@ impl Recorder {
         self.map_bytes = crate::maps::find(map)
             .and_then(|(_, path)| Ok(std::fs::metadata(path)?.len()))
             .unwrap_or(0);
-        self.dir = disk.then(|| Path::new("runs").join(map));
+        let folder = if local { "runs/local" } else { "runs" };
+        self.dir = disk.then(|| Path::new(folder).join(map));
         if let Some(dir) = &self.dir {
             self.writer.send(Job::Sweep(dir.clone()));
         }
@@ -361,7 +370,12 @@ impl Recorder {
             id: self.made,
             run: Run {
                 map: self.map.clone(),
-                motion: file::MOTION.into(),
+                motion: if self.local {
+                    "local-time"
+                } else {
+                    file::MOTION
+                }
+                .into(),
                 start: Head {
                     created: now(),
                     map_bytes: self.map_bytes,
@@ -718,7 +732,7 @@ impl Game {
         if r.tape.as_ref().is_some_and(|t| t.practice != practice) {
             r.stop(tick);
         }
-        let wanted = c.on("run_record");
+        let wanted = self.surf.is_none() && c.on("run_record");
         let parts = r.tape.as_ref().map_or(1, |t| t.parts(kind, next));
         let stale = r.tape.as_ref().is_none_or(|t| {
             let again = t.run.ticks >= LEAD || t.state.done || t.mute && wanted;
@@ -732,7 +746,11 @@ impl Game {
             (course.armed() || next) && stale
         };
         if begin {
-            let (carried, whole) = carried();
+            let (carried, whole) = if self.surf.is_some() {
+                (Carried::default(), true)
+            } else {
+                carried()
+            };
             let start = Head {
                 player: self.player,
                 attempt: Some(a),
@@ -865,7 +883,8 @@ impl Game {
         t.state.done = true;
         // Publish the edge the timer actually recorded, before any disk or
         // network round trip. Playback and restoring a finished save skip it.
-        if let Some(time) = run.time
+        if self.surf.is_none()
+            && let Some(time) = run.time
             && let Some(browser) = c.browser.as_mut()
             && let Some(news) = browser.mission_finish(&run.map, time)
         {
@@ -971,11 +990,12 @@ impl Game {
         });
         let tick = self.ticks;
         let r = &mut self.record;
-        if going {
+        if going && self.surf.is_none() {
             let place = Item::place(&self.player, carried().0, false);
             r.since.retry(self.hud_revision, place);
         }
         match &mut r.tape {
+            Some(_) if going && self.surf.is_some() => {} // time only, no native motion state
             Some(t) if going => {
                 t.state.view = self.player;
                 t.state.trace = Trace::at(self.player.pos);

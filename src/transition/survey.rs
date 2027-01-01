@@ -42,7 +42,9 @@ fn restart(g: &mut Game, c: &mut Console) -> Result<()> {
     g.actions(c);
     playable(g)?;
     check(g.player.vel == [0.; 3], "restart retained velocity")?;
-    if let Some(world) = &g.surf {
+    if let Some(world) = &g.surf
+        && g.course.is_none()
+    {
         check(
             g.player.pos == world.spawn.pos,
             "free play did not reset to spawn",
@@ -54,7 +56,7 @@ fn restart(g: &mut Game, c: &mut Console) -> Result<()> {
 
 fn exercise(id: &str) -> Result<()> {
     let level = maps::name(id)?;
-    let mode = Mode::select(&level, false, false)?;
+    let mode = Mode::select(&level, false, false)?.for_play(&level);
     let (files, bsp) = maps::load_level(&level, mode.native(), mode == Mode::Surf)?;
     let setup = Start::read(&files, &level, mode, mode == Mode::Hallway)?;
     let spawn = setup.stage(bsp)?;

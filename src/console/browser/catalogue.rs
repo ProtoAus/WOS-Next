@@ -43,11 +43,14 @@ pub struct Map {
     pub id: String,
     pub name: String,
     pub installed: bool,
-    /// Routes from the pinned timer document, never catalogue claims.
+    /// Installed timer routes only. Local timing does not imply verification.
     pub timed: Vec<(usize, usize)>,
+    pub local_timer: bool,
     pub public: bool,
     #[cfg(feature = "menu-web")]
     pub(crate) offer: Option<maps::install::Offer>,
+    #[cfg(feature = "menu-web")]
+    pub(super) missing_zone: bool,
     pub mode: Option<Mode>,
     pub edition: Option<Edition>,
     pub(super) momentum: bool,
@@ -72,6 +75,16 @@ impl Map {
             name: name.into(),
             ..Self::default()
         }
+    }
+    pub fn has_timer(&self) -> bool {
+        if !self.timed.is_empty() || maps::compat::course(&self.id) {
+            return true;
+        }
+        #[cfg(feature = "menu-web")]
+        if !self.installed && self.offer.as_ref().is_some_and(maps::install::Offer::zoned) {
+            return true;
+        }
+        false
     }
     pub fn family(&self) -> &str {
         self.edition.as_ref().map_or(&self.id, |e| &e.ids[0])
@@ -229,15 +242,36 @@ fn public_list(
         return;
     }
     #[cfg(feature = "menu-web")]
-    let mut seen = std::collections::BTreeSet::new();
-    for line in lines.take(32768).filter(|s| s.len() <= 512) {
+    let mut seen = BTreeSet::new();
+    // Never issue an offer from a truncated inventory: an unseen row can
+    // conflict with it. Even malformed or disabled rows reserve their slug.
+    if _live && lines.clone().nth(32768).is_some() {
+        return;
+    }
+    for line in lines.take(32768) {
+        let mut fields = line.split_ascii_whitespace();
+        let (Some("dl"), Some(name)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        if !valid(name) {
+            continue;
+        }
+        let id = name.to_ascii_lowercase();
+        #[cfg(feature = "menu-web")]
+        if _live && !seen.insert(id.clone()) {
+            if let Some(m) = entries.get_mut(&id) {
+                m.offer = None;
+            }
+            continue;
+        }
+        if line.len() > 512 {
+            continue;
+        }
         let v: Vec<_> = line.split_ascii_whitespace().collect();
         // Current MAPDL v1 adds zoned, enabled, mode_enabled and an
         // optional Ahop bit after `of`. Older exports stop before/after `of`.
         if !matches!(v.len(), 10 | 11 | 14 | 15)
             || v.len() >= 14 && v[11..].iter().any(|s| !matches!(*s, "0" | "1"))
-            || v[0] != "dl"
-            || !valid(v[1])
             || entries.len() >= 65536
         {
             continue;
@@ -245,17 +279,12 @@ fn public_list(
         let Some(mode) = Mode::parse(v[2]) else {
             continue;
         };
-        let id = v[1].to_ascii_lowercase();
-        let m = entries.entry(id.clone()).or_insert_with(|| Map::new(v[1]));
+        let m = entries.entry(id.clone()).or_insert_with(|| Map::new(name));
         m.public = true;
         m.mode = Some(mode);
         #[cfg(feature = "menu-web")]
         if _live {
-            m.offer = if seen.insert(id.clone()) {
-                maps::install::Offer::from_row(&v)
-            } else {
-                None // Ambiguous slugs, including case-only collisions.
-            };
+            m.offer = maps::install::Offer::from_row(&v);
         }
         m.momentum = v[3].contains(['m', 'b']);
         m.css = v[3].contains('k');
@@ -381,10 +410,22 @@ pub fn load(remote: Option<&[u8]>) -> Result<Vec<Map>, String> {
             .or_insert_with(|| Map::new(&name));
         m.installed = true;
         m.name = name;
-        if maps::compat::course(&m.id)
-            && let Ok(course) = crate::course::Course::load(&paths::course_maps(&m.id), &m.id)
-        {
+        let dir = paths::course_maps(&m.id);
+        m.local_timer = !maps::compat::course(&m.id) || maps::compat::local_revision(&dir, &m.id);
+        let course = if !m.local_timer {
+            crate::course::Course::load(&dir, &m.id)
+        } else {
+            crate::course::Course::load_local(&dir, &m.id)
+        };
+        if let Ok(course) = course {
             m.timed = course.legs();
+        }
+        #[cfg(feature = "menu-web")]
+        if m.timed.is_empty() && m.offer.as_ref().is_some_and(maps::install::Offer::zoned) {
+            m.missing_zone = dir
+                .join(format!("zones/local/{}.json", m.id))
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         }
     }
     editions(&mut entries, &parents);
@@ -575,7 +616,7 @@ mod tests {
         assert!(!e.contains_key("nope"));
         assert_eq!(e["jump"].mode, Some(Mode::Bhop));
         #[cfg(feature = "menu-web")]
-        assert!(e["jump"].offer.is_none());
+        assert!(e["jump"].offer.as_ref().unwrap().zoned());
         assert_eq!(e["surf_a_css"].family(), "surf_b");
         assert_eq!(e.values().filter(|m| m.edition.is_some()).count(), 2);
     }
@@ -678,10 +719,32 @@ mod tests {
         public_list(one, &mut e, &mut parents, false);
         assert!(e["surf_a"].offer.is_none());
         public_list(one, &mut e, &mut parents, true);
-        assert!(e["surf_a"].offer.is_some());
+        assert!(!e["surf_a"].offer.as_ref().unwrap().zoned());
         let two = format!("{one}dl Surf_A surf m 2 34 2026-01-01 0 0 0 - 0 1 1\n");
         public_list(&two, &mut e, &mut parents, true);
         assert!(e["surf_a"].offer.is_none());
+    }
+    #[test]
+    #[cfg(feature = "menu-web")]
+    fn live_duplicates_deny_an_offer_even_when_one_row_is_malformed_or_disabled() {
+        let valid = "dl bhop_Demo bhop m 2 500 2026-10-11 0 0 0 - 1 1 1 1";
+        for bad in [
+            "dl BHOP_demo",
+            "dl bhop_demo bhop m 2 500 2026-10-11 0 0 0 - 1 1 0 1",
+            "dl bhop_demo kz m 2 500 2026-10-11 0 0 0 - 1 1 1",
+            "dl bhop_demo bhop m 2 500 2026-10-11 0 0 0 - 1 x 1",
+        ] {
+            for rows in [format!("{valid}\n{bad}"), format!("{bad}\n{valid}")] {
+                let mut entries = Index::new();
+                public_list(
+                    &format!("FTESURF-MAPDL 1\n{rows}"),
+                    &mut entries,
+                    &mut BTreeMap::new(),
+                    true,
+                );
+                assert!(entries.values().all(|m| m.offer.is_none()));
+            }
+        }
     }
     #[test]
     fn atlas_bounds() {

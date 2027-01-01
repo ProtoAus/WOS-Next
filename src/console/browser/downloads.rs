@@ -30,6 +30,7 @@ struct Intent {
 pub(super) struct Transfer {
     intent: Intent,
     launch: bool,
+    timer_only: bool,
     job: Option<Job>,
     label: String,
     scanned: bool,
@@ -99,12 +100,11 @@ impl Browser {
     }
     fn downloadable(&self) -> Option<(&Map, &Offer)> {
         let m = self.download_map()?;
-        // An installed free-play map remains playable. A timed mission can
-        // fetch its missing, engine-pinned zone document without replacing it.
-        if m.installed && !(self.missions() && m.timed.is_empty() && compat::course(&m.id)) {
+        let offer = m.offer.as_ref()?;
+        if m.installed && !(m.missing_zone && m.timed.is_empty() && offer.zoned()) {
             return None;
         }
-        Some((m, m.offer.as_ref()?))
+        Some((m, offer))
     }
     fn intent(&self) -> Option<Intent> {
         let m = self.download_map()?;
@@ -162,7 +162,11 @@ impl Browser {
             });
         }
         Some(if map.installed {
-            "Get timer".into()
+            if !self.missions() && self.play_access(invited).is_ok() {
+                "Timer & play".into()
+            } else {
+                "Get timer".into()
+            }
         } else if self.play_access(invited).is_ok() {
             "Get & play".into()
         } else {
@@ -172,16 +176,22 @@ impl Browser {
     pub fn download_hint(&self, invited: bool) -> Option<String> {
         if let Some(t) = &self.download {
             return Some(format!(
-                "{}   {}   /   {} MiB     F8  Cancel{}",
+                "{}   {}   /   {}     F8  Cancel{}",
                 t.intent.id,
                 t.label,
-                t.intent.offer.mib(),
+                if t.timer_only {
+                    "timer".into()
+                } else {
+                    format!("{} MiB", t.intent.offer.mib())
+                },
                 if t.launch { "     Play when ready" } else { "" }
             ));
         }
         let (m, offer) = self.downloadable()?;
         let size = if m.installed {
             "timer".into()
+        } else if offer.zoned() {
+            format!("{} MiB + timer", offer.mib())
         } else {
             format!("{} MiB", offer.mib())
         };
@@ -213,21 +223,42 @@ impl Browser {
             self.changed();
             return true;
         };
-        match intent.offer.clone().start(intent.builds.clone()) {
+        let timer_only = map.installed;
+        let offer = intent.offer.clone();
+        let job = if timer_only {
+            offer.repair_timer(intent.builds.clone())
+        } else {
+            offer.start(intent.builds.clone())
+        };
+        match job {
             Ok(job) => {
                 self.note.clear();
                 self.download = Some(Transfer {
                     intent,
+                    timer_only,
                     launch: self.play_access(invited).is_ok(),
                     job: Some(job),
                     label: "Starting".into(),
                     scanned: false,
                 });
             }
-            Err(e) => self.note = e,
+            Err(e) => self.download_failed(&intent, &e),
         }
         self.changed();
         true
+    }
+    fn download_failed(&mut self, intent: &Intent, reason: &str) {
+        self.note = format!("{}: {reason}", intent.id);
+        // A timer repair must not trap an installed map behind the download
+        // button. The next disk scan (F5) can offer it again.
+        if let Some(m) = self.maps.iter_mut().find(|m| m.id == intent.id)
+            && m.installed
+            && m.missing_zone
+            && m.offer.as_ref() == Some(&intent.offer)
+        {
+            m.missing_zone = false;
+            self.note.push_str(". Play without timer or F5 to retry");
+        }
     }
     pub(super) fn disarm(&mut self) {
         self.requested = None;
@@ -284,8 +315,8 @@ impl Browser {
                     self.changed();
                 }
                 Some(Err(reason)) => {
-                    self.note = format!("{}: {reason}", t.intent.id);
-                    self.download = None;
+                    let failed = self.download.take().unwrap();
+                    self.download_failed(&failed.intent, &reason);
                     self.changed();
                 }
                 None => {
@@ -304,6 +335,13 @@ impl Browser {
         let done = self.download.take().unwrap();
         self.changed();
         self.note = format!("Installed {}", done.intent.id);
+        if self
+            .maps
+            .iter()
+            .any(|m| m.id == done.intent.id && m.missing_zone)
+        {
+            self.download_failed(&done.intent, "Timer unavailable");
+        }
         // Re-enter the regular Play handler. It checks admission, active
         // events, routes, player identity and room membership again.
         done.launch && self.download_map().is_some_and(|m| m.installed)

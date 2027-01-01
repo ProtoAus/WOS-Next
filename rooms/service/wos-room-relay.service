@@ -10,6 +10,7 @@ NotifyAccess=main
 User=wos-relay
 Group=wos-relay
 Environment=WOS_GUESTS=
+Environment=WOS_LOCAL_IPV4=
 EnvironmentFile=/etc/wos-relay/relay.conf
 BindReadOnlyPaths=/etc/wos-relay/members:/etc/wos-relay/relay/members
 ExecStartPre=/usr/bin/python3 -IB /usr/local/libexec/wos-relay-check.py /etc/wos-relay/relay

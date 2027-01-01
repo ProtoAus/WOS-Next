@@ -9,7 +9,7 @@ use quinn::{Connection, Endpoint, RecvStream, SendStream, rustls::pki_types::Pri
 use std::{
     collections::HashSet,
     fs,
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -401,14 +401,41 @@ impl Relay {
         capacity: usize,
         scope: Scope,
     ) -> Result<Self> {
-        if !(2..=CAPACITY).contains(&capacity) {
-            return Err("room size must be 2 to 32".into());
-        }
         if !scope.permits(addr.ip()) {
             return Err("bind address outside the requested scope".into());
         }
         if scope == Scope::Internet && scope.address(dir)? != addr {
             return Err("bind the public address and port provisioned for this directory".into());
+        }
+        Self::listen(dir, addr, revision, capacity, scope)
+    }
+    /// Server-side IPv4 destination NAT only. Keep the pinned public endpoint,
+    /// Internet admission and public source checks even on a private socket.
+    pub fn bind_forwarded(
+        dir: &Path,
+        public: SocketAddr,
+        local: Ipv4Addr,
+        revision: &str,
+        capacity: usize,
+    ) -> Result<Self> {
+        if !public.is_ipv4() || public.port() < 1024 || Scope::Internet.address(dir)? != public {
+            return Err("expected the provisioned public IPv4 and unprivileged port".into());
+        }
+        if !local.is_private() {
+            return Err("expected a private RFC 1918 relay address".into());
+        }
+        let addr = SocketAddr::from((local, public.port()));
+        Self::listen(dir, addr, revision, capacity, Scope::Internet)
+    }
+    fn listen(
+        dir: &Path,
+        addr: SocketAddr,
+        revision: &str,
+        capacity: usize,
+        scope: Scope,
+    ) -> Result<Self> {
+        if !(2..=CAPACITY).contains(&capacity) {
+            return Err("room size must be 2 to 32".into());
         }
         let revision = course_id(revision)?;
         let mut room = Room {

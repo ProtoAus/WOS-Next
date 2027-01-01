@@ -12,7 +12,8 @@ fn interactive(args: &[String]) -> bool {
     let mut it = args.iter().enumerate();
     while let Some((i, arg)) = it.next() {
         match arg.as_str() {
-            "--menu-web" | "--gamepad" | "--sound" | "--history" | "--no-log" | "--no-hud" => (),
+            "--menu-web" | "--gamepad" | "--sound" | "--no-sound" | "--history" | "--no-log"
+            | "--no-hud" => (),
             "--map" if !map => {
                 if it
                     .next()
@@ -177,6 +178,7 @@ mod tests {
             "--map surf_z --gamepad",
             "--menu-web",
             "bhop_a --sound",
+            "surf_a --no-sound --menu-web",
         ] {
             assert!(launch(args), "{args}");
         }
@@ -193,6 +195,9 @@ mod tests {
             "--photo-queue",
             "--classic-menu",
             "surf_z --exec quit",
+            "surf_z --no-sound --exec quit",
+            "--no-sound --offline",
+            "--no-sound --shot",
             "--check-online path",
             "--map name --frames 1",
             "surf_a --practice",

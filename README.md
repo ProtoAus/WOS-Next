@@ -1,6 +1,8 @@
 # World of Surf Next
 
-A standalone surf game for Linux. Practise a route, race your best time or join friends on a private network. Bring your own trusted `.bsp` maps.
+A standalone surf game for Linux. Run `./wosnext` and choose **Maps**. Search Surf or Bhop and press Enter to download an enabled build and its available timer. **Tab** opens the leaderboard. `./wosnext --offline` keeps play local.
+
+The launcher enables the public catalogue, leaderboards and map art for ordinary play when libcurl (7.85+), json-c and libjpeg development packages are installed. Manual Cargo builds need `--features menu-web`. You can also install your own trusted `.bsp` files.
 
 For multiplayer, run `./wosnext` with a bundled guest profile or select a trusted relay once with `./wosnext --set-online /path/to/profile`. The next launch connects automatically. [Server setup, chat, public WOS profiles and map selection](MENU.md#play-with-other-people). No relay is bundled with the source code.
 

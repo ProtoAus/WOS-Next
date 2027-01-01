@@ -215,7 +215,10 @@ impl Course {
         [(0, 0)]
             .into_iter()
             .chain((1..=stages).map(|s| (0, s)))
-            .chain((1..self.tracks.len()).map(|t| (t, 0)))
+            .chain(
+                (1..self.tracks.len())
+                    .filter_map(|t| (!self.tracks[t].starts.is_empty()).then_some((t, 0))),
+            )
             .collect()
     }
 }

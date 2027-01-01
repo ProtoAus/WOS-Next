@@ -15,6 +15,7 @@ mod material;
 #[cfg(feature = "menu-web")]
 mod menu_web;
 mod mounts;
+mod online;
 mod pace;
 mod pack;
 mod paths;
@@ -308,7 +309,18 @@ fn run() -> Result<()> {
         maps::name(raw)?
     };
     let anubis = level == "surf_anubis";
-    let mode = transition::Mode::select(&level, has("--preview"), has("--practice"))?;
+    let web = online::public_menu(&args);
+    let mode = transition::Mode::select(
+        &level,
+        has("--preview"),
+        has("--practice") || (web && !has("--preview") && !menu && maps::compat::course(&level)),
+    )?;
+    // Export and check must always run the strict pinned loader.
+    let mode = if recorded.is_some() {
+        mode
+    } else {
+        mode.for_play(&level)
+    };
     let practice = mode == transition::Mode::Practice;
     check(
         !directory
@@ -549,10 +561,13 @@ fn run() -> Result<()> {
     if has("--menu-web") && !cfg!(feature = "menu-web") {
         return Err("--menu-web requires a build with --features menu-web".into());
     }
-    // Direct-map and scripted launches keep their working local switcher.
-    // Standalone UI launches local maps. Directory clients still need admission.
-    if (menu || has("--menu-web")) && !has("--classic-menu") {
-        let mut browser = console::browser::Browser::new(has("--menu-web"));
+    // Direct play needs the catalogue even with the picker closed. Only a
+    // known public map may cause Tab to request a leaderboard.
+    if (menu || web) && !has("--classic-menu") {
+        let mut browser = console::browser::Browser::new(web);
+        if !directory && !has("--room") && !has("--lan-room") {
+            browser.start_maps();
+        }
         browser.story.storage(!has("--factory"));
         browser.story.allow_public = cfg!(feature = "menu-web") && !has("--offline");
         browser.account.enabled = !has("--offline")
@@ -904,9 +919,7 @@ fn run() -> Result<()> {
         if c.lab.open {
             c.lab.sync(&g);
         }
-        if c.board.open {
-            c.board.sync(&g);
-        }
+        c.board_frame(&g);
         if g.quit {
             // Keep scripted captures/replays on their original one-shot path.
             if capture || still || !poses.is_empty() {
@@ -955,7 +968,7 @@ fn run() -> Result<()> {
                 &mut g.gamepad,
                 &next,
                 has("--preview"),
-                has("--practice") || ((directory || mission) && maps::compat::course(&next)),
+                has("--practice") || ((directory || mission || web) && maps::compat::course(&next)),
                 directory,
                 #[cfg(feature = "rooms")]
                 |build| {

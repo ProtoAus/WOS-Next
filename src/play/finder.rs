@@ -191,6 +191,10 @@ impl Game {
             c.release();
             return Ok(());
         }
+        check(
+            self.surf.is_none(),
+            "Surf Finder needs a verified course layout.",
+        )?;
         if arg == "menu" {
             check(
                 Map::named(&c.level).is_some() && self.course.is_some(),

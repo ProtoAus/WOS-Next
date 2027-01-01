@@ -6,6 +6,8 @@ mod display;
 #[cfg(any(test, feature = "desktop"))]
 #[doc(hidden)]
 pub mod display_tests;
+#[cfg(feature = "desktop")]
+mod local;
 mod region;
 mod saved;
 mod zones;
@@ -113,6 +115,9 @@ impl Course {
 
     pub fn validate_targets(&self, points: &[(String, V, V)]) -> Result<()> {
         for start in self.tracks.iter().flat_map(|t| &t.starts) {
+            if start.target.is_empty() && start.position.is_some() {
+                continue;
+            }
             let mut matches = points
                 .iter()
                 .filter(|(n, ..)| n.eq_ignore_ascii_case(&start.target));
@@ -150,12 +155,29 @@ impl Course {
         self.cap
     }
 
-    /// Track 0 is main; bonuses and stages are numbered from 1. These zones
-    /// only name BSP destinations. Resolve the target and floor snap in the
-    /// host (SV_ZoneDestFeet); a polygon centre is not a spawn pose.
+    fn start(&self, track: usize, stage: usize) -> Option<&zones::Start> {
+        self.tracks.get(track)?.starts.get(stage.checked_sub(1)?)
+    }
+
+    /// Track 0 is main; bonuses and stages are numbered from 1. An empty
+    /// name denotes a position-only local start, not a missing stage.
     pub fn restart_target(&self, track: usize, stage: usize) -> Option<&str> {
-        let start = self.tracks.get(track)?.starts.get(stage.checked_sub(1)?)?;
-        Some(&start.target)
+        Some(&self.start(track, stage)?.target)
+    }
+
+    /// Explicit position and yaw, if authored. The host still resolves BSP
+    /// targets and floor snaps; a polygon centre is not a spawn pose.
+    pub fn restart_position(&self, track: usize, stage: usize) -> Option<(V, f32)> {
+        self.start(track, stage)?.position
+    }
+
+    /// The primary restart region's ring and vertical bounds.
+    pub fn start_outline(&self, track: usize, stage: usize) -> Option<(&[[f32; 2]], [f32; 2])> {
+        Some(self.start(track, stage)?.regions.first()?.outline())
+    }
+
+    pub fn start_contains(&self, track: usize, stage: usize, pos: V) -> bool {
+        self.start(track, stage).is_some_and(|s| s.contains(pos))
     }
 
     /// Track and number of the start that a restart leads to now.
@@ -214,8 +236,7 @@ impl Course {
     }
 
     pub fn energy_floor(&self, track: usize, segment: usize) -> Option<f32> {
-        let region = &self.tracks.get(track)?.starts.get(segment)?.region;
-        Some(region.outline().1[0])
+        Some(self.start_outline(track, segment.checked_add(1)?)?.1[0])
     }
 
     // HUD_UpdateAnchor samples the feet, not a swept timer contact. Only
@@ -231,7 +252,7 @@ impl Course {
     fn occupied(&self, p: V) -> Option<(usize, usize)> {
         self.tracks
             .iter()
-            .position(|t| t.starts[0].region.contains(p))
+            .position(|t| t.starts.first().is_some_and(|s| s.contains(p)))
             .map(|track| (track, 0))
             .or_else(|| {
                 self.tracks[0]
@@ -239,7 +260,7 @@ impl Course {
                     .iter()
                     .enumerate()
                     .skip(1)
-                    .find(|(_, s)| s.region.contains(p))
+                    .find(|(_, s)| s.contains(p))
                     .map(|(i, _)| (0, i))
             })
     }
@@ -254,9 +275,9 @@ impl Course {
         }
     }
 
-    // Attribute an accepted takeoff to the box it left, not a new stage
-    // reached by a sweep or teleport during the same command.
-    pub(crate) fn first_jump(&mut self, from: V) -> bool {
+    /// Attribute an accepted takeoff to the box it left, not a new stage
+    /// reached by a sweep or teleport during the same command.
+    pub fn first_jump(&mut self, from: V) -> bool {
         self.arm_if_idle(from);
         !matches!(self.run.phase, Phase::Idle | Phase::Finished)
             && !std::mem::replace(&mut self.run.jumped, true)
@@ -305,7 +326,7 @@ impl Course {
             r.elapsed += f64::from(dt);
         } else if matches!(r.phase, Phase::Armed | Phase::Handover) {
             let next = r.segment + usize::from(r.phase == Phase::Handover);
-            if !route.starts[next].region.touches(b, b) {
+            if !route.starts[next].touches(b, b) {
                 if r.phase == Phase::Handover {
                     // The next takeoff may be inside the box, before departure.
                     let jumped = r.jumped;
@@ -335,7 +356,7 @@ impl Course {
             .iter()
             .enumerate()
             .skip(1)
-            .find(|(_, z)| z.region.touches(a, b))
+            .find(|(_, z)| z.touches(a, b))
             .map(|(i, _)| i);
         if let Some((track, segment)) = occupied {
             let [vx, vy, vz] = after.vel;
@@ -360,9 +381,7 @@ impl Course {
                 && segment == r.segment
                 && !end
                 && (warp
-                    || (!route.starts[segment].region.contains(a)
-                        && walk
-                        && vz.abs() <= 301.99338 + 1.))
+                    || (!route.starts[segment].contains(a) && walk && vz.abs() <= 301.99338 + 1.))
             {
                 // SV_TimerBackInBox, with default surf walk / jump speeds.
                 *r = Attempt::armed(track, segment, true);

@@ -28,6 +28,16 @@ impl Mode {
     pub fn native(self) -> bool {
         matches!(self, Self::Hallway | Self::Practice)
     }
+    pub fn for_play(self, level: &str) -> Self {
+        if self == Self::Practice
+            && level.eq_ignore_ascii_case("surf_null")
+            && maps::compat::local_revision(&crate::paths::course_maps("surf_null"), level)
+        {
+            Self::Surf
+        } else {
+            self
+        }
+    }
     pub fn select(level: &str, preview: bool, practice: bool) -> Result<Self> {
         check(!preview || !practice, "choose --practice or --preview")?;
         let known = maps::compat::course(level);
@@ -89,9 +99,7 @@ impl Start {
         } else {
             vec![]
         };
-        let mut warning = surf
-            .as_ref()
-            .map(|_| "Free play: untimed, static collision. R returns to spawn.".to_owned());
+        let mut warning = None;
         let course = if practice || live_anubis {
             let courses = crate::paths::course_maps(level);
             match Course::load(&courses, level).and_then(|course| {
@@ -118,6 +126,29 @@ impl Start {
                     None
                 }
                 Err(err) => return Err(err),
+            }
+        } else if surf.is_some() {
+            // The local BSP mover isn't the replay checker. Never extend the
+            // published list of verified maps on the strength of a zone file.
+            let id = level.to_ascii_lowercase();
+            let root = crate::paths::course_maps(&id);
+            match Course::load_local(&root, &id) {
+                Ok(course) => {
+                    warning = Some("Local timer only: times are not submitted. R retry, main, stage <n>, bonus <n>.".into());
+                    Some(course)
+                }
+                Err(e) => {
+                    warning = Some(
+                        if e.downcast_ref::<std::io::Error>()
+                            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                        {
+                            "Free play: no zones installed. R returns to spawn.".into()
+                        } else {
+                            format!("Free play: timer unavailable ({e}). R returns to spawn.")
+                        },
+                    );
+                    None
+                }
             }
         } else {
             None
@@ -158,7 +189,7 @@ impl Start {
             g.cmd.maxvelocity = course.max_velocity();
             course.write_label(&mut g.course_label);
             g.course = Some(course);
-            if self.practice {
+            if self.practice || g.surf.is_some() {
                 g.restart();
             }
             c.log(&g.course_label);
@@ -249,7 +280,7 @@ pub struct Prepared {
 }
 impl Prepared {
     fn load(level: &str, preview: bool, force_practice: bool, directory: bool) -> Result<Self> {
-        let mode = Mode::select(level, preview, force_practice)?;
+        let mode = Mode::select(level, preview, force_practice)?.for_play(level);
         let mut identity = [0; 32];
         let (mut files, bsp) = maps::load_identified(
             level,

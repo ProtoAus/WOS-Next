@@ -214,3 +214,20 @@ fn a_right_click_on_a_row_offers_its_demoline() {
     let m = c.board.menu.as_ref().unwrap();
     assert!(m.line == 4 && m.rect[0] + m.rect[2] < x + w + 20. && m.rect[1] < y + h);
 }
+
+#[test]
+fn public_catalogue_entries_alone_do_not_enable_web_times() {
+    use crate::console::browser::{Browser, catalogue::Map};
+    let (mut c, g) = game(3);
+    let mut browser = Browser::new(!cfg!(feature = "menu-web"));
+    let mut map = Map::new("surf_test");
+    map.public = true;
+    browser.maps.push(map);
+    c.browser = Some(Box::new(browser));
+    c.board_frame(&g);
+    c.run("+showscores");
+    c.board_frame(&g);
+    assert!(!c.board.has_ranked && !c.board.ranked());
+    assert_eq!(c.board.lines.len(), 3);
+    assert_eq!(c.board.kinds[3], [0.; 4]);
+}

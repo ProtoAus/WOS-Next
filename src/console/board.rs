@@ -2,6 +2,7 @@
 //! The times of this map, on the key of +showscores. Held, it is only a look
 //! and the mouse stays with the game. A short press, or a right click while it
 //! is held, keeps it open with the pointer. A page of the menus' window.
+mod public;
 mod tas;
 use super::{
     Console,
@@ -22,7 +23,7 @@ const FOOTER: f32 = 40.;
 const ROW: f32 = 26.;
 /// Width of the list of stages.
 const SIDE: f32 = 176.;
-pub const KINDS: [&str; 3] = ["Clean", "Segmented", "WOS TAS"];
+pub const KINDS: [&str; 4] = ["Clean", "Segmented", "WOS TAS", "WOS ranked"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Hit {
@@ -136,6 +137,8 @@ pub struct Leg {
 pub enum Replay {
     Player(Row),
     Tas(usize),
+    /// Read-only public placement; never a local file or TAS id.
+    Ranked(u32),
 }
 pub struct Line {
     pub replay: Replay,
@@ -157,7 +160,13 @@ pub struct Board {
     since: Option<Instant>,
     pub revision: u64,
     pub panel: Rect,
-    pub kinds: [Rect; 3],
+    pub kinds: [Rect; KINDS.len()],
+    pub has_ranked: bool,
+    pub summary: String,
+    prefer_local: bool,
+    map_id: String,
+    refresh: bool,
+    ranked_seen: Option<(usize, u64, Option<Instant>)>,
     pub tas: bool,
     pub side: List,
     pub list: List,
@@ -252,12 +261,15 @@ impl Board {
         self.side
             .place([left, top, SIDE - 14., (bottom - top).max(1.)]);
         let from = left + SIDE + 8.;
-        let width = ((right - from - 12.) / 3.).min(104.);
-        self.kinds = [
-            [from, top, width, 30.],
-            [from + width + 6., top, width, 30.],
-            [from + 2. * width + 12., top, width, 30.],
-        ];
+        let n = if self.has_ranked { 4 } else { 3 };
+        let width = ((right - from + 6.) / n as f32 - 6.).min(104.);
+        self.kinds = std::array::from_fn(|i| {
+            if i >= n {
+                return [0.; 4];
+            }
+            let slot = if self.has_ranked { (i + 1) % n } else { i };
+            [from + slot as f32 * (width + 6.), top, width, 30.]
+        });
         self.names = top + 52.;
         let rows = top + 60.;
         self.list
@@ -281,6 +293,7 @@ impl Board {
         *self = Self {
             revision: self.revision.wrapping_add(1),
             segmented: self.segmented,
+            prefer_local: self.prefer_local,
             tas: self.tas,
             ..Self::default()
         };
@@ -293,7 +306,7 @@ impl Board {
 
     /// Beside the pointer, inside the window.
     pub(crate) fn open_menu(&mut self, i: usize, [x, y]: [f32; 2]) {
-        if self.tas {
+        if self.tas || self.ranked() {
             return;
         }
         self.select(i);
@@ -332,10 +345,15 @@ impl Board {
         (self.selected, self.list.first) = (0, 0);
         self.note = None;
     }
+    pub fn ranked(&self) -> bool {
+        self.has_ranked && !self.prefer_local && !self.segmented && !self.tas
+    }
     fn pick_kind(&mut self, i: usize) {
+        self.prefer_local = i == 0 || i == 1;
         self.segmented = i == 1;
         self.tas = i == 2;
         self.seen = None;
+        self.ranked_seen = None;
         self.menu = None;
         self.touch();
         (self.selected, self.list.first) = (0, 0);
@@ -401,7 +419,11 @@ impl Board {
                 "end" => self.select(self.list.n),
                 "left" => self.pick_leg(self.leg.saturating_sub(1)),
                 "right" => self.pick_leg(self.leg + 1),
-                "s" if e.clicks == 0 => self.pick_kind(usize::from(!self.segmented && !self.tas)),
+                "s" if e.clicks == 0 => {
+                    self.pick_kind(usize::from(!self.segmented && !self.tas && !self.ranked()))
+                }
+                "w" if self.has_ranked && e.clicks == 0 => self.pick_kind(3),
+                "f5" if self.ranked() && e.clicks == 0 => self.refresh = true,
                 "t" if e.clicks == 0 => self.pick_kind(if self.tas { 0 } else { 2 }),
                 "f5" if self.tas && e.clicks == 0 => done = Hit::Refresh,
                 "return" | "enter" | "keypadenter" if e.clicks == 0 => {
@@ -472,13 +494,17 @@ impl Board {
 
     /// Before each drawing: bring in new times, or another stage's.
     pub fn sync(&mut self, g: &Game) {
-        let Some(course) = &g.course else {
+        if g.course.is_none() && !self.has_ranked {
             self.empty = "This map has no timer, so there are no times.";
             return;
-        };
+        }
         if self.legs.is_empty() {
-            let legs = course.legs().into_iter();
+            let legs = g
+                .course
+                .as_ref()
+                .map_or_else(|| vec![(0, 0)], |course| course.legs());
             self.legs = legs
+                .into_iter()
                 .map(|leg| Leg {
                     leg,
                     name: leg_name(leg),
@@ -488,13 +514,7 @@ impl Board {
             self.side.n = self.legs.len();
         }
         if std::mem::take(&mut self.fresh) {
-            let a = course.attempt();
-            let (track, stage) = a.leg();
-            let now = match (track, a.single()) {
-                (0, true) => (0, stage),
-                (0, false) => (0, 0),
-                _ => (track, 0),
-            };
+            let now = public::current_leg(g);
             let now = g
                 .finder
                 .target
@@ -506,6 +526,9 @@ impl Board {
                 self.pick_leg(i);
             }
             self.side.show(self.leg);
+        }
+        if self.ranked() {
+            return;
         }
         let lines = &g.demolines;
         let key = (
@@ -520,6 +543,13 @@ impl Board {
             return;
         }
         self.seen = Some(key);
+        if g.course.is_none() {
+            self.lines.clear();
+            self.legs[0].best = None;
+            self.empty = "This map has no local timer.";
+            self.finish_list();
+            return;
+        }
         if self.tas {
             self.sync_tas(g, self.legs[self.leg].leg);
             return;
@@ -682,6 +712,7 @@ impl Console {
                 self.board.close();
                 self.release();
             }
+            Hit::Row(_) if self.board.ranked() => (),
             Hit::Row(i) => {
                 // A second input can arrive before the new tab has drawn.
                 let Some(l) = self
@@ -696,6 +727,7 @@ impl Console {
                     Replay::Tas(id) => {
                         return self.actions.push_back(format!("watch_tas {id}"));
                     }
+                    Replay::Ranked(_) => return,
                     Replay::Player(row) => row,
                 };
                 let (track, stage) = row.time.leg;

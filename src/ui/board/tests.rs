@@ -48,3 +48,40 @@ fn everything_stays_inside_the_window_at_every_size() {
         assert!(ui.verts.len() > 380, "{size:?} {}", ui.verts.len());
     }
 }
+
+#[test]
+fn ranked_rows_and_local_pb_fit_the_smallest_window() {
+    use crate::console::board::{Line, Replay};
+    let mut ui = preview();
+    let mut c = Console::new("surf_test", false);
+    let mut g = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
+    g.course = Some(fixture());
+    c.board.has_ranked = true;
+    ui.resize([600., 360.]);
+    c.resize([600., 360.]);
+    c.run("+showscores");
+    let b = &mut c.board;
+    b.sync(&g);
+    assert!(b.ranked() && b.kinds.iter().all(|k| k[2] > 0.));
+    b.lines.push(Line {
+        replay: Replay::Ranked(50),
+        player: "W".repeat(64),
+        time: "1193:02:47.295".into(),
+        behind: "+1193:02:46".into(),
+        parts: String::new(),
+        date: Default::default(),
+        playable: false,
+        demoline: None,
+    });
+    b.list.n = 1;
+    b.summary = "WOS ranked clean   /   WR 1:07.001   /   Top 50 of 200000   /   Local PB 3:27:18.542   /   F5 refresh".into();
+    ui.board(b, 0, [0.94, 15., 0.]);
+    assert!(!ui.verts.is_empty());
+    for q in &ui.verts {
+        assert!(
+            q[0] >= -1. && q[1] >= -1. && q[0] + q[2] <= 601. && q[1] + q[3] <= 361.,
+            "{:?}",
+            &q[..4]
+        );
+    }
+}

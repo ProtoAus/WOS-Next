@@ -636,6 +636,10 @@ impl Browser {
             .people_first
             .min(self.people.len().saturating_sub(self.layout.people_rows));
     }
+    /// Don't drop standalone players into an empty list of relay lobbies.
+    pub(crate) fn start_maps(&mut self) {
+        self.go(1);
+    }
     fn go(&mut self, page: usize) {
         self.save();
         self.page = page;
@@ -1244,6 +1248,8 @@ impl Console {
             return;
         }
         let screen = self.screen();
+        #[cfg(feature = "menu-web")]
+        let invited = self.invited();
         if let Some(b) = self.browser.as_mut() {
             b.resize(screen);
             let now = Instant::now();
@@ -1262,7 +1268,20 @@ impl Console {
             b.requested_download();
             #[cfg(feature = "menu-web")]
             if b.poll_download(&mut self.map_names) {
-                self.browser_action(Hit::Load);
+                // Resume would leave a repaired timer inactive until the next
+                // map change. Re-enter the normal, fully checked level loader.
+                if !b.missions()
+                    && let Some(map) = b.selected()
+                    && map.id.eq_ignore_ascii_case(&self.level)
+                    && !map.timed.is_empty()
+                    && b.play_access(invited).is_ok()
+                {
+                    self.actions.push_back("reload_timer".into());
+                    self.picker.open = false;
+                    self.release();
+                } else {
+                    self.browser_action(Hit::Load);
+                }
             }
         }
     }

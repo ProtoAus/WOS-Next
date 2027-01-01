@@ -18,6 +18,19 @@ pub(super) fn verified(id: &str, identity: [u8; 32]) -> bool {
     pin(id).is_some_and(|expected| wosnext::digest_hex(identity) == expected)
 }
 
+// The current public Null timer adds a bonus and changes the route. Accept
+// this particular release for *local* play only. Never silently accept an
+// unknown file on a checked course, or change the verifier's zone pin.
+pub fn local_revision(dir: &Path, id: &str) -> bool {
+    const NULL: &str = "51c7c7a99543c7119a1fcc92adea6e2502538783869e8f74d77a606b46e04310";
+    if !id.eq_ignore_ascii_case("surf_null") {
+        return false;
+    }
+    let path = dir.join("zones/local/surf_null.json");
+    path.symlink_metadata().is_ok_and(|m| m.is_file())
+        && bounded(&path, 16384).is_ok_and(|bytes| wosnext::hash(&bytes) == NULL)
+}
+
 fn inspect(id: &str, path: &Path) -> Result<String> {
     check(fs::symlink_metadata(path)?.is_file(), "not a regular map")?;
     let b = bounded(path, 512 << 20)?;
@@ -75,10 +88,13 @@ fn inspect(id: &str, path: &Path) -> Result<String> {
     let courses = crate::paths::course_maps(&canonical);
     let zones = courses
         .join(format!("zones/local/{canonical}.json"))
-        .is_file();
+        .is_file()
+        || (!course(id) && courses.join(format!("zones/dl/{canonical}.json")).is_file());
     let (mode, reason) = if course(id) {
         if !verified(id, wosnext::digest(&b)) {
             ("incomplete", "unsupported-map-version")
+        } else if local_revision(&courses, &canonical) {
+            ("local-timer", "unranked-zones")
         } else if !zones {
             ("practice", "untimed")
         } else if crate::course::Course::load(&courses, &canonical)
@@ -89,6 +105,8 @@ fn inspect(id: &str, path: &Path) -> Result<String> {
         } else {
             ("practice", "reviewed-profile")
         }
+    } else if zones && crate::course::Course::load_local(&courses, &canonical).is_ok() {
+        ("local-timer", "unranked-zones")
     } else {
         ("free-play", "local-brushes")
     };

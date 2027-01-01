@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Maps and times**: ordinary launches open the public catalogue when web support is built. Solo starts in Maps. Get & play supports Surf, Bhop and their editions, including local timers on zoned maps beyond the six verified courses. Tab preloads the original WOS ranked board, separate from your local times. `--offline` skips the network.
+- **Rooms**: `--no-sound` no longer skips a configured Internet relay. Operators can run the authenticated relay behind IPv4 port forwarding. Public profiles are still supplied separately.
+
 - **Surface sounds**: footsteps, jumps and hard landings now follow the floor material and water depth. Walls and ramps have distinct wood, metal and concrete sounds. Clips are preloaded and contact checks use the collision tree, not a scan of the map.
 
 - **[Public WOS TAS](SURF-FINDER.md#post-a-public-tas)**: use **Post to WOS** after a Main, Stage or Bonus finish. Confirm on WOS with Steam. Tap Tab → **WOS TAS** for published runs and click a time to replay it with the demo controls. Player times stay separate.

@@ -5,7 +5,7 @@ use crate::{course::Course, paths};
 use std::{
     fs::{self, File},
     io::{Read, Seek},
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -20,13 +20,20 @@ mod tests;
 
 type Result<T> = std::result::Result<T, String>;
 const LIMIT: usize = 512 << 20;
-const ZONE_LIMIT: usize = 16 << 10;
+const ZONE_LIMIT: usize = 1 << 20;
 const SERVICE: &str = "https://play.proto.bar";
+
+enum Hop {
+    Body,
+    Redirect(String),
+    Missing,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
     stem: String,
     kib: usize,
+    zoned: bool,
 }
 impl Offer {
     pub fn from_row(row: &[&str]) -> Option<Self> {
@@ -34,7 +41,7 @@ impl Offer {
         // old/local inventory, a disabled entry or a private lobby into a GET.
         if !matches!(row.len(), 14 | 15)
             || row[0] != "dl"
-            || row[2] != "surf"
+            || !matches!(row[2], "surf" | "bhop")
             || row[12..14] != ["1", "1"]
             || !matches!(row[3], "k" | "m" | "km" | "-")
             || row[11..].iter().any(|v| !matches!(*v, "0" | "1"))
@@ -49,12 +56,22 @@ impl Offer {
         (2..=LIMIT / 1024).contains(&kib).then(|| Self {
             stem: row[1].into(),
             kib,
+            zoned: row[11] == "1",
         })
+    }
+    pub fn zoned(&self) -> bool {
+        self.zoned
     }
     pub fn mib(&self) -> usize {
         self.kib.div_ceil(1024)
     }
     pub fn start(self, builds: Vec<[u8; 32]>) -> Result<Job> {
+        self.start_job(builds, false)
+    }
+    pub fn repair_timer(self, builds: Vec<[u8; 32]>) -> Result<Job> {
+        self.start_job(builds, true)
+    }
+    fn start_job(self, builds: Vec<[u8; 32]>, timer_only: bool) -> Result<Job> {
         let progress = Arc::new(Progress::default());
         let worker = progress.clone();
         let thread = std::thread::Builder::new()
@@ -71,6 +88,9 @@ impl Offer {
                     .into_iter()
                     .find(|(name, _)| name.eq_ignore_ascii_case(&id))
                     .map(|(_, file)| file);
+                if timer_only && existing.is_none() {
+                    return Err("Local map disappeared. Refresh with F5".into());
+                }
                 self.install(
                     &root,
                     &paths::course_maps(&id),
@@ -94,7 +114,7 @@ impl Offer {
         existing: Option<&Path>,
         builds: &[[u8; 32]],
         progress: &Progress,
-        mut get: impl FnMut(&str, &mut File, usize, &Progress) -> Result<Option<String>>,
+        mut get: impl FnMut(&str, &mut File, usize, &Progress) -> Result<Hop>,
     ) -> Result<()> {
         progress.check()?;
         let id = self.stem.to_ascii_lowercase();
@@ -105,24 +125,29 @@ impl Offer {
             Some(path) => regular(path)?,
             None => create(&temp)?,
         };
+        let map_url = format!("{SERVICE}/maps/{}.bsp", self.stem);
         let object = if existing.is_none() {
-            let url = format!("{SERVICE}/maps/{}.bsp", self.stem);
-            fetch(
-                &url,
-                "maps",
-                "bsp",
-                &mut bsp,
-                self.kib * 1024,
-                pin,
-                progress,
-                &mut get,
-            )?
+            let limit = self.kib * 1024;
+            match get(&map_url, &mut bsp, limit, progress)? {
+                Hop::Redirect(location) => {
+                    let digest = object_digest(&location, "maps", "bsp")?;
+                    if pin.is_some_and(|pin| pin != digest) {
+                        return Err("Hosted build differs from this engine".into());
+                    }
+                    fetch_object(&location, &mut bsp, limit, progress, &mut get)?;
+                    Some(digest.to_owned())
+                }
+                Hop::Body if pin.is_some() => None,
+                Hop::Body => return Err("Map checksum unavailable. Try again later".into()),
+                Hop::Missing => return Err("Map unavailable. Refresh with F5".into()),
+            }
         } else {
             None
         };
         progress.check()?;
         progress.percent.store(100, Relaxed);
-        let size = bsp.metadata().map_err(disk)?.len();
+        let original = bsp.metadata().map_err(disk)?;
+        let size = original.len();
         if size.div_ceil(1024) != self.kib as u64 {
             return Err("Map size changed. Refresh with F5".into());
         }
@@ -139,11 +164,7 @@ impl Offer {
         }
         bsp.rewind().map_err(disk)?;
         let digest = wosnext::digest_reader(&mut bsp, size as usize).map_err(disk)?;
-        let hex = digest.iter().fold(String::with_capacity(64), |mut hex, b| {
-            use std::fmt::Write;
-            let _ = write!(hex, "{b:02x}");
-            hex
-        });
+        let hex = wosnext::digest_hex(digest);
         if object.as_ref().is_some_and(|want| want != &hex) || pin.is_some_and(|want| want != hex) {
             return Err("Map checksum mismatch. No files replaced".into());
         }
@@ -154,38 +175,116 @@ impl Offer {
             bsp.sync_all().map_err(disk)?;
         }
         progress.check()?;
-        if pin.is_some() {
-            let rel = format!("zones/local/{id}.json");
-            if courses.join(&rel).symlink_metadata().is_ok() {
+        let rel = format!("zones/local/{id}.json");
+        let staged = stage.0.join(&rel);
+        let timer = root.join(&rel);
+        let mut publish_timer = false;
+        if pin.is_some() || self.zoned {
+            if present(&courses.join(&rel))? {
                 regular(&courses.join(&rel))?;
-                Course::load(courses, &id).map_err(|_| "Existing timer differs; not replaced")?;
+                if pin.is_some() && !super::compat::local_revision(courses, &id) {
+                    Course::load(courses, &id)
+                        .map_err(|_| "Existing timer differs; not replaced")?;
+                }
             } else {
                 progress.percent.store(101, Relaxed);
-                let staged = stage.0.join(&rel);
-                fs::create_dir_all(staged.parent().unwrap()).map_err(disk)?;
-                let mut file = create(&staged)?;
-                let url = format!("{SERVICE}/ftesurf/maps/zones/local/{}.json", self.stem);
-                fetch(
-                    &url, "zones", "json", &mut file, ZONE_LIMIT, None, progress, &mut get,
-                )?;
-                // The game's zone parser verifies the pinned SHA-256, course
-                // layout, stage count and limits. Never accept remote rules.
-                Course::load(&stage.0, &id).map_err(|_| "Timer does not match this engine")?;
-                file.sync_all().map_err(disk)?;
+                // The rounded size, file name and lobby hash are not proof that
+                // an existing BSP is the build this service has zones for. Read
+                // only the gateway redirect, never redownload the map for repair.
+                if existing.is_some() && pin.is_none() {
+                    let mut probe = create(&temp)?;
+                    let Hop::Redirect(url) = get(&map_url, &mut probe, 1024, progress)? else {
+                        return Err("Cannot verify local build for timer".into());
+                    };
+                    if object_digest(&url, "maps", "bsp")? != hex {
+                        return Err("Timer is for another map build".into());
+                    }
+                }
                 progress.check()?;
-                directory(&root.join("zones"))?;
-                directory(&root.join("zones/local"))?;
-                publish(&staged, &root.join(&rel))?;
+                publish_timer = self.stage_timer(&stage, &id, pin.is_some(), progress, &mut get)?;
+                if !publish_timer && existing.is_some() {
+                    return Err("Timer unavailable".into());
+                }
             }
         }
         progress.check()?;
-        // Publish the BSP last. A rescan cannot see a half-written file, and
-        // even a concurrent install or a symlink at the destination wins.
-        if existing.is_none() {
-            publish(&temp, &root.join(format!("{id}.bsp")))?;
+        // Commit without a cancellation point between the two links. Publish
+        // the BSP last; a racing install or local symlink always wins.
+        if publish_timer {
+            directory(&root.join("zones"))?;
+            directory(&root.join("zones/local"))?;
+            if let Some(path) = existing {
+                // Do not attach a timer to a local map changed during the GET.
+                let now = path.symlink_metadata().map_err(disk)?;
+                if now.dev() != original.dev()
+                    || now.ino() != original.ino()
+                    || now.ctime() != original.ctime()
+                    || now.ctime_nsec() != original.ctime_nsec()
+                {
+                    return Err("Local map changed. Refresh with F5".into());
+                }
+            }
+            publish(&staged, &timer)?;
+        }
+        if existing.is_none()
+            && let Err(e) = publish(&temp, &root.join(format!("{id}.bsp")))
+        {
+            if publish_timer && same_file(&staged, &timer) {
+                fs::remove_file(timer).map_err(disk)?;
+            }
+            return Err(e);
         }
         Ok(())
     }
+    // Only an absent gateway entry permits free play without a timer. Neither
+    // a failed transfer nor a broken object or pin is an absence signal.
+    fn stage_timer(
+        &self,
+        stage: &Stage,
+        id: &str,
+        pinned: bool,
+        progress: &Progress,
+        get: &mut impl FnMut(&str, &mut File, usize, &Progress) -> Result<Hop>,
+    ) -> Result<bool> {
+        let staged = stage.0.join(format!("zones/local/{id}.json"));
+        fs::create_dir_all(staged.parent().unwrap()).map_err(disk)?;
+        let mut file = create(&staged)?;
+        let url = format!("{SERVICE}/ftesurf/maps/zones/local/{}.json", self.stem);
+        match get(&url, &mut file, ZONE_LIMIT, progress)? {
+            Hop::Redirect(location) => {
+                let expected = object_digest(&location, "zones", "json")?;
+                fetch_object(&location, &mut file, ZONE_LIMIT, progress, get)?;
+                let data = wosnext::bounded(&staged, ZONE_LIMIT)
+                    .map_err(|_| "Cannot read downloaded timer")?;
+                if wosnext::hash(&data) != expected {
+                    return Err("Timer checksum mismatch".into());
+                }
+            }
+            Hop::Body if pinned => (),
+            Hop::Body => return Err("Timer checksum unavailable".into()),
+            Hop::Missing if !pinned => return Ok(false),
+            Hop::Missing => return Err("Timer unavailable".into()),
+        }
+        if pinned && !super::compat::local_revision(&stage.0, id) {
+            // A valid R2 object alone never grants a reviewed course.
+            Course::load(&stage.0, id).map_err(|_| "Timer does not match this engine")?;
+        } else {
+            Course::load_local(&stage.0, id).map_err(|_| "Invalid timer document")?;
+        }
+        file.sync_all().map_err(disk)?;
+        Ok(true)
+    }
+}
+
+fn present(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(disk(e)),
+    }
+}
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((a.symlink_metadata(), b.symlink_metadata()), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
 }
 
 // R2 object names are lowercase hashes of the raw files. Do not follow arbitrary
@@ -202,36 +301,21 @@ fn object_digest<'a>(location: &'a str, family: &str, ext: &str) -> Result<&'a s
         })
         .ok_or_else(|| "Unexpected map service redirect".into())
 }
-#[allow(clippy::too_many_arguments)]
-fn fetch(
-    url: &str,
-    family: &str,
-    ext: &str,
+fn fetch_object(
+    location: &str,
     file: &mut File,
     limit: usize,
-    pin: Option<&str>,
     progress: &Progress,
-    get: &mut impl FnMut(&str, &mut File, usize, &Progress) -> Result<Option<String>>,
-) -> Result<Option<String>> {
-    let Some(location) = get(url, file, limit, progress)? else {
-        // The gateway can serve a local NanoPi fallback without an object name.
-        // Only accept that when we can independently verify the file.
-        if family == "maps" && pin.is_none() {
-            return Err("Map checksum unavailable. Try again later".into());
-        }
-        return Ok(None);
-    };
-    let digest = object_digest(&location, family, ext)?;
-    if pin.is_some_and(|pin| pin != digest) {
-        return Err("Hosted build differs from this engine".into());
-    }
+    get: &mut impl FnMut(&str, &mut File, usize, &Progress) -> Result<Hop>,
+) -> Result<()> {
     progress.check()?;
     file.set_len(0).map_err(disk)?;
     file.rewind().map_err(disk)?;
-    if get(&location, file, limit, progress)?.is_some() {
-        return Err("Unexpected second redirect".into());
+    match get(location, file, limit, progress)? {
+        Hop::Body => Ok(()),
+        Hop::Redirect(_) => Err("Unexpected second redirect".into()),
+        Hop::Missing => Err("Hosted object missing. Refresh with F5".into()),
     }
-    Ok(Some(digest.to_owned()))
 }
 fn disk(e: std::io::Error) -> String {
     format!("Map storage: {e}")

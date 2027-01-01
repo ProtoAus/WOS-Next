@@ -154,6 +154,23 @@ async fn directory_groups_by_committed_build() {
     a.map = "surf_elsewhere".into();
     assert!(p[0].publish(a));
     pump(&mut p, |p| p.iter().all(|c| count(c) == 0)).await;
+    // Same directory, three separate instances: two builds of surf_test and
+    // one different map. Global chat crosses both boundaries, map chat neither.
+    sleep(Duration::from_millis(1100)).await;
+    assert!(p[0].say_map("elsewhere only"));
+    assert!(p[0].say("across maps"));
+    pump(&mut p, |p| {
+        p.iter().all(|c| {
+            c.history()
+                .any(|s| s == "[Global] [surf_elsewhere] rider0: across maps")
+        })
+    })
+    .await;
+    assert!(p[0].history().any(|s| s.ends_with(": elsewhere only")));
+    for peer in &p[1..] {
+        assert!(!peer.history().any(|s| s.contains("elsewhere only")));
+        assert_eq!(peer.peers().count(), 0);
+    }
     let [old, mut other, mut third] = p;
     let stopped = old.disconnect();
     pump(std::slice::from_mut(&mut other), |p| {

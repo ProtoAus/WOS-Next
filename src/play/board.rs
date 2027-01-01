@@ -269,6 +269,17 @@ impl Times {
         rows(&self.files, leg, kind)
     }
 
+    /// One local comparison for the public board; don't sort a whole replay list.
+    pub fn clean_pb(&self, leg: (usize, usize)) -> Option<f64> {
+        self.files
+            .iter()
+            .filter(|file| self.same_map(file))
+            .flat_map(File::times)
+            .filter(|(time, _)| time.leg == leg && time.kind == Kind::Clean)
+            .map(|(time, _)| time.seconds)
+            .min_by(f64::total_cmp)
+    }
+
     /// A run made on another version of the map leads through other walls.
     pub fn same_map(&self, file: &File) -> bool {
         file.head.start.map_bytes == self.map_bytes
@@ -304,9 +315,12 @@ impl Game {
     /// After the saves of the map: a crash may have left one more.
     pub fn open_runs(&mut self, map: &str, disk: bool, c: &mut Console) {
         self.tas.open(map);
-        self.record.open(map, disk);
+        self.record.open_map(map, disk, self.surf.is_some());
         let r = &self.record;
         self.times.open(map, r.map_bytes, r.dir.clone());
+        if self.surf.is_some() {
+            return;
+        }
         match self.recover() {
             Ok(None) => {}
             Ok(Some(text)) => {
@@ -353,7 +367,9 @@ impl Game {
                     }
                 }
                 Said::Kept(file) => {
-                    if let Source::Disk(path) = &file.source {
+                    if let Source::Disk(path) = &file.source
+                        && self.surf.is_none()
+                    {
                         c.log(&format!("Input recorded: {}", path.display()));
                         kept |= file.times().next().is_some();
                     }

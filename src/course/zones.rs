@@ -5,8 +5,19 @@ use crate::{Result, V, bounded, check, hash};
 use std::path::Path;
 
 pub(super) struct Start {
-    pub region: Region,
+    pub regions: Vec<Region>,
     pub target: String,
+    pub position: Option<(V, f32)>,
+}
+
+impl Start {
+    pub(super) fn contains(&self, p: V) -> bool {
+        self.regions.iter().any(|r| r.contains(p))
+    }
+
+    pub(super) fn touches(&self, a: V, b: V) -> bool {
+        self.regions.iter().any(|r| r.touches(a, b))
+    }
 }
 
 // A gate can be reached by either of two separate routes (Anubis bonus 3).
@@ -235,8 +246,9 @@ impl<'a> File<'a> {
             self.expect(r#","checkpoints":[{"regions":["#)?;
             let (region, target) = self.region()?;
             starts.push(Start {
-                region,
+                regions: vec![region],
                 target: target.ok_or("missing restart target")?,
+                position: None,
             });
             self.expect("]}")?;
             while self.take(",") {

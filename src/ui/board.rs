@@ -5,7 +5,7 @@ use super::{
     CARD, Colour, DIM, GOLD, ICE, INK, Ui, WELL, alpha,
     window::{BODY, HOVER, Look, SELECTED, SMALL},
 };
-use crate::console::board::{Board, Hit, KINDS, List, Menu, PAD};
+use crate::console::board::{Board, Hit, KINDS, List, Menu, PAD, Replay};
 
 const RANK: f32 = 34.;
 /// From the right edge: date, parts and difference.
@@ -46,8 +46,18 @@ impl Ui {
             self.align_right(r[0] + r[2] - 8., base(r), SMALL, colour, text);
         }
         self.bar(&b.side, b.hover == Hit::Legs);
+        let ranked = b.ranked();
         for (i, name) in KINDS.iter().enumerate() {
-            let active = if b.tas { 2 } else { usize::from(b.segmented) };
+            if b.kinds[i][2] == 0. {
+                continue;
+            }
+            let active = if ranked {
+                3
+            } else if b.tas {
+                2
+            } else {
+                usize::from(b.segmented)
+            };
             let (bg, fg) = if active == i {
                 (SELECTED, ICE)
             } else if b.hover == Hit::Kind(i) {
@@ -55,13 +65,20 @@ impl Ui {
             } else {
                 (WELL, DIM)
             };
+            let name = if i == 0 && b.has_ranked {
+                "Local clean"
+            } else {
+                name
+            };
             self.button(b.kinds[i], name, bg, fg);
         }
         let [left, top, ..] = b.list.rect;
         let right = left + width;
         // The hour only where the name keeps enough room.
         let hour = if width > 560. { CLOCK } else { 0. };
-        let ends = {
+        let ends = if ranked {
+            [right - PAD - 110., right - PAD, right - PAD, right - PAD]
+        } else {
             let date = right - PAD - hour;
             let parts = date - DATE;
             let behind = if b.segmented { parts - PARTS } else { parts };
@@ -69,9 +86,9 @@ impl Ui {
         };
         let names = [
             (ends[0], "Time"),
-            (ends[1], ""),
+            (ends[1], if ranked { "vs WR" } else { "" }),
             (ends[2], if b.segmented { "Parts" } else { "" }),
-            (ends[3] + hour, "Date"),
+            (ends[3] + hour, if ranked { "" } else { "Date" }),
         ];
         self.label(left + PAD, b.names, SMALL, DIM, "#");
         self.label(
@@ -104,14 +121,27 @@ impl Ui {
                     [red, green, blue, 1.],
                 );
             }
-            let faded = |c: Colour| if l.playable { c } else { alpha(c, 0.55) };
+            let faded = |c: Colour| {
+                if ranked || l.playable {
+                    c
+                } else {
+                    alpha(c, 0.55)
+                }
+            };
             let first = if i == 0 { GOLD } else { INK };
-            self.label(left + PAD, y, SMALL, DIM, &(i + 1).to_string());
+            let rank = match l.replay {
+                Replay::Ranked(rank) => rank as usize,
+                _ => i + 1,
+            };
+            self.label(left + PAD, y, SMALL, DIM, &rank.to_string());
             let from = left + PAD + RANK;
-            let room = ends[0] - TIME - from;
+            let room = ends[0] - (if ranked { 128. } else { TIME }) - from;
             self.clipped([from, y], BODY, faded(INK), &l.player, room);
             self.align_right(ends[0], y, BODY, faded(first), &l.time);
             self.align_right(ends[1], y, SMALL, faded(DIM), &l.behind);
+            if ranked {
+                continue;
+            }
             self.align_right(ends[2], y, SMALL, faded(ICE), &l.parts);
             self.align_right(ends[3], y, SMALL, faded(DIM), &l.date[0]);
             if hour > 0. {
@@ -120,6 +150,7 @@ impl Ui {
         }
         self.bar(&b.list, b.hover == Hit::Rows);
         let (tip, colour) = match (&b.note, b.lines.get(b.selected)) {
+            _ if ranked => (b.summary.as_str(), ICE),
             (Some(note), _) => (note.as_str(), GOLD),
             _ if !b.pinned => ("Right-click for the pointer", DIM),
             (_, Some(_)) if b.tas => (

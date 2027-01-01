@@ -28,6 +28,7 @@ pub struct Account {
     expires: Option<Instant>,
     complete: bool,
     remember: bool,
+    refresh_after: Option<Instant>,
 }
 
 pub struct Row {
@@ -302,6 +303,7 @@ impl Account {
             Action::Relay => "Checking your relay invitation...",
         };
         if action == Action::Records || action == Action::Link {
+            self.refresh_after = None;
             self.unlinked = false;
             self.linked = None;
             self.scroll.jump(0.);
@@ -390,11 +392,29 @@ impl Account {
 }
 
 impl Console {
+    pub(crate) fn placement_changed(&mut self) {
+        if let Some(b) = self.browser.as_mut()
+            && b.account.open
+            && b.account.enabled
+        {
+            // Coalesce a batch of verified stage results without interrupting
+            // sign-in. A closed F11 always fetches on the next explicit open.
+            b.account.refresh_after = Some(Instant::now() + Duration::from_secs(2));
+        }
+    }
     pub(crate) fn account_frame(&mut self) {
         let Some(b) = self.browser.as_mut() else {
             return;
         };
-        if !b.account.poll() {
+        let polled = b.account.poll();
+        if b.account.open
+            && !b.account.busy()
+            && b.account.linked.is_some()
+            && !b.account.remember
+            && b.account.refresh_after.is_some_and(|t| Instant::now() >= t)
+        {
+            b.account.start(Action::Records);
+        } else if !polled {
             return;
         }
         b.changed();

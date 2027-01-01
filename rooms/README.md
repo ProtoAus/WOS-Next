@@ -4,7 +4,7 @@ For **same-map lobbies**, direct online launches, switching maps, or private LAN
 
 ## Internet directory
 
-To keep a relay running after a shell closes or a host restarts, see [Linux service setup](service/README.md). A Steam-linked installation may offer a personal, pinned member invitation from **F11 → Use relay**. Steam credentials are never passed to the relay. A shared guest profile does not link an account.
+To keep a relay running after a shell closes or a host restarts, see [Linux service setup](service/README.md). That service also supports an explicit IPv4 port forward behind a router; the direct commands below require an assigned public address. A Steam-linked installation may offer a personal, pinned member invitation from **F11 → Use relay**. Steam credentials are never passed to the relay. A shared guest profile does not link an account.
 
 Experimental self-hosting, **not** a hosted matchmaking service. One directory is one chat community and up to 32 simultaneous riders across all maps. Use a dedicated host with its own public IPv4 or IPv6 unicast address, local clock in sync, Python 3, OpenSSL and a firewall. Pick a location close to your players. Clients need outbound UDP and a route to that address family. No client port forwarding, P2P, DNS, hole punching or TCP fallback. Do **not** expose a LAN relay.
 

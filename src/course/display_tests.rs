@@ -24,8 +24,9 @@ fn box_at(x: f32) -> Region {
 }
 fn start(x: f32) -> Start {
     Start {
-        region: box_at(x),
+        regions: vec![box_at(x)],
         target: format!("p{x}"),
+        position: None,
     }
 }
 pub fn fixture() -> Course {
@@ -277,8 +278,9 @@ pub fn walk(from: [f32; 3], to: f32, target: &str) -> Course {
         .unwrap()
     };
     let begin = |x: f32, name: String| Start {
-        region: around(x),
+        regions: vec![around(x)],
         target: name,
+        position: None,
     };
     Course {
         run: Attempt::default(),

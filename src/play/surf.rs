@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Untimed map backend for the shared Surf mover. Only bounded Rust queries
+//! Local map backend for the shared Surf mover. Only bounded Rust queries
 //! see this geometry; no native map loader, VM or entity interpreter.
 use super::{Cmd, Player};
 use crate::{
@@ -11,6 +11,7 @@ mod brush;
 mod gold;
 pub(crate) mod logic;
 mod spawn;
+mod start;
 mod triggers;
 use body::Body;
 use brush::Builder;

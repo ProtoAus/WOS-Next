@@ -33,6 +33,54 @@ fn course(tris: &[Tri], extra: &[BoxSpec]) -> Surf {
 }
 
 #[test]
+fn local_start_and_save_keep_times_but_never_produce_uploads() {
+    use crate::{
+        console::Console,
+        course::{Kind, display_tests::fixture},
+        play::{Game, Spawn},
+    };
+    let map = course(&[], &[]);
+    let mut g = Game::spawn(Spawn::local(map.spawn));
+    g.begin_surf(Box::new(map));
+    g.course = Some(fixture());
+    g.points = vec![("P0".into(), [0., 0., 0.], ZERO)];
+    let mut c = Console::new("synthetic", false);
+    g.open_saves("synthetic", false, &mut c);
+    g.open_runs("synthetic", false, &mut c);
+    for segmented in [false, true] {
+        g.place(0, 1, true).unwrap();
+        assert!(g.course.as_ref().unwrap().armed());
+        c.run("+forward");
+        for _ in 0..24 {
+            g.tick(&mut c)
+        }
+        assert!(g.course.as_ref().unwrap().attempt().running());
+        if segmented {
+            g.save_command("savepos", "", false).unwrap();
+            g.tick(&mut c);
+            g.save_command("loadpos", "", false).unwrap();
+        }
+        for _ in 0..56 {
+            g.tick(&mut c);
+            if g.course.as_ref().unwrap().finished() {
+                break;
+            }
+        }
+        c.run("-forward");
+        assert!(g.course.as_ref().unwrap().finished(), "{}", g.course_label);
+    }
+    assert!(!g.last_times(&mut c));
+    for kind in [Kind::Clean, Kind::Segmented] {
+        let rows = g.times.rows((0, 1), kind);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].time.seconds > 0.);
+        let f = &g.times.files[rows[0].file];
+        assert!(!f.playable);
+        assert_eq!(f.head.motion, "local-time");
+    }
+}
+
+#[test]
 fn exact_reach_floor_counts_for_takeoff_and_step_down() {
     let mut map = course(&[], &[]);
     let mut p = map.restart();

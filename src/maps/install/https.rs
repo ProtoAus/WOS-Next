@@ -43,7 +43,7 @@ unsafe extern "C" fn write(buf: *mut c_char, size: usize, n: usize, ctx: *mut c_
         return 0;
     }
     t.received += len;
-    if t.limit > ZONE_LIMIT && t.progress.percent.load(Relaxed) < 100 {
+    if t.progress.percent.load(Relaxed) < 100 {
         t.progress.percent.store(
             ((t.received as u64 * 100 / t.limit as u64) as usize).min(99),
             Relaxed,
@@ -51,12 +51,7 @@ unsafe extern "C" fn write(buf: *mut c_char, size: usize, n: usize, ctx: *mut c_
     }
     len
 }
-pub(super) fn get(
-    url: &str,
-    out: &mut File,
-    limit: usize,
-    state: &Progress,
-) -> Result<Option<String>> {
+pub(super) fn get(url: &str, out: &mut File, limit: usize, state: &Progress) -> Result<Hop> {
     state.check()?;
     crate::menu_web::init()?;
     let url = CString::new(url).map_err(|_| "Invalid map URL")?;
@@ -85,11 +80,12 @@ pub(super) fn get(
         return Err(disk(e));
     }
     match status {
-        200 => Ok(None),
+        200 => Ok(Hop::Body),
+        404 | 410 => Ok(Hop::Missing),
         // SAFETY: the 302 branch copies only a bounded NUL-terminated URL.
         302 => unsafe { CStr::from_ptr(location.as_ptr()) }
             .to_str()
-            .map(|s| Some(s.to_owned()))
+            .map(|s| Hop::Redirect(s.to_owned()))
             .map_err(|_| "Invalid redirect".into()),
         0 => Err("Map transfer interrupted or too large. Retry".into()),
         n => Err(format!("Map service: HTTP {n}")),

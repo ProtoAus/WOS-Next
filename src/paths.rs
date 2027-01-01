@@ -101,7 +101,10 @@ pub fn install_maps() -> PathBuf {
 
 pub fn course_maps(id: &str) -> PathBuf {
     let base = maps();
-    if root() != "." && !base.join(format!("zones/local/{id}.json")).exists() {
+    if root() != "."
+        && !base.join(format!("zones/local/{id}.json")).exists()
+        && (crate::maps::compat::course(id) || !base.join(format!("zones/dl/{id}.json")).exists())
+    {
         install_maps()
     } else {
         base

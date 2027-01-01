@@ -770,6 +770,15 @@ impl Ui {
         } else {
             tier
         };
+        if m.installed {
+            stats.push_str(if m.timed.is_empty() {
+                "   /   Untimed"
+            } else if m.local_timer {
+                "   /   Local timer"
+            } else {
+                "   /   Course"
+            });
+        }
         let stages = b.routes.iter().filter(|r| r.0 == 0 && r.1 > 0).count();
         let bonuses = b.routes.iter().filter(|r| r.0 > 0 && r.1 == 0).count();
         if stages > 0 {
@@ -806,7 +815,7 @@ impl Ui {
         } else if !m.installed {
             "Not installed".into()
         } else if b.status == Connection::Unavailable {
-            "Play offline".into()
+            "Play solo".into()
         } else if let Some(p) = &b.target {
             format!("Join {p}")
         } else if n > 0 {

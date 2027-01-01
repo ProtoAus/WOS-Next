@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Check the Internet certificate before startup and optionally audit a guest bundle."""
 from argparse import ArgumentParser
-from ipaddress import ip_address
+from ipaddress import IPv4Address, IPv4Network, ip_address
 import os
 from pathlib import Path
 import re
@@ -30,6 +30,13 @@ def check(server, profile):
     canonical = f'[{ip}]' if ip.version == 6 else str(ip)
     if not ip.is_global or ip.is_multicast or bind != f'{canonical}:{int(port)}':
         raise ValueError('use the provisioned numeric public address and port')
+    local = os.environ.get('WOS_LOCAL_IPV4', '')
+    if local:
+        # is_private also accepts loopback and documentation ranges in Python.
+        lan = IPv4Address(local)
+        if ip.version != 4 or not any(lan in IPv4Network(net) for net in (
+                '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')):
+            raise ValueError('WOS_LOCAL_IPV4 requires RFC 1918 and a public IPv4 endpoint')
     address = read(server / 'address', 64)
     if address != f'{bind}\n'.encode('ascii'):
         raise ValueError('WOS_BIND differs from the provisioned address')

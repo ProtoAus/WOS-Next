@@ -8,9 +8,25 @@ guests, bans and room state don't persist. There is no console in service mode.
 
 Use an approved dedicated Linux host with systemd, Python 3, OpenSSL 3+, a
 synchronized clock, UDP abuse protection and a stable public unicast IPv4 or
-IPv6 address **assigned directly to the host**. Pick one unused UDP port
-1024–65535. Keep inbound traffic closed until tested, then allow only that
-port and the intended audience. Never expose the LAN mode or bind a wildcard.
+IPv6 address. By default the address must be assigned directly to the host.
+Pick one unused UDP port 1024–65535. Keep inbound traffic closed until tested,
+then allow only that port and the intended audience. Never expose the LAN mode
+or bind a wildcard.
+
+### IPv4 behind a router (optional, Linux service only)
+
+Keep `IP` and `WOS_BIND` public. For a server behind destination NAT, reserve
+one stable RFC 1918 IPv4 address on that host. Set `WOS_LOCAL_IPV4` to that
+address **without a port** before provisioning below. Forward the same single
+UDP port from the public address to the local address. No client changes;
+the server's local socket changes, not its identity, guest policy or profile.
+Leave the variable empty for a direct public bind.
+
+The forward must preserve public client source addresses. The relay still
+rejects LAN sources, so testing from the same LAN via NAT hairpin may fail.
+Verify from a separate Internet connection. If the ISP uses carrier-grade NAT
+and will not provide an inbound mapping, use a directly reachable host instead.
+Do not substitute the private address in profiles or certificates.
 
 ## Build and provision
 
@@ -43,10 +59,10 @@ python3 -IB rooms/tools/invitations.py --internet "$IP" --port "$PORT" \
     "${access[@]}" "$ROOT" Blue Gold
 WOS_BIND=$(<"$ROOT/relay/address")   # IPv6 uses [IP]:PORT
 WOS_GUESTS=${access[0]-}
-export WOS_BIND WOS_REVISION WOS_GUESTS
+export WOS_BIND WOS_REVISION WOS_GUESTS WOS_LOCAL_IPV4="${WOS_LOCAL_IPV4:-}"
 python3 -IB rooms/service/check.py "$ROOT/relay"
-printf 'WOS_BIND=%s\nWOS_REVISION=%s\nWOS_GUESTS=%s\n' \
-    "$WOS_BIND" "$WOS_REVISION" "$WOS_GUESTS" > "$ROOT/relay.conf"
+printf 'WOS_BIND=%s\nWOS_REVISION=%s\nWOS_GUESTS=%s\nWOS_LOCAL_IPV4=%s\n' \
+    "$WOS_BIND" "$WOS_REVISION" "$WOS_GUESTS" "$WOS_LOCAL_IPV4" > "$ROOT/relay.conf"
 ```
 
 `relay.conf` contains **no secrets**. The preflight checks the numeric endpoint,
@@ -87,7 +103,8 @@ in-place changes or a reload to revoke an active connection.
 
 ## Verify, deliver, enable
 
-Look for `room ready` with the expected address, revision and guest setting.
+Look for `room ready` with the actual bind address (`WOS_LOCAL_IPV4` when
+forwarding), revision and guest setting.
 Allow just a test client through the firewall first. On that client use
 `WOS_ONLINE=/absolute/profile ./wosnext --check-online` with a matching desktop.
 This briefly joins a real seat. Test a controlled restart and reconnect before

@@ -149,6 +149,9 @@ impl Sender {
                     c.log(&text);
                     s.news(&text, false);
                     self.trouble.clear();
+                    // Original WOS boards never change as a result of a Next
+                    // upload. Refresh only an already-open personal view.
+                    c.placement_changed();
                 }
                 Told::Bad(text) if text == self.trouble => {}
                 Told::Bad(text) => {
