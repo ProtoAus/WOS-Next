@@ -16,8 +16,8 @@ pub(super) struct Trail {
     pub dots: Vec<Dot>,
     pub step: usize,
     teleports: Option<i32>,
-    width: usize,
-    round: usize,
+    pub(super) width: usize,
+    pub(super) round: usize,
 }
 impl Trail {
     pub fn extend(&self) -> Self {
@@ -45,6 +45,7 @@ pub(super) struct Feed {
     pub enabled: bool,
     pub width: usize,
     pub round: usize,
+    pub thin: bool,
     last: Option<Instant>,
 }
 impl Feed {
@@ -120,7 +121,8 @@ impl Feed {
 }
 impl Search<'_> {
     pub(super) fn publish(&mut self, beam: &[Node], sampled: Vec<(usize, Vec<V>)>) -> Result<()> {
-        if !self.feed.enabled || beam.is_empty() {
+        // At most 97 initial + 48 resumed + 49 fallback + 1 final batches.
+        if !self.feed.enabled || beam.is_empty() || (self.feed.thin && self.feed.round % 2 == 1) {
             return Ok(());
         }
         let lead = beam

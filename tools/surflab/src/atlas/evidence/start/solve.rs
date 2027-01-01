@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Bounded search from rest. Geometry suggests actions, never player states.
 //! Every child extends one exact prefix, including its timer and native events.
+mod adaptive;
 mod feed;
 mod itinerary;
 mod landing;
 mod pilot;
 mod rank;
+mod refine;
 use super::super::{Id, endpoint, stream::HOLD};
 use super::{Chart, Policy, TrialWorld, angle, heading, steering};
 use crate::{
@@ -64,8 +66,25 @@ struct Node {
     path: Vec<Input>,
     elapsed: u32,
     contact: Contact,
-    exits: usize,
+    via: [Option<usize>; 2],
     off: bool,
+}
+
+impl Node {
+    // Carry the last two distinct ramp exits into the next generation. Only
+    // confirmed contacts count, not graph predictions or visual breadcrumbs.
+    fn remember_exit(&mut self, chart: &Chart) {
+        if self.off
+            && let Some(id) = self.contact.exit_patch(chart)
+            && self.via[1] != Some(id)
+        {
+            self.via = [self.via[1], Some(id)];
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.state.attempt.over() || self.state.attempt.handed_over()
+    }
 }
 
 #[derive(Default)]
@@ -73,6 +92,15 @@ struct Stats {
     steps: usize,
     launches: usize,
     exit_forks: usize,
+    resumed: usize,
+    repair_rounds: usize,
+    recovery_steps: usize,
+    recovered_ticks: u32,
+    refine_steps: usize,
+    peak: usize,
+    routes: usize,
+    refinements: usize,
+    gained: u32,
 }
 
 struct Search<'a> {
@@ -145,7 +173,7 @@ impl Search<'_> {
                     path,
                     elapsed: 0,
                     contact: Contact::default(),
-                    exits: 0,
+                    via: [None; 2],
                     off: false,
                 }));
             }
@@ -193,7 +221,7 @@ impl Search<'_> {
                     path,
                     elapsed,
                     contact,
-                    exits: node.exits + usize::from(off),
+                    via: node.via,
                     off,
                 }));
             }
@@ -201,7 +229,14 @@ impl Search<'_> {
         unreachable!()
     }
 
+    // Full-course and bonus itineraries maintain their own leg transitions;
+    // never restore an earlier leg against a later leg's aim point.
     fn run(&mut self, start: Player, width: usize) -> Result<Option<Node>> {
+        self.pass(start, width, false)
+    }
+
+    fn pass(&mut self, start: Player, width: usize, adaptive: bool) -> Result<Option<Node>> {
+        let mut reserve = adaptive::Reserve::default();
         let forecast = landing::Forecast::new(&self.world.chart.atlas);
         let mut headings = vec![heading(start.pos, self.target.0.map(f64::from)), start.yaw];
         for policy in [Policy::Approach, Policy::Nearby] {
@@ -226,14 +261,16 @@ impl Search<'_> {
         for round in 1..=ROUNDS {
             self.feed.round = round;
             let mut next = Vec::new();
-            for node in &beam {
+            for node in &mut beam {
+                if adaptive {
+                    node.remember_exit(self.world.chart);
+                }
                 self.stats.exit_forks += usize::from(node.off);
                 for action in pilot::menu(node, self.world.chart, self.target) {
                     let Some(child) = self.branch(node, action)? else {
                         continue;
                     };
-                    let now = self.world.course.attempt();
-                    if now.over() || now.handed_over() {
+                    if child.finished() {
                         return Ok(Some(child));
                     }
                     next.push(child);
@@ -246,41 +283,59 @@ impl Search<'_> {
                 best = None;
             }
             let candidates = self.feed.candidates(&next);
-            beam = rank::keep(next, self.target, width, &forecast);
-            self.publish(&beam, candidates)?;
-            if let Some(index) = beam
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| {
-                    self.target
-                        .distance(a.state.p)
-                        .total_cmp(&self.target.distance(b.state.p))
-                })
-                .map(|(i, _)| i)
-                && best.as_ref().is_none_or(|n: &Node| {
-                    self.target.distance(beam[index].state.p) < self.target.distance(n.state.p)
-                })
-            {
-                let n = &beam[index];
-                // Retain an independent snapshot; never consume a beam slot to
-                // keep a partial diagnostic, nor use it as a future checkpoint.
-                let p = n.state.restore(&mut self.world.course)?;
-                best = Some(Node {
-                    state: Snapshot::capture(p, &self.world.course)?,
-                    path: n.path.clone(),
-                    vis: n.vis.clone(),
-                    ..*n
-                });
+            let spare = if adaptive { reserve.capacity(round) } else { 0 };
+            if spare == 0 {
+                beam = rank::keep(next, self.target, width, &forecast);
+            } else {
+                let (kept, alternatives, _) =
+                    rank::select(next, self.target, width, &forecast, false, spare);
+                reserve.save(round, alternatives);
+                beam = kept;
             }
+            self.publish(&beam, candidates)?;
+            self.retain_closest(&beam, &mut best)?;
+        }
+        if adaptive {
+            let before = self.stats.steps;
+            self.recover(reserve, &mut best, &forecast)?;
+            self.stats.recovery_steps = self.stats.steps - before;
         }
         Ok(best)
+    }
+
+    fn retain_closest(&mut self, beam: &[Node], best: &mut Option<Node>) -> Result<()> {
+        if let Some(index) = beam
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                self.target
+                    .distance(a.state.p)
+                    .total_cmp(&self.target.distance(b.state.p))
+            })
+            .map(|(i, _)| i)
+            && best.as_ref().is_none_or(|n: &Node| {
+                self.target.distance(beam[index].state.p) < self.target.distance(n.state.p)
+            })
+        {
+            let n = &beam[index];
+            // Retain an independent snapshot; never consume a beam slot to
+            // keep a partial diagnostic, nor use it as a future checkpoint.
+            let p = n.state.restore(&mut self.world.course)?;
+            *best = Some(Node {
+                state: Snapshot::capture(p, &self.world.course)?,
+                path: n.path.clone(),
+                vis: n.vis.clone(),
+                ..*n
+            });
+        }
+        Ok(())
     }
 
     fn report(&mut self, node: Node) -> Result<()> {
         let map = self.world.map;
         let route = self.world.route;
         let elapsed = node.elapsed;
-        let done = node.state.attempt.over() || node.state.attempt.handed_over();
+        let done = node.finished();
         let mut frames = Vec::new();
         let zero = node.path.len() - 1 - elapsed as usize;
         // With a timer step() reports only the FIRST jump. Replay just the
@@ -349,6 +404,21 @@ impl Search<'_> {
         );
         let timed = &frames[zero..];
         let rides = adviser::rides(timed, 0, self.cmd.gravity);
+        // A refined suffix may touch a different set of ramps than the
+        // first finish. Count exits on the final observed trajectory only.
+        let mut contact = Contact::default();
+        let exits = timed
+            .windows(2)
+            .filter(|pair| {
+                contact.update(
+                    pair[0],
+                    Sample {
+                        p: pair[1],
+                        ..Sample::default()
+                    },
+                )
+            })
+            .count();
         if done {
             println!(
                 "VERIFIED FINISH: {elapsed} ticks ({:.3} s), replayed from rest; no recording written.",
@@ -363,7 +433,7 @@ impl Search<'_> {
         println!(
             "{} measured rides; {} sustained ramp exits in this line",
             rides.len(),
-            node.exits
+            exits
         );
         println!(
             "{} observed patch flights (not necessarily separate ramps)",
@@ -406,10 +476,10 @@ impl Chart {
                 map.name, target.0
             );
         }
-        // Larger beams can lose useful branches to different cell winners.
-        // Never replace a finish by trying a larger budget. On failure keep
-        // the closest complete prefix, not a splice of both attempts.
+        // Keep explicit widths as reproducible controls. In automatic mode
+        // try unused branches before a full restart at the fallback width.
         let mut result: Option<Node> = None;
+        let mut finish: Option<Node> = None;
         let widths = match &width {
             Some(w) => std::slice::from_ref(w),
             None => &[24, 56][..],
@@ -418,10 +488,27 @@ impl Chart {
             if !draw {
                 println!("Searching width {w}...");
             }
-            if let Some(n) = search.run(start, w)? {
-                if n.state.attempt.over() || n.state.attempt.handed_over() {
-                    result = Some(n);
-                    break;
+            search.feed.thin = width.is_none() && w == 56;
+            if let Some(n) = search.pass(start, w, width.is_none() && w == 24)? {
+                if n.finished() {
+                    if width.is_some() {
+                        result = Some(n);
+                        break;
+                    }
+                    // A rescue is extra work, not a substitute for the old
+                    // fallback. A first-pass failure must still get its full
+                    // width-56 attempt even when we recovered a valid finish.
+                    if finish.as_ref().is_none_or(|old| n.elapsed < old.elapsed) {
+                        search.checked(&n)?;
+                        if w == 24 && search.stats.resumed != 0 {
+                            search.stats.recovered_ticks = n.elapsed;
+                        }
+                        finish = Some(n);
+                    }
+                    if search.stats.resumed == 0 {
+                        break;
+                    }
+                    continue;
                 }
                 if result
                     .as_ref()
@@ -431,13 +518,36 @@ impl Chart {
                 }
             }
         }
+        if let Some(winner) = finish {
+            search.feed.width = winner.vis.width.max(1);
+            search.feed.round = winner.vis.round;
+            let before = search.stats.steps;
+            result = Some(search.refine(winner)?);
+            search.stats.refine_steps = search.stats.steps - before;
+        }
         let Stats {
             steps,
             launches,
             exit_forks,
+            ..
         } = search.stats;
         if !draw {
             println!("launches={launches} exit_forks={exit_forks} search_steps={steps}");
+            if width.is_none() {
+                let s = &search.stats;
+                println!(
+                    "recovered_forks={} recovery_rounds={} recovery_steps={} recovered_ticks={} peak_width={} peak_corridors={} refinement_trials={} refinement_steps={} ticks_saved={}",
+                    s.resumed,
+                    s.repair_rounds,
+                    s.recovery_steps,
+                    s.recovered_ticks,
+                    s.peak,
+                    s.routes,
+                    s.refinements,
+                    s.refine_steps,
+                    s.gained
+                );
+            }
         }
         if let Some(node) = result {
             search.report(node)?;

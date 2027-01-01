@@ -17,11 +17,32 @@ maps=/path/to/maps
 
 Stage numbers start at 1. Use 1 for a one-piece main. The optional last
 argument is the **beam width**: how many distinct candidate states to keep
-per round, from 1 to 96. By default the solver tries 24, then retries from
-rest at 56 only if it didn't finish. Supplying a width runs just one search.
-A wider search costs more and can make different choices, not necessarily
-better ones. The work counters cover all passes; the reported line is from
-one pass only.
+per round, from 1 to 96. **Omit the width for adaptive search.** Supply a
+width to reproduce a single fixed-width, first-finish search without recovery
+or polishing. A wider beam costs more and isn't necessarily better.
+The same automatic search runs for individual stages in the desktop Finder
+(e.g. `surfline 2`); its separate Main and Bonus itineraries keep their
+own search budgets and never rewind a later leg into an earlier leg.
+
+The automatic first pass uses the same 24 winners as `solve ... 24`. At
+spaced decisions it also saves up to six groups of eight unused alternatives.
+The reserves favour distinct ramp sequences (the last two identified exits),
+horizontal corridors, elevations and headings.
+If the line dies the solver restores those actual mover, trigger and timer
+snapshots, preferring decisions roughly seven rounds before the failure.
+It keeps 20 branches while making progress, 40 at ramp exits or a short stall,
+and 64 after sustained stalls or heavy losses. Up to a third of those slots
+favour distinct corridors. Recovery is limited to 48 rounds and 110,000 extra
+search ticks. When the initial beam fails, the original width-56 search also
+runs, even if recovery found a finish. The fastest checked finish wins; if
+there is none the closest partial survives. No paths are spliced.
+
+After selecting a verified finish the solver tries short steering edits at up
+to twelve points, working backwards. It never changes a command through
+clock departure. A second, finer pass runs only after an improvement. This
+uses up to 42,000 additional search ticks, excluding checker replays. Only a
+strictly shorter finish that passes the same from-rest checker replaces the
+best line. The viewer shows the final replay and only one terminal result.
 
 ## Reading the result
 
@@ -36,8 +57,14 @@ one pass only.
   are errors, unlike a search that exhausted its budget normally.
 * `launches` counts starts that departed. `exit_forks` counts sustained ramp
   exits expanded across all search branches, not unique ramps. `search_steps`
-  counts native ticks before replay. The remaining observations describe only
-  **one** continuously replayed line. Compare its timed contact positions and
+  counts search and edit simulation ticks (not independent checker replays).
+  `recovered_forks` counts restarted groups, not individual moves. A nonzero
+  `recovered_ticks` is a verified recovery finish, even if the fallback won.
+  `peak_width` and `peak_corridors` describe recovery only. `recovery_steps`
+  and `refinement_steps` break out the two extra budgets. `ticks_saved` is
+  measured against the best checked finish before steering edits.
+  The remaining observations describe **one** continuously replayed line.
+  Compare its timed contact positions and
   speeds with [surf-find --stage](FINDER.md) on a recorded run.
 * Patch flights require eight consecutive ramp ticks at both ends, at least
   three uninterrupted air ticks and different identified patches. The launch
@@ -67,12 +94,13 @@ contact. Each fork restores its own mover, triggers, player and timer. It
 keeps different position/velocity cells, balancing forward progress, energy
 and lift. A free-flight estimate favours plausible landings on finite slopes;
 it ignores obstacles and steering and cannot certify a transfer. Nonterminal
-teleports and invalidated stage timers end that branch. The first checked
-finish wins; candidate times aren't an exhaustive ranking.
+teleports and invalidated stage timers end that branch. Even after refinement,
+candidate times aren't an exhaustive ranking.
 
-To repeat the optional deterministic from-rest and narrow-beam tests:
+To repeat the optional deterministic from-rest, narrow-beam, recovery and
+verified replay tests (the latter includes a paced `show` run):
 
 ```sh
 SURFLAB_GARDEN_MAPS="$maps" cargo test --locked --release \
-  --manifest-path tools/surflab/Cargo.toml --test solve -- --include-ignored
+  --manifest-path tools/surflab/Cargo.toml --test solve --test adaptive -- --include-ignored --test-threads=1
 ```
