@@ -22,6 +22,10 @@ cargo test --offline --locked --features menu-web --bin wosnext 'browser::story:
 
 See [Practice saves and the input clock](SAVES.md) for the `saves` and `clock` suites, including the native retry and hitch regressions.
 
+## SurfLab
+
+The `surflab` suite checks two integer decisions extracted from [the optional offline tool](../../tools/surflab/README.md). Given an uninterrupted stage clock and a positive time to beat, `viable` admits exactly the inputs strictly after departure and before a tie. `paired` requires two complete, non-overlapping 24-tick observation windows within a combined 204-tick budget. Six mutations test both overly loose and overly strict boundaries. These proofs concern the extracted expressions under Rattle semantics, not floating-point motion, contact identity or optimal routes. Run the corresponding Rust tests with `cargo test --locked --manifest-path tools/surflab/Cargo.toml`.
+
 ## Running the checker
 
 Use Linux x86-64, Python 3.12+, `nice`, `bwrap` (Bubblewrap with user namespaces), a writable temporary directory and these exact local inputs. The script does not download or install anything. Do not run an unknown compiler or bypass the pins. The inputs and upstream licenses are separate from the game.
@@ -35,7 +39,7 @@ From the repository root:
 python3 -B verification/rattle/verify.py --rattle /path/to/rattle --source /path/to/source.tar.gz all
 ```
 
-Use `all` for `story`, `events`, `saves` and `clock` together. Use a single suite name for a focused run (default `story`). Suites have separate case names and must each include both proofs and deliberate regressions. `PASS` means theorem and typing succeeded. `REJECT` means a bad variant produced a counterexample for its specified clause. Both are expected. A failed check returns a nonzero exit status.
+Use `all` for `story`, `events`, `saves`, `clock` and `surflab` together. Use a single suite name for a focused run (default `story`). Suites have separate case names and must each include both proofs and deliberate regressions. `PASS` means theorem and typing succeeded. `REJECT` means a bad variant produced a counterexample for its specified clause. Both are expected. A failed check returns a nonzero exit status.
 
 The runner checks the pinned logic once per invocation, asks Rattle for each expression's obligations, generates AnTT `grind_qf` proof terms and requires both theorem and typing success. The CLI runs without networking, in a disposable sandbox with the pinned sources and generated proofs read-only, not the repository or the player's files. This is a preview toolchain, not an independent audit of the checker or its trusted logic.
 

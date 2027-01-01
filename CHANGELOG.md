@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **[SurfLab](tools/surflab/README.md)**: inspect ramp entries and exits in a stage recording and compare alternative lines with the new optional offline Linux tool.
+
 - **Maps and photos**: install eligible maps from the browser and use the [photo queue](PHOTOS.md) to capture clean 4K takes. The updated menu adds native icons and clearer rider controls.
 - **Rendering**: improved sky filtering, foliage edges with multisampling and rider effects on ramps.
 - **Weekly events**: finishes, saved times and recording cleanup now use the same Monday 00:00 UTC cutoff. Developers can check the event, profile, save and input rules together with the [optional Rattle runner](verification/rattle/README.md).

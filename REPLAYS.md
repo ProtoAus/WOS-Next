@@ -34,6 +34,10 @@ rule change or automatic return to the start interrupts that attempt. A fresh
 restart discards abandoned commands. It never joins attempts across saves.
 Stages 1 and 2 end on handover, stage 3 and main at the course finish.
 
+For a ramp-by-ramp breakdown of a stage captured from rest, try
+[SurfLab](tools/surflab/README.md). This optional offline tool can also test
+alternative lines in memory. It prints a report, not a playable recording.
+
 A finished run from the regular recorder can be checked as well, also one with
 saves and rewinds in it, flown over several days:
 
