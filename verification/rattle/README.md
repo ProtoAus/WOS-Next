@@ -30,6 +30,10 @@ The `surflab` suite checks two integer decisions extracted from [the optional of
 
 The `rewind` suite checks the native rewind confirmation rule and models the stricter of the saved and replayed timer classifications for each clock. It requires counterexamples for skipping a prompt when the previous try opens first, ignoring a clean stage, and trusting only the replayed classification. It does not prove the viewer, IO or replay engine. Rust regressions in `src/play/record/tests/recovery.rs` and `src/play/watch/again/tests.rs` exercise the actual checkpoint, save and viewer paths. Tests marked `#[ignore]` require the indicated local fixtures and exclusive mover access.
 
+## Camera visibility
+
+`visibility` extracts the main view's `row_key` from `src/scene/selection.rs`. Each valid camera cluster keeps its own visibility row. Negative and out-of-directory clusters share the draw-all key, including when the directory is empty. Counterexamples must catch dropping row zero, aliasing solid space with row zero and accepting the first out-of-range row. This checks the integer key, not map decoding or rendering. The Rust `scene::` tests separately compare group order to a full scan and exercise turns, layer toggles and locked visibility.
+
 ## Running the checker
 
 Use Linux x86-64, Python 3.12+, `nice`, `bwrap` (Bubblewrap with user namespaces), a writable temporary directory and these exact local inputs. The script does not download or install anything. Do not run an unknown compiler or bypass the pins. The inputs and upstream licenses are separate from the game.
@@ -43,7 +47,7 @@ From the repository root:
 python3 -B verification/rattle/verify.py --rattle /path/to/rattle --source /path/to/source.tar.gz all
 ```
 
-Use `all` for `story`, `events`, `saves`, `clock`, `surflab` and `rewind` together. Use a single suite name for a focused run (default `story`). Suites have separate case names and must each include both proofs and deliberate regressions. `PASS` means theorem and typing succeeded. `REJECT` means a bad variant produced a counterexample for its specified clause. Both are expected. A failed check returns a nonzero exit status.
+Use `all` for `story`, `events`, `saves`, `clock`, `surflab`, `rewind` and `visibility` together. Use a single suite name for a focused run (default `story`). Suites have separate case names and must each include both proofs and deliberate regressions. `PASS` means theorem and typing succeeded. `REJECT` means a bad variant produced a counterexample for its specified clause. Both are expected. A failed check returns a nonzero exit status.
 
 The runner checks the pinned logic once per invocation, asks Rattle for each expression's obligations, generates AnTT `grind_qf` proof terms and requires both theorem and typing success. The CLI runs without networking, in a disposable sandbox with the pinned sources and generated proofs read-only, not the repository or the player's files. This is a preview toolchain, not an independent audit of the checker or its trusted logic.
 

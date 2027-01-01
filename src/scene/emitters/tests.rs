@@ -3,42 +3,7 @@
 use super::*;
 
 fn empty() -> (Scene, Files) {
-    let scene = Scene {
-        lib: Library::new(),
-        atmosphere: Atmosphere::default(),
-        turning: None,
-        glows: Default::default(),
-        lights: Default::default(),
-        crowd: Default::default(),
-        atlas: 0,
-        vertices: vec![],
-        indices: vec![],
-        groups: vec![],
-        bounds: vec![],
-        frustum: None,
-        emit: vec![],
-        vis: Pvs::default(),
-        cluster: -2,
-        draws: vec![],
-        transparent: vec![],
-        opaque_end: (0, 0),
-        opaque_dirty: true,
-        sorted_eye: [0.; 3],
-        visible: vec![],
-        effects: vec![],
-        sprite_count: 0,
-        zones: Default::default(),
-        trails: Default::default(),
-        layers: Layers::ALL,
-        mirrors: Default::default(),
-        tree: Default::default(),
-        rooms: vec![],
-        props_drawn: 0,
-        skipped_props: 0,
-        displacements: 0,
-        sky: 0,
-        missing: Default::default(),
-    };
+    let scene = Scene::empty(Library::new(), 0, Pvs::default(), Atmosphere::default());
     let mut node = vec![0; 32];
     node[4..12].fill(255); // either child points at leaf zero
     let files = Files::from([

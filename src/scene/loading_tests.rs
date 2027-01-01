@@ -492,6 +492,80 @@ fn visibility_lump(n: usize) -> Vec<u8> {
 }
 
 #[test]
+fn candidates_match_the_full_scan_across_words_and_cluster_changes() {
+    let mut s = Scene::menu();
+    for id in 0..131 {
+        triangle(&mut s, 0, id as f32, id % 3, false);
+    }
+    // Exercise the sign bit, a blank word, a group in multiple leaves, a
+    // disabled span and always-visible geometry in the partial final word.
+    s.groups[63].clusters = vec![2, 0];
+    for g in &mut s.groups[64..128] {
+        g.clusters = vec![1];
+    }
+    s.groups[128].end = s.groups[128].start;
+    s.groups[129].clusters.clear();
+    s.groups[130].clusters = vec![-1];
+    for vis in [Pvs::default(), Pvs::decode(&visibility_lump(3), 1).unwrap()] {
+        let mut candidates = selection::Candidates::default();
+        for eye in [0, 0, 1, 2, -1, -2, 0, 3, i32::MAX, 1, i32::MIN, 2] {
+            let reference = s.groups.iter().enumerate().filter_map(|(id, g)| {
+                (g.start != g.end && g.clusters.iter().any(|&c| seen(&vis, eye, c))).then_some(id)
+            });
+            candidates.select(&s.groups, &vis, eye);
+            assert!(candidates.groups().eq(reference), "eye {eye}");
+        }
+    }
+}
+
+#[test]
+fn camera_turns_and_layer_changes_keep_testing_the_same_row() {
+    let mut s = Scene::menu();
+    s.vis = Pvs::decode(&visibility_lump(2), 1).unwrap();
+    s.lib.materials.push(Material::default());
+    triangle(&mut s, 0, -800., 0, false);
+    triangle(&mut s, 0, 800., 0, true);
+    triangle(&mut s, 0, 850., 1, false);
+    let mut node = vec![0; 32];
+    node[4..8].copy_from_slice(&(-1_i32).to_le_bytes());
+    node[8..12].copy_from_slice(&(-2_i32).to_le_bytes());
+    let mut plane = vec![0; 20];
+    plane[4..8].copy_from_slice(&1_f32.to_le_bytes());
+    let mut leaves = vec![0; 64];
+    leaves[36] = 1;
+    let files = Files::from([
+        ("1".into(), plane),
+        ("5".into(), node),
+        ("10".into(), leaves),
+    ]);
+    for (side, facing, lock, props, expected) in [
+        (1., -1., false, true, &[0, 1, 2][..]),
+        (1., 1., false, true, &[3, 4, 5]),
+        (1., 1., false, false, &[]),
+        (-1., 1., true, true, &[3, 4, 5]),
+        (-1., 1., false, true, &[6, 7, 8]),
+        (1., 1., false, true, &[3, 4, 5]),
+    ] {
+        let eye = [0., side, 0.];
+        let camera = Frustum::new(
+            eye,
+            [facing, 0., 0.],
+            [0., -facing, 0.],
+            [0., 0., 1.],
+            1.,
+            1.6,
+            1920.,
+        );
+        let layers = Layers {
+            props,
+            ..Layers::ALL
+        };
+        assert!(s.update(&files, eye, lock, layers, Some(camera)).unwrap());
+        assert_eq!(s.visible, expected);
+    }
+}
+
+#[test]
 fn pvs_parallel_identity_rle_and_fallback() {
     let n = 4099;
     let bytes = visibility_lump(n);

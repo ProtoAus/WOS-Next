@@ -44,42 +44,8 @@ fn anubis_bounds_match_each_scalar_group() {
 
 #[test]
 fn interleaved_static_empty_sky_sprite_and_weather_bounds() {
-    let mut scene = Scene {
-        lib: Library::default(),
-        atmosphere: Atmosphere::default(),
-        turning: None,
-        glows: Default::default(),
-        lights: Default::default(),
-        crowd: Default::default(),
-        atlas: 0,
-        vertices: vec![],
-        indices: vec![],
-        groups: vec![],
-        bounds: vec![],
-        frustum: None,
-        emit: vec![],
-        vis: Pvs::default(),
-        cluster: -1,
-        draws: vec![],
-        transparent: vec![],
-        opaque_end: (0, 0),
-        opaque_dirty: true,
-        sorted_eye: [0.; 3],
-        visible: vec![],
-        effects: vec![],
-        sprite_count: 0,
-        zones: Default::default(),
-        trails: Default::default(),
-        layers: Layers::ALL,
-        mirrors: Default::default(),
-        tree: Default::default(),
-        rooms: vec![],
-        props_drawn: 0,
-        skipped_props: 0,
-        displacements: 0,
-        sky: 0,
-        missing: Default::default(),
-    };
+    let mut scene = Scene::empty(Library::default(), 0, Pvs::default(), Atmosphere::default());
+    scene.cluster = -1;
     compare(&scene);
     for mode in [0, 6, 12] {
         let mut m = Material {

@@ -8,6 +8,7 @@ mod loading_tests;
 mod probes;
 mod props;
 mod rooms;
+mod selection;
 mod sky_mips;
 pub(crate) use props::{pieces, platforms};
 pub(crate) use world::terrain;
@@ -197,6 +198,7 @@ pub struct Scene {
     frustum: Option<Frustum>,
     emit: Vec<emitters::Emitter>,
     vis: Pvs,
+    candidates: selection::Candidates,
     pub cluster: i32,
     pub props_drawn: usize,
     pub skipped_props: usize,
@@ -485,6 +487,7 @@ impl Scene {
             glows: Default::default(),
             atlas,
             vis,
+            candidates: Default::default(),
             vertices: vec![],
             indices: vec![],
             groups: vec![],
@@ -788,7 +791,8 @@ impl Scene {
         let mut last = None;
         let mut draws = std::mem::take(&mut self.draws);
         let mut visible = std::mem::take(&mut self.visible);
-        for id in 0..self.groups.len() {
+        self.candidates.select(&self.groups, &self.vis, c);
+        for id in self.candidates.groups() {
             let g = &self.groups[id];
             let bound = &self.bounds[id];
             let material = &self.lib.materials[g.material];
@@ -804,9 +808,7 @@ impl Scene {
             } else {
                 layers.world
             };
-            if g.start == g.end
-                || !enabled
-                || !g.clusters.iter().any(|&i| seen(&self.vis, c, i))
+            if !enabled
                 || camera
                     .as_ref()
                     .is_some_and(|frustum| !frustum.visible(bound, limit))
