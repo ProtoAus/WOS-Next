@@ -167,3 +167,227 @@ fn guest_or_profile_data_alone_never_enables_a_new_link() {
     fresh.line("unlinked");
     assert!(fresh.can_link());
 }
+
+#[test]
+fn only_an_expired_interactive_code_can_offer_a_new_code_directly() {
+    for result in [
+        "expired",
+        "taken",
+        "setup",
+        "revoked",
+        "refused",
+        "busy",
+        "unavailable",
+        "failed",
+    ] {
+        let mut a = Account::default();
+        a.line(result);
+        assert!(!a.can_link());
+        let mut a = Account::default();
+        a.remember = true;
+        a.line("pin 00112233");
+        let [x, y, w, h] = a.panel([720., 480.]).controls[COPY_CODE].unwrap();
+        let point = [x + w * 0.5, y + h * 0.5];
+        assert_eq!(a.panel([720., 480.]).hit(point), Some(COPY_CODE));
+        a.line(result);
+        assert_eq!(a.panel([720., 480.]).hit(point), None);
+        assert!(a.pin.is_none());
+        assert_eq!(a.can_link(), result == "expired");
+        assert_eq!(
+            a.panel([720., 480.]).controls[0].is_some(),
+            result == "expired"
+        );
+        a.line("pin 33445566");
+        assert!(a.pin.is_none());
+    }
+}
+
+#[test]
+fn hiding_and_reopening_the_code_keeps_one_request_and_clears_on_disconnect() {
+    let mut c = Console::new("", false);
+    let mut b = Browser::new(false);
+    b.go(ACCOUNT);
+    b.account.enabled = true;
+    b.account.remember = true;
+    let (tx, rx) = mpsc::sync_channel(2);
+    b.account.worker = Some(rx);
+    b.account.expires = Some(Instant::now() + Duration::from_secs(60));
+    let [x, y, w, h] = b.records_button();
+    let mut click = Event::sample(0, 6, "");
+    click.key = 1;
+    click.x = x + w / 2.;
+    click.y = y + h / 2.;
+    c.browser = Some(Box::new(b));
+    assert!(c.account_input(&click, ""));
+    tx.send("pin 01234567".into()).unwrap();
+    c.account_frame();
+    let f11 = Event::sample(0, 2, "f11");
+    assert!(c.account_input(&f11, "f11"));
+    assert!(!c.browser.as_ref().unwrap().account.open);
+    assert!(c.account_input(&f11, "f11"));
+    let b = c.browser.as_ref().unwrap();
+    assert_eq!(b.account.pin.as_deref(), Some("01234567"));
+    assert!(b.records_panel().controls[..3].iter().all(Option::is_none));
+    drop(tx);
+    c.account_frame();
+    let a = &c.browser.as_ref().unwrap().account;
+    assert!(a.pin.is_none() && !a.can_link());
+    assert!(matches!(a.sign_in, SignIn::Problem(..)));
+}
+
+#[test]
+fn existing_steam_link_offers_progress_only_with_an_empty_bookmark() {
+    let mut c = Console::new("", false);
+    let mut b = Browser::new(false);
+    b.account.open = true;
+    b.account.enabled = true;
+    b.account.line("linked 001122334455");
+    b.account.line("done");
+    assert!(b.records_panel().controls[2].is_none());
+    b.story.allow_public = true;
+    b.story.public.set("aabbccddeeff");
+    assert!(b.records_panel().controls[2].is_none());
+    b.story.public.set("");
+    let [x, y, w, h] = b.records_panel().controls[2].unwrap();
+    c.browser = Some(Box::new(b));
+    let mut click = Event::sample(0, 6, "");
+    click.key = 1;
+    click.x = x + w / 2.;
+    click.y = y + h / 2.;
+    assert!(c.account_input(&click, ""));
+    let b = c.browser.as_ref().unwrap();
+    assert_eq!(b.page, ACCOUNT);
+    assert_eq!(b.story.public.profile, "001122334455");
+    assert!(!b.account.open && c.actions.is_empty());
+}
+
+#[test]
+#[ignore = "private SDL/Vulkan display and clipboard, synthetic accounts, writes to owned TMPDIR"]
+fn steam_flow_pixels() {
+    use crate::{
+        play::Game,
+        scene::Scene,
+        telemetry::Telemetry,
+        ui::Ui,
+        video::{Video, View},
+    };
+    let mut scene = Scene::menu();
+    let mut gpu = Video::new(&mut scene, false, 1, false, false, 0, false).unwrap();
+    let mut ui = Ui::new(std::mem::take(&mut gpu.glyphs));
+    let mut c = Console::new("", false);
+    let g = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
+    let stats = Telemetry::default();
+    let view = View {
+        fov: 90.,
+        ..Default::default()
+    };
+    c.picker.open = true;
+    for size in [gpu.canvas(), [720., 480.]] {
+        ui.resize(size);
+        c.resize(size);
+        for state in [
+            "account", "unlinked", "pin", "copied", "expired", "setup", "taken", "refused",
+            "linked", "profile",
+        ] {
+            let mut b = Browser::new(false);
+            b.resize(size);
+            b.story.allow_public = true;
+            b.go(ACCOUNT);
+            let a = &mut b.account;
+            a.enabled = true;
+            a.open = !matches!(state, "account" | "profile");
+            match state {
+                "account" => (),
+                "pin" | "copied" | "expired" | "refused" => {
+                    a.remember = true;
+                    a.line("pin 01234567");
+                    if matches!(state, "pin" | "copied") {
+                        a.worker = Some(mpsc::sync_channel(1).1);
+                    } else {
+                        a.line(state);
+                    }
+                }
+                "linked" | "profile" => {
+                    a.line("linked abcdef012345");
+                    a.multiplayer = "Rider".into();
+                    b.room_name = Some("Rider-abcde".into());
+                    b.linked_lobby = true;
+                    a.line("row next surf_example 0 1 9845 3 clean");
+                    a.line("row ranked surf_example 0 0 52300 2 clean");
+                    a.line("done");
+                    if state == "profile" {
+                        b.story.public.set("abcdef012345");
+                        b.story.public.books[0].player = "Rider".into();
+                    }
+                    #[cfg(feature = "rooms")]
+                    {
+                        let image: Vec<u8> = (0..64 * 64)
+                            .flat_map(|i| {
+                                if i % 64 > i / 64 {
+                                    [38, 221, 175, 255]
+                                } else {
+                                    [91, 48, 215, 255]
+                                }
+                            })
+                            .collect();
+                        b.fixture_portrait("abcdef012345".into(), &image);
+                    }
+                }
+                other => a.line(other),
+            }
+            b.revision = c.browser.as_ref().map_or(1, |old| old.revision + 1);
+            c.browser = Some(Box::new(b));
+            if state == "copied" {
+                let panel = c.browser.as_ref().unwrap().records_panel();
+                let [x, y, w, h] = panel.controls[COPY_CODE].unwrap();
+                let mut click = Event::sample(0, 6, "");
+                click.key = 1;
+                click.x = x + w * 0.5;
+                click.y = y + h * 0.5;
+                let mut shortcut = Event::sample(0, 2, "C");
+                shortcut.ctrl = 1;
+                for event in [&click, &shortcut] {
+                    assert!(crate::video::copy("untouched"));
+                    c.event(event);
+                    assert_eq!(crate::video::paste(), "01234567");
+                    assert_eq!(
+                        c.browser.as_ref().unwrap().account.copy_caption(),
+                        "Copied!"
+                    );
+                }
+                assert!(c.actions.is_empty());
+            }
+            let file = std::env::temp_dir().join(format!("steam-{}-{state}.png", size[0]));
+            assert!(!file.exists());
+            assert!((0..10).any(|_| {
+                ui.verts.clear();
+                ui.foreground(&c, &g, 0., &stats);
+                #[cfg(feature = "rooms")]
+                assert_eq!(
+                    ui.verts.iter().any(|q| q[12] == 4. && q[13] == 255.),
+                    matches!(state, "linked" | "profile")
+                );
+                gpu.render(
+                    &Default::default(),
+                    &mut scene,
+                    &view,
+                    &ui.verts,
+                    file.to_str(),
+                    None,
+                )
+                .unwrap()
+            }));
+            if state == "copied" {
+                let a = &mut c.browser.as_mut().unwrap().account;
+                assert!(a.animate(size, Instant::now() + Duration::from_secs(3)));
+                assert_eq!(a.copy_caption(), "Copy code");
+                a.line("expired");
+                assert!(crate::video::copy("untouched"));
+                let mut shortcut = Event::sample(0, 2, "C");
+                shortcut.ctrl = 1;
+                c.event(&shortcut);
+                assert_eq!(crate::video::paste(), "untouched");
+            }
+        }
+    }
+}

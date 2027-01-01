@@ -338,6 +338,18 @@ impl Assets {
     }
 }
 impl Browser {
+    // Ordinary unit tests intentionally disable uploads. Only the ignored
+    // Vulkan screenshot fixture has a live Video on this thread.
+    #[cfg(all(test, feature = "rooms"))]
+    pub(super) fn fixture_portrait(&mut self, id: String, image: &[u8]) {
+        assert_eq!(image.len(), 64 * 64 * 4);
+        // SAFETY: gpu_menu_image copies the exact RGBA slice before returning.
+        assert_ne!(
+            unsafe { gpu_menu_image(255, 64, 64, image.as_ptr(), image.len() as u32) },
+            0
+        );
+        self.io.local_portrait = Some(id);
+    }
     #[cfg(feature = "rooms")]
     pub(crate) fn link_portrait(&mut self, id: String, pixels: Option<Vec<u8>>) {
         if pixels.is_some_and(|p| upload(255, 64, 64, &p)) {

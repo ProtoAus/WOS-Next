@@ -11,6 +11,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Only an explicit unlinked reply or an expired interactive challenge can
+/// offer a new link. A missing helper or a network failure proves neither.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum SignIn {
+    #[default]
+    Checking,
+    Ready,
+    Opening,
+    Expired,
+    Problem(&'static str, &'static str),
+}
+
 #[derive(Default)]
 pub struct Account {
     pub enabled: bool,
@@ -18,6 +30,7 @@ pub struct Account {
     pub linked: Option<String>,
     pub status: &'static str,
     pub pin: Option<String>,
+    copy_feedback: Option<(bool, Instant)>,
     pub scroll: Scroll,
     pub hover: Option<usize>,
     drag: Option<f32>,
@@ -25,7 +38,7 @@ pub struct Account {
     pub upload: bool,
     pub multiplayer: String,
     pub refresh_seat: bool,
-    unlinked: bool,
+    pub sign_in: SignIn,
     worker: Option<Receiver<String>>,
     expires: Option<Instant>,
     complete: bool,
@@ -139,12 +152,14 @@ fn work(action: Action, tx: SyncSender<String>) -> std::io::Result<()> {
     Ok(())
 }
 
+pub const COPY_CODE: usize = 4;
+
 pub struct Panel {
     pub frame: Rect,
     pub list: Rect,
     pub rows: usize,
     pub scale: f32,
-    pub controls: [Option<Rect>; 4],
+    pub controls: [Option<Rect>; 5],
 }
 impl Panel {
     pub fn track(&self) -> Rect {
@@ -182,15 +197,28 @@ impl Account {
             (height - 226. * s).max(1.),
         ];
         let rows = (list[3] / (35. * s)).floor().max(1.) as usize;
-        let mut controls = [None; 4];
+        let mut controls = [None; 5];
+        if self.pin.is_some() {
+            let button = 132. * s;
+            controls[COPY_CODE] = Some([
+                x + width - 36. * s - button,
+                y + height * 0.5 + s,
+                button,
+                52. * s,
+            ]);
+        }
         let bottom = y + height - 58. * s;
         let mut right = x + width - 20. * s;
-        for (i, visible) in [(3, true), (1, true), (0, self.can_link())] {
+        for (i, visible) in [
+            (3, true),
+            (1, !self.busy() && !self.can_link()),
+            (0, self.can_link()),
+        ] {
             if visible {
                 let bw = if i == 0 {
-                    150.
+                    184.
                 } else if i == 3 {
-                    90.
+                    108.
                 } else {
                     122.
                 };
@@ -211,13 +239,26 @@ impl Account {
     pub(super) fn animate(&mut self, screen: [f32; 2], now: Instant) -> bool {
         let rows = self.panel(screen).rows;
         self.scroll.clamp(self.rows.len().saturating_sub(rows));
-        self.scroll.advance(now)
+        let clear = self.copy_feedback.is_some_and(|(_, until)| now >= until);
+        if clear {
+            self.copy_feedback = None;
+        }
+        self.scroll.advance(now) || clear
+    }
+    pub fn copy_caption(&self) -> &'static str {
+        match self.copy_feedback {
+            Some((true, _)) => "Copied!",
+            Some((false, _)) => "Copy failed",
+            None => "Copy code",
+        }
     }
     pub fn busy(&self) -> bool {
         self.worker.is_some()
     }
     pub fn can_link(&self) -> bool {
-        self.unlinked && self.linked.is_none() && !self.busy()
+        matches!(self.sign_in, SignIn::Ready | SignIn::Expired)
+            && self.linked.is_none()
+            && !self.busy()
     }
     fn start(&mut self, action: Action) {
         if self.busy() || !self.enabled {
@@ -240,19 +281,22 @@ impl Account {
             })
             .is_err()
         {
-            self.status = "Account helper could not start";
+            self.status = "Could not refresh records. Press F5 to retry.";
+            self.sign_in =
+                SignIn::Problem("Could not start sign-in", "Try again or restart the game.");
             return;
         }
         self.worker = Some(rx);
+        self.copy_feedback = None;
         self.pin = None;
         self.complete = false;
         self.remember = action == Action::Link;
-        self.status = match action {
-            Action::Records => "Loading personal records...",
-            Action::Link => "Opening Steam in your browser...",
+        self.sign_in = match action {
+            Action::Records => SignIn::Checking,
+            Action::Link => SignIn::Opening,
         };
+        self.hover = None;
         self.refresh_after = None;
-        self.unlinked = false;
         self.linked = None;
         self.scroll.jump(0.);
         self.drag = None;
@@ -262,21 +306,24 @@ impl Account {
         );
     }
     fn line(&mut self, line: &str) {
+        self.copy_feedback = None;
         let fields: Vec<_> = line.split_ascii_whitespace().collect();
         match fields.as_slice() {
             ["pin", pin]
-                if self.remember && pin.len() == 8 && pin.bytes().all(|b| b.is_ascii_digit()) =>
+                if self.remember
+                    && self.linked.is_none()
+                    && !self.complete
+                    && pin.len() == 8
+                    && pin.bytes().all(|b| b.is_ascii_digit()) =>
             {
-                self.status =
-                    "Only type this code into the WOS page you just opened. Never share it.";
                 self.pin = Some(pin.to_string());
                 return;
             }
             ["linked", id] if hex(id, 12) => {
                 self.pin = None;
                 self.linked = Some(id.to_ascii_lowercase());
-                self.unlinked = false;
-                self.status = "Loading previous WOS records...";
+                self.sign_in = SignIn::Checking;
+                self.status = "Loading personal records...";
                 return;
             }
             ["row", ..] if self.linked.is_some() && self.rows.len() < 5256 => {
@@ -288,25 +335,59 @@ impl Account {
             _ => (),
         }
         self.complete = true;
-        self.pin = None;
-        self.status = match line {
-            "done" if self.linked.is_some() => {
-                "Original WOS ranks and verified Next placements are tracked separately."
-            }
-            "partial" => "Latest 5000 WOS results shown. Next placements are separate.",
-            "board-down" => "Original WOS records unavailable. F5 to retry.",
-            "unlinked" => {
-                self.unlinked = true;
-                "Use your original Steam account. This link is permanent."
-            }
-            "setup" | "unavailable" => {
-                "Account service not configured. Check your personal sender."
-            }
-            "expired" => "Sign-in expired. Press F5 to start again.",
-            "refused" | "revoked" => "Access refused. Check your invitation and sign-in code.",
-            "taken" => "Account already paired. Use the original invitation or contact your host.",
-            "busy" => "Please wait before retrying.",
-            _ => "Account service unavailable. Press F5 to retry.",
+        let had_code = self.pin.take().is_some() && self.remember;
+        if self.linked.is_some() {
+            self.status = match line {
+                "done" => "Original WOS ranks and verified Next placements are tracked separately.",
+                "partial" => "Latest 5000 WOS results shown. Next placements are separate.",
+                "board-down" => "Original WOS records unavailable. F5 to retry.",
+                _ => "Could not load all records. Press F5 to retry.",
+            };
+            return;
+        }
+        self.sign_in = match line {
+            "unlinked" => SignIn::Ready,
+            "expired" if had_code => SignIn::Expired,
+            "expired" => SignIn::Problem(
+                "Sign-in expired",
+                "Check your link again before requesting a new code.",
+            ),
+            "setup" => SignIn::Problem(
+                "Setup needed",
+                "Ask your host for a personal invitation and the account helper.",
+            ),
+            "unavailable" => SignIn::Problem(
+                "Linking unavailable",
+                "Ask your host if this server supports Steam linking.",
+            ),
+            "revoked" => SignIn::Problem(
+                "Invitation not accepted",
+                "Ask your host to check your personal invitation.",
+            ),
+            "refused" if had_code => SignIn::Problem(
+                "Code not accepted",
+                "Check your link again, then use a new code from this game.",
+            ),
+            "refused" => SignIn::Problem(
+                "Access denied",
+                "Check with your host that this invitation belongs to you.",
+            ),
+            "taken" => SignIn::Problem(
+                "Account already paired",
+                "Use the original invitation or contact your host.",
+            ),
+            "busy" => SignIn::Problem(
+                "Too many attempts",
+                "Wait a moment before checking your link again.",
+            ),
+            _ if had_code => SignIn::Problem(
+                "Sign-in interrupted",
+                "Check your browser and connection, then check your link again.",
+            ),
+            _ => SignIn::Problem(
+                "Could not check Steam link",
+                "Check your connection and try again.",
+            ),
         };
     }
     fn poll(&mut self) -> bool {
@@ -325,9 +406,8 @@ impl Account {
                 }
                 Err(_) => {
                     self.worker = None;
-                    self.pin = None;
                     if !self.complete {
-                        self.status = "Sign-in incomplete. Check your sender and press F5.";
+                        self.line("failed");
                     }
                     return true;
                 }
@@ -343,6 +423,21 @@ impl Browser {
         let [x, y, w, h] = [l.left, l.detail][index];
         let head = 76. * l.scale;
         [x, y + head, w, h - head]
+    }
+    pub fn records_panel(&self) -> Panel {
+        let mut p = self.account.panel(self.layout.screen);
+        // Returning players may have a verified account but no public bookmark.
+        // Offer an explicit shortcut; never replace another rider's bookmark.
+        if self.story.allow_public
+            && self.story.public.profile.is_empty()
+            && self.account.linked.is_some()
+            && !self.account.busy()
+            && let Some([x, y, _, h]) = p.controls[1]
+        {
+            let w = 166. * p.scale;
+            p.controls[2] = Some([x - w - 8. * p.scale, y, w, h]);
+        }
+        p
     }
     pub fn records_button(&self) -> Rect {
         let l = &self.layout;
@@ -394,14 +489,13 @@ impl Console {
     pub(super) fn account_input(&mut self, e: &Event, key: &str) -> bool {
         let upload = self.on("run_send");
         let b = self.browser.as_mut().unwrap();
-        let screen = b.layout.screen;
         let records = b.page == ACCOUNT
             && !b.drawer()
             && e.kind == 6
             && e.key == 1
             && inside(b.records_button(), [e.x, e.y]);
-        let a = &mut b.account;
-        if !a.open {
+        if !b.account.open {
+            let a = &mut b.account;
             if !a.enabled
                 || !(records || e.kind == 2 && key == "f11" && e.clicks == 0 && e.ctrl == 0)
             {
@@ -417,7 +511,8 @@ impl Console {
             a.upload = upload;
             a.start(Action::Records);
         } else {
-            let panel = a.panel(screen);
+            let panel = b.records_panel();
+            let a = &mut b.account;
             let page = panel.rows;
             let max = a.rows.len().saturating_sub(page);
             let click = e.kind == 6 && e.key == 1 && e.clicks <= 1;
@@ -442,20 +537,37 @@ impl Console {
                 }
             }
             let mouse = if click { a.hover } else { None };
+            let copy = mouse == Some(COPY_CODE)
+                || (e.kind == 2 && e.clicks == 0 && e.ctrl == 1 && key == "c");
             let key = if e.kind == 2 && e.clicks == 0 && e.ctrl == 0 {
                 Some(key)
             } else {
                 None
             };
-            if matches!(key, Some("escape" | "f11")) || mouse == Some(3) {
+            if copy && let Some(pin) = a.pin.as_deref() {
+                // Only on explicit input. Never copy the grouped display text or
+                // read the user's clipboard back to check for success.
+                let ok = crate::video::copy(pin);
+                a.copy_feedback = Some((ok, Instant::now() + Duration::from_secs(2)));
+            } else if matches!(key, Some("escape" | "f11")) || mouse == Some(3) {
+                a.copy_feedback = None;
                 a.open = false;
                 a.drag = None;
+            } else if mouse == Some(2)
+                && let Some(id) = a.linked.clone()
+            {
+                a.open = false;
+                b.go(ACCOUNT);
+                let _ = self.set("wos_profile", &id, true);
+                return true;
             } else if key == Some("f5") || mouse == Some(1) {
                 if !a.busy() && a.enabled {
                     a.refresh_seat = true;
                     a.start(Action::Records);
                 }
-            } else if (key == Some("return") || mouse == Some(0)) && a.can_link() {
+            } else if (matches!(key, Some("return" | "keypadenter")) || mouse == Some(0))
+                && a.can_link()
+            {
                 a.start(Action::Link);
             } else if e.kind == 8 {
                 a.scroll.by(-3. * e.dy, max);

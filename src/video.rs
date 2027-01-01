@@ -177,7 +177,7 @@ unsafe extern "C" {
         equipped: u32,
         marks: u32,
     ) -> i32;
-    fn gpu_copy(text: *const c_char);
+    fn gpu_copy(text: *const c_char) -> i32;
     fn gpu_paste(out: *mut u8, n: i32) -> i32;
     fn gpu_cursor(edge: i32);
     fn gpu_close();
@@ -225,12 +225,8 @@ pub fn prepare(measure: bool) {
 pub fn ticks_ns() -> u64 {
     unsafe { gpu_ticks_ns() }
 }
-pub fn copy(s: &str) {
-    if let Ok(t) = CString::new(s) {
-        unsafe {
-            gpu_copy(t.as_ptr());
-        }
-    }
+pub fn copy(s: &str) -> bool {
+    CString::new(s).is_ok_and(|t| unsafe { gpu_copy(t.as_ptr()) != 0 })
 }
 /// Only this fixed public board, never a game or clipboard supplied URL.
 pub fn open_board() -> bool {

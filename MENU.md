@@ -43,7 +43,13 @@ A directory connects up to 32 people across all maps. There is no peer-to-peer s
 
 ### Steam and personal times (configured installations)
 
-Open **F11 → Steam / My records** in the browser. The first time, choose **Link Steam**. Use the system browser and the Steam account you used with the original WOS. Check the displayed account before entering the eight-digit number shown inside your own game. Never enter a Steam password or a pairing number into chat, the console or a profile field. Linking is permanent for this player invitation. If setup is unavailable, the operator must install the matching account-enabled sender and service, and provide your personal invitation. Guest mode and public bookmarks alone are not authenticated.
+Open **Account → Steam & records**, or press **F11** in the map browser. If already linked, you’ll see your times. **My progress** lets returning players use their verified profile for Story and Events when there’s no saved public profile.
+
+1. Select **Link Steam**. Sign in through Steam in the browser that opens. Use your original WOS Steam account: **you can’t switch accounts on this invitation later**.
+2. Check the account shown on the World of Surf page. In the game, select **Copy code** or press **Ctrl+C**. Switch to the browser, paste the eight digits with **Ctrl+V** and choose **Link my Steam account**. You can also type the digits manually. Never share the code or enter it in chat, the console or a profile field. **F11** hides or shows the code.
+3. Return to the game. Wait for **Steam linked**; submitting the form alone doesn’t confirm the link. If the code expired, close the old tab and choose **Get a new code**. **Check again** only checks your current status.
+
+If you see **Setup needed**, ask the host for the account helper and your personal invitation. Linking is optional. Guest access and public profile bookmarks are not proof of Steam identity.
 
 - **F5** refreshes. Scroll your times with the wheel, arrow keys, **PgUp / PgDn** or the draggable scrollbar. **Home / End** goes to the first or last page. The counter shows the visible range. The board tag distinguishes original WOS results from verified Next times. The original public board is read-only; a new Steam profile might not have any WOS records.
 - **Next** shows personal replay placements for supported native courses. **Next local** identifies separately checked main, stage and bonus times on other layouts. New best times go through the automatic sender when enabled. Open personal records refresh after confirmation; F5 also refreshes. `run_send 0` disables automatic sending. Declared saves are separate; replay checks are not proof of unassisted human play. No original WOS leaderboard is modified.

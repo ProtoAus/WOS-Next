@@ -2130,7 +2130,7 @@ void gpu_focus(int console) {
   else
     SDL_StopTextInput(win);
 }
-void gpu_copy(const char *text) { SDL_SetClipboardText(text); }
+int gpu_copy(const char *text) { return SDL_SetClipboardText(text); }
 int gpu_paste(char *dest, int n) {
   char *t = SDL_GetClipboardText();
   if (!t)

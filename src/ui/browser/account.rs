@@ -2,7 +2,7 @@
 //! Native Steam approval and the personal-records ledger. Only the visible
 //! slice is drawn; the same panel and scroll geometry drive pointer input.
 use super::*;
-use crate::console::browser::account::{Account, Panel};
+use crate::console::browser::account::{Account, COPY_CODE, Panel, SignIn};
 
 fn visible_count(range: std::ops::Range<usize>, total: usize) -> String {
     // The bitmap atlas is ASCII. A UTF-8 dash used to render as three '?'.
@@ -20,11 +20,18 @@ impl Ui {
         let s = l.scale;
         let p = &b.story.public;
         let [x, y, w, _] = l.left;
-        let player = p.books.iter().find(|book| !book.player.is_empty());
+        let player = p
+            .books
+            .iter()
+            .find(|book| b.story.wos && !book.player.is_empty());
         let label = if !b.story.wos {
             "Offline practice"
+        } else if p.profile.is_empty() && b.account.linked.is_some() {
+            "My records > My progress"
+        } else if p.profile.is_empty() && b.account.enabled {
+            "Link Steam to see your progress"
         } else if p.profile.is_empty() {
-            "No WOS profile selected"
+            "Open a ladder to view a profile"
         } else {
             "WOS profile"
         };
@@ -47,7 +54,27 @@ impl Ui {
             x + w - title_x - 12. * s,
         );
         if b.account.enabled {
-            self.button(b.records_button(), "Steam & records   F11", SELECTED, INK);
+            let caption = if b.account.pin.is_some() {
+                "Show link code   F11"
+            } else if b.account.linked.is_some() {
+                "My records   F11"
+            } else if b.account.can_link() {
+                "Link Steam   F11"
+            } else {
+                "Steam & records   F11"
+            };
+            let r @ [x, y, w, h] = b.records_button();
+            let px = (15. * s).min(15. * (w - 16.) / self.width(15., caption));
+            self.rect(x, y, w, h, 7. * s, SEA);
+            self.text(
+                x + w / 2.,
+                mid(r, px),
+                px,
+                style::DEEP,
+                caption,
+                false,
+                true,
+            );
         }
         for i in 0..2 {
             let rect = b.progress_panel(i);
@@ -62,9 +89,37 @@ impl Ui {
             self.title([left, y + 34. * s], 20. * s, INK, PAGES[STORY + i], false);
             self.align_right(right, y + 34. * s, 16. * s, MINT, "View  >");
             if b.story.wos && (book.player.is_empty() || book.chapters.is_empty()) {
-                let status = if p.profile.is_empty() {
-                    "Open this ladder and choose View profile"
-                } else if p.status[i].is_empty() {
+                if p.profile.is_empty() {
+                    let (icon, title, detail) = if i == 0 {
+                        (
+                            Mark::Book,
+                            "Chapter progress",
+                            "Track medals and unlocked chapters.",
+                        )
+                    } else {
+                        (
+                            Mark::Calendar,
+                            "Event standings",
+                            "See your rank and medal targets.",
+                        )
+                    };
+                    let middle = y + 0.5 * h + 12. * s;
+                    let center = left + width * 0.5;
+                    self.mark(icon, [center, middle - 61. * s], 45. * s, ICE);
+                    self.text(center, middle - 4. * s, 20. * s, INK, title, false, true);
+                    self.text(center, middle + 23. * s, 15. * s, DIM, detail, false, true);
+                    self.text(
+                        center,
+                        middle + 65. * s,
+                        15. * s,
+                        SEA,
+                        "Browse ladder  >",
+                        false,
+                        true,
+                    );
+                    continue;
+                }
+                let status = if p.status[i].is_empty() {
                     "Reading WOS..."
                 } else {
                     &p.status[i]
@@ -163,7 +218,7 @@ impl Ui {
     }
     pub(super) fn personal_records(&mut self, b: &Browser, look: Look) {
         let a = &b.account;
-        let panel = a.panel(b.layout.screen);
+        let panel = b.records_panel();
         let [x, y, w, h] = panel.frame;
         let s = panel.scale;
         let linked = a.linked.is_some();
@@ -197,14 +252,19 @@ impl Ui {
                 "Steam account"
             },
         );
-        let indicator = if linked {
-            "Steam linked"
-        } else if a.busy() {
-            "Connecting"
+        let (indicator, tint) = if linked {
+            ("Steam linked", MINT)
+        } else if a.pin.is_some() {
+            ("Waiting for approval", GOLD)
         } else {
-            "Not linked"
+            match a.sign_in {
+                SignIn::Checking => ("Checking", ICE),
+                SignIn::Opening => ("Opening browser", ICE),
+                SignIn::Ready => ("Not linked", ICE),
+                SignIn::Expired => ("Expired", GOLD),
+                SignIn::Problem(..) => ("Needs attention", GOLD),
+            }
         };
-        let tint = if linked { MINT } else { ICE };
         let span = self.width(14. * s, indicator) + 38. * s;
         if w > 275. * s + span {
             self.rect(
@@ -264,20 +324,28 @@ impl Ui {
             let Some(r @ [bx, by, bw, bh]) = *rect else {
                 continue;
             };
-            first = first.min(bx);
-            let enabled = i == 3 || !a.busy();
-            let active = a.hover == Some(i) && enabled;
-            let (fill, ink) = if i == 0 {
+            if i != COPY_CODE {
+                first = first.min(bx);
+            }
+            let active = a.hover == Some(i);
+            let (fill, ink) = if i == 0 || i == 2 || i == COPY_CODE || (i == 1 && !linked) {
                 (if active { [0.59, 1., 0.9, 1.] } else { SEA }, style::DEEP)
-            } else if !enabled {
-                (WELL, alpha(DIM, 0.6))
             } else if active {
                 (SELECTED, SEA)
             } else {
                 (HOVER, INK)
             };
             self.rect(bx, by, bw, bh, 7. * s, fill);
-            let caption = ["Link Steam", "Refresh", "", "Back"][i];
+            let caption = match i {
+                0 if a.sign_in == SignIn::Expired => "Get a new code",
+                0 => "Link Steam",
+                1 if !linked => "Check again",
+                1 => "Refresh",
+                2 => "My progress",
+                COPY_CODE => a.copy_caption(),
+                _ if a.pin.is_some() => "Hide code",
+                _ => "Back",
+            };
             let px = (15. * s).min(bw * 0.8 * 15. / self.width(15., caption));
             self.text(bx + bw * 0.5, mid(r, px), px, ink, caption, false, true);
         }
@@ -287,8 +355,12 @@ impl Ui {
             } else {
                 "Auto-send off"
             }
+        } else if a.pin.is_some() {
+            "Ctrl+C  Copy code     F11  Hide or show"
         } else if a.can_link() {
-            "Enter to link"
+            "Enter to open browser"
+        } else if !a.busy() {
+            "F5 to check again"
         } else {
             "Esc to go back"
         };
@@ -307,54 +379,91 @@ impl Ui {
         let [x, y, w, h] = p.frame;
         let s = p.scale;
         let left = x + 36. * s;
-        let headline = if a.pin.is_some() {
-            "Your sign-in code"
-        } else if a.can_link() {
-            "Bring your records with you"
-        } else if a.busy() {
-            "Connecting to Steam"
-        } else {
-            "Sign-in incomplete"
-        };
         let cy = y + 0.5 * h;
-        self.clipped([left, cy - 76. * s], 32. * s, INK, headline, w - 72. * s);
+        let width = w - 72. * s;
+        let center = x + w / 2.;
         if let Some(code) = &a.pin {
-            self.clipped(
-                [left, cy - 43. * s],
-                16. * s,
-                DIM,
-                "Enter these eight digits on the World of Surf page in your browser.",
-                w - 72. * s,
+            self.text(
+                center,
+                cy - 92. * s,
+                29. * s,
+                INK,
+                "Finish in your browser",
+                false,
+                true,
             );
-            let digit = ((w - 72. * s) / 8.6).min(56. * s);
+            self.text(
+                center,
+                cy - 56. * s,
+                17. * s,
+                INK,
+                "Check the Steam account on the World of Surf page.",
+                false,
+                true,
+            );
+            self.text(
+                center,
+                cy - 30. * s,
+                17. * s,
+                INK,
+                "Paste this code there and select \"Link my Steam account\".",
+                false,
+                true,
+            );
+            let button = p.controls[COPY_CODE].unwrap();
+            let digit = (button[0] - 18. * s - left) / 8.45;
             for (i, c) in code.chars().enumerate() {
                 let cx = left + digit * (0.45 + i as f32 + if i >= 4 { 0.55 } else { 0. });
                 self.rect(
                     cx - digit * 0.45,
-                    cy - 15. * s,
+                    cy - 6. * s,
                     digit * 0.9,
                     66. * s,
                     8. * s,
                     alpha(ICE, 0.13),
                 );
-                self.text(cx, cy + 34. * s, 44. * s, SEA, &c.to_string(), true, true);
+                self.text(cx, cy + 43. * s, 44. * s, SEA, &c.to_string(), true, true);
             }
-            self.clipped(
-                [left, cy + 89. * s],
+            self.text(
+                center,
+                cy + 94. * s,
                 15. * s,
                 GOLD,
-                "Keep this code private. Never share it with another player.",
-                w - 72. * s,
+                "Never share this code or type it in chat.",
+                false,
+                true,
+            );
+            self.text(
+                center,
+                cy + 124. * s,
+                15. * s,
+                ICE,
+                "Return here after submitting. This window updates automatically.",
+                false,
+                true,
             );
         } else if a.can_link() {
+            let retry = a.sign_in == SignIn::Expired;
+            let title = if retry {
+                "Your code expired"
+            } else {
+                "Link your Steam account"
+            };
+            self.clipped([left, cy - 95. * s], 30. * s, INK, title, width);
+            let lead = if retry {
+                "Close the old browser tab. Get a new code to try again."
+            } else {
+                "See your original WOS times and progress alongside your Next records."
+            };
+            self.clipped([left, cy - 60. * s], 16. * s, ICE, lead, width);
             for (i, text) in [
-                "Sign in through Steam in your browser.",
-                "Confirm the code shown here to link your records.",
+                "Sign in to Steam in the browser that opens.",
+                "Enter the game's 8-digit code on the World of Surf page.",
             ]
             .iter()
             .enumerate()
             {
-                let top = cy - 42. * s + i as f32 * 50. * s;
+                let top = cy - 32. * s + i as f32 * 48. * s;
                 self.rect(left, top, 32. * s, 32. * s, 10. * s, alpha(SEA, 0.12));
                 self.title(
                     [left + 16. * s, top + 22. * s],
@@ -371,22 +480,51 @@ impl Ui {
                     w - 120. * s,
                 );
             }
-            self.clipped([left, cy + 92. * s], 15. * s, GOLD, a.status, w - 72. * s);
-        } else {
-            self.clipped(
-                [left, cy - 20. * s],
-                16. * s,
-                if a.busy() { ICE } else { GOLD },
-                a.status,
-                w - 72. * s,
+            self.rect(
+                left,
+                cy + 77. * s,
+                width,
+                48. * s,
+                8. * s,
+                alpha(GOLD, 0.08),
             );
+            self.clipped(
+                [left + 14. * s, cy + 107. * s],
+                15. * s,
+                GOLD,
+                "Choose your original Steam account. This link is permanent.",
+                width - 28. * s,
+            );
+        } else {
+            let (title, help) = match a.sign_in {
+                SignIn::Problem(title, help) => (title, help),
+                SignIn::Opening => (
+                    "Opening Steam in your browser",
+                    "Keep the game open. Your code will appear here.",
+                ),
+                _ => (
+                    "Checking your Steam link",
+                    "If you're already linked, your records will appear here.",
+                ),
+            };
+            let tint = if a.busy() { ICE } else { GOLD };
+            self.mark(
+                if a.busy() { Mark::Clock } else { Mark::Radio },
+                [center, cy - 64. * s],
+                39. * s,
+                tint,
+            );
+            self.text(center, cy + 2. * s, 28. * s, INK, title, false, true);
+            self.text(center, cy + 43. * s, 16. * s, tint, help, false, true);
             if !a.busy() {
-                self.label(
-                    left,
-                    cy + 30. * s,
+                self.text(
+                    center,
+                    cy + 93. * s,
                     15. * s,
                     DIM,
-                    "Use Refresh to check your invitation again.",
+                    "You can still play without linking Steam.",
+                    false,
+                    true,
                 );
             }
         }
