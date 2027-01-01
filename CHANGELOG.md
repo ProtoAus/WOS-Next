@@ -10,6 +10,8 @@
 
 - **Story Mode and Events**: an older public result can no longer clear a newer rider on the other tab. Newly linked profiles still waiting on scores retry after two seconds instead of inheriting a long delay.
 
+- **Faster map loading**: the game reuses lighting calculations while preparing a map, without reducing lightmap resolution or colour precision.
+
 - **One map, two builds**: Maps groups linked Momentum and CS:S versions together. Momentum is selected by default unless only CS:S is installed. Switch beside Play or press Ctrl+Left / Ctrl+Right. Times and lobby joins still use the exact build.
 
 - **Story Mode and Events**: earn medals on the six timed courses and take on a new set of weekly challenges. Clean finishes count straight away, even while older times are loading. With `--menu-web` you can also view the original WOS ladders and public profiles. Those results stay separate from your Next times. See [Story Mode and Events](MENU.md#story-mode-and-events).

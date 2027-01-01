@@ -2,6 +2,7 @@
 use crate::loading::{self, Pvs, seen};
 use std::time::Instant;
 mod emitters;
+mod lightmap;
 #[cfg(test)]
 mod loading_tests;
 mod probes;
@@ -278,39 +279,6 @@ fn reach(f: &Files, middle: V, edges: [V; 3], clusters: &mut Vec<i32>) -> Result
     }
     Err("BSP tree size".into())
 }
-// P2883. Preserve the flat page and all three directional samples. Normalize each
-// channel before crossing the sRGB curve, then keep the directional energy shares.
-fn rnm(samples: [[u8; 4]; 3], flat: V) -> (V, V) {
-    let pages = samples.map(|sample| rgbexp(&sample));
-    let mut weights = [0.; 3];
-    let mut mean = [0.; 3];
-    for c in 0..3 {
-        let total = pages[0][c] + pages[1][c] + pages[2][c];
-        if total <= 0. {
-            continue;
-        }
-        let k = flat[c].powf(1. / 2.2) * 1.5 / total;
-        for i in 0..3 {
-            let a = (k * pages[i][c]).min(1.);
-            let lin = if a <= 0.04045 {
-                a / 12.92
-            } else {
-                ((a + 0.055) / 1.055).powf(2.4)
-            };
-            weights[i] += lin * [0.2126, 0.7152, 0.0722][c];
-            mean[c] += lin / 3.;
-        }
-    }
-    let sum = weights.iter().sum::<f32>();
-    (
-        mean,
-        if sum > 0. {
-            scale(weights, 1. / sum)
-        } else {
-            [1. / 3.; 3]
-        },
-    )
-}
 
 /// Internal texture format, shared with gpu_texture. Four bytes per luxel,
 /// like the HDR path, but retain ten bits for each filtered channel.
@@ -328,85 +296,6 @@ fn legacy_channel(x: f32) -> f32 {
         x * 12.92
     } else {
         (1.055 * x.powf(1. / 2.4) - 0.055).max(0.)
-    }
-}
-
-// RNM writes its mean through an RGBExp32 sample before the normal page
-// conversion. The exponent is shared, so dark channels also depend on the
-// brightest channel. Avoid log2 in both conversions (positive IEEE floats).
-fn encode_mean(mean: V) -> V {
-    let linear = mean.map(|x| (2. * legacy_channel(x)).powf(2.2));
-    let peak = linear.into_iter().fold(0., f32::max);
-    if peak == 0. {
-        return [0.; 3];
-    }
-    let step = f32::from_bits(((peak.to_bits() >> 23) + 1).clamp(1, 247) << 23) / 255.;
-    linear.map(|x| (x / step).round().min(255.) * step)
-}
-
-// The original RGB9E5 lightmap reader and page writer both stop at -1
-// on dark samples. Preserve their rounding on either side of lightstyle
-// accumulation. Style 'm' is 12 * 22, with one overbright bit.
-fn shared_exponent(v: V) -> V {
-    let peak = v.into_iter().fold(0., f32::max);
-    let biased = ((peak.to_bits() >> 23) + 1).clamp(126, 142);
-    let unit = f32::from_bits((biased - 9) << 23);
-    v.map(|x| (x / unit).round().clamp(0., 511.) * unit)
-}
-fn pack_ldr(sample: V) -> [u8; 4] {
-    let page =
-        shared_exponent(sample.map(legacy_channel)).map(|x| (x * (128. * 264.)).floor() / 65536.);
-    let [r, g, b] = shared_exponent(page).map(|x| (x * 1024.).min(1023.) as u32);
-    (r | g << 10 | b << 20 | 3 << 30).to_le_bytes()
-}
-
-// Locally repeated luxels are common, especially along walls and borders.
-// Match all source bytes, including the presence of the directional pages;
-// a collision in the small per-stripe table only costs a recomputation.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Luxel {
-    flat: [u8; 4],
-    pages: Option<[[u8; 4]; 3]>,
-}
-type Encoded = ([u8; 4], [u8; 4]);
-const SLOT_BITS: u32 = 9;
-type LuxelCache = [Option<(Luxel, Encoded)>; 1 << SLOT_BITS];
-impl Luxel {
-    fn encode(self, hdr: bool) -> Encoded {
-        let flat = rgbexp(&self.flat);
-        let (mean, weights) = match self.pages {
-            Some(pages) => rnm(pages, flat),
-            None => (flat, [1. / 3.; 3]),
-        };
-        let colour = if hdr {
-            let [r, g, b] = flat.map(|x| (255. * (0.5 * x.powf(1. / 2.2))).round() as u8);
-            [r, g, b, 128]
-        } else if self.pages.is_some() {
-            pack_ldr(encode_mean(mean))
-        } else {
-            pack_ldr(flat)
-        };
-        let [r, g, b] = weights.map(|x| (255. * x).round() as u8);
-        (colour, [r, g, b, 85])
-    }
-
-    fn lookup(self, hdr: bool, cache: &mut LuxelCache) -> Encoded {
-        let mut key = u32::from_le_bytes(self.flat);
-        if let Some([a, b, c]) = self.pages {
-            key ^= u32::from_le_bytes(a).rotate_left(7)
-                ^ u32::from_le_bytes(b).rotate_left(13)
-                ^ u32::from_le_bytes(c).rotate_left(21);
-        }
-        let index = key.wrapping_mul(0x9e37_79b9) >> (u32::BITS - SLOT_BITS);
-        let slot = &mut cache[index as usize];
-        if let Some((sample, value)) = *slot
-            && sample == self
-        {
-            return value;
-        }
-        let value = self.encode(hdr);
-        *slot = Some((self, value));
-        value
     }
 }
 
@@ -547,64 +436,12 @@ fn lightmap(f: &Files, workers: usize) -> Result<LightAtlas> {
     } else {
         workers.clamp(1, 8)
     };
-    let stripe = if workers == 1 {
-        height
+    let fill = if hdr {
+        lightmap::fill::<true>
     } else {
-        height.div_ceil(workers * 4)
+        lightmap::fill::<false>
     };
-    let bytes = stripe * ATLAS * 4;
-    let stripes = rgba
-        .chunks_mut(bytes)
-        .zip(direction.chunks_mut(bytes))
-        .enumerate();
-    loading::batches(workers, stripes, |(id, (rgba, direction))| {
-        let top = id * stripe;
-        // The format is fixed for this stripe. No shared state between workers.
-        let mut cache = [None; 1 << SLOT_BITS];
-        // A stripe can bisect a packed row. Start at the first face of
-        // that row, not at the beginning of the entire atlas for every job.
-        let row = row_starts.partition_point(|&(y, _)| y <= top) - 1;
-        for &Bake {
-            x,
-            y,
-            w,
-            h,
-            sw,
-            sh,
-            bump,
-            block,
-        } in &work[row_starts[row].1..]
-        {
-            if y >= top + stripe {
-                break;
-            }
-            let samples = block.as_chunks::<4>().0;
-            let page = sw * sh;
-            for line in top.max(y)..(y + h + 2).min(top + stripe) {
-                let row_start = source_sample(line - y, sh, h) * sw;
-                for i in 1..=w {
-                    let src = row_start + source_sample(i, sw, w);
-                    let dst = 4 * ((line - top) * ATLAS + x + i);
-                    let sample = Luxel {
-                        flat: samples[src],
-                        pages: bump.then(|| from_fn(|k| samples[src + (k + 1) * page])),
-                    };
-                    let (colour, weights) = sample.lookup(hdr, &mut cache);
-                    rgba[dst..dst + 4].copy_from_slice(&colour);
-                    direction[dst..dst + 4].copy_from_slice(&weights);
-                }
-                // Replicate the already encoded edge instead of evaluating
-                // RGBExp and the directional pages twice on narrow strips.
-                let left = 4 * ((line - top) * ATLAS + x);
-                let right = left + 4 * w;
-                for plane in [&mut *rgba, &mut *direction] {
-                    plane.copy_within(left + 4..left + 8, left);
-                    plane.copy_within(right..right + 4, right + 4);
-                }
-            }
-        }
-        Ok(())
-    })?;
+    fill(&work, &row_starts, workers, &mut rgba, &mut direction)?;
     let mut flat = Texture::rgba(ATLAS as u32, height as u32, rgba);
     if !hdr {
         flat.fmt = LDR_PAGE;

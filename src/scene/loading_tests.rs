@@ -155,6 +155,24 @@ fn identical_flat_luxels_do_not_alias_directional_neighbours() {
 }
 
 #[test]
+fn reduced_lightmap_stripes_match_single_worker_through_the_last_guard() {
+    // The wide patch forces 2:1 reduction. With eight workers, two-line
+    // stripes split guard rows and leave the bottom guard in a job of its own.
+    let mut f = atlas_input(4096, 67);
+    for hdr in [false, true] {
+        if hdr {
+            f.insert("@hdr".into(), vec![1]);
+        }
+        let (flat, dir, patches) = lightmap(&f, 1).unwrap();
+        assert_eq!(patches[0].unwrap().span[0], 2048. / ATLAS as f32);
+        assert_eq!(flat.h, 37);
+        let (parallel, normals, _) = lightmap(&f, 8).unwrap();
+        assert!(parallel.levels == flat.levels);
+        assert!(normals.levels == dir.levels);
+    }
+}
+
+#[test]
 fn parallel_atlas_preserves_every_byte_stripe_guard_and_uv() {
     let (w, h) = (1024, 521);
     let mut f = atlas_input(w, h);
