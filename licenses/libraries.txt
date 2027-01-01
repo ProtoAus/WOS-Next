@@ -4,10 +4,11 @@ World of Surf Next: libraries the program uses
 The program loads these libraries from your system. A package that does not
 contain them does not need these texts; they are here so that a package that does
 contain them has them. Such a package also needs the texts of the libraries that
-these ones load themselves (see ldd), for example libpng or OpenSSL.
+these ones load themselves (see ldd), for example OpenSSL.
 
   SDL3         zlib licence
   FreeType     FreeType License or GPLv2 or later; used here under the GPL
+  libpng       PNG Reference Library License (see libpng.txt)
   libzip       BSD
   liblzma      0BSD
   Zstandard    BSD or GPLv2; used here under the BSD licence

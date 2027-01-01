@@ -6,6 +6,14 @@
 
 Fly the camera to your favourite angle. **Click once or press F9** to render a clean, native 3840 × 2160 PNG, check it, and move to the next map. Nothing in the interface, including the grid, button or normal HUD, appears in the photo. The window shows the 16:9 framing even on a different aspect display. You don't need a 4K monitor. This standalone mode does not join rooms, record runs, or upload anything.
 
+## In-game checklist
+
+Press **Tab** during a shoot, or open the list directly with `./wosnext --photo-queue --review`. Add `--menu-web` for the full catalogue. Rows follow the shooting order: installed maps first, then hosted builds, alphabetically in each group. Green **COMPLETE** means a saved take matches the current file. Select a row to see the last preview, then **Retake selected** or **Open selected**. A changed map may still have a previous preview, but is pending again.
+
+- **Next unfinished** (N in the list) opens the first unchecked row, including any you skipped before. If that's the camera you already have, it returns without reloading. Single click selects; double-click or Enter opens. The wheel, arrows, PgUp, PgDn, Home and End navigate. Tab or Esc closes the list; F10 exits the session.
+- Opening the list pauses automatic drafts. An unchecked row with a draft shows that image as **Draft only**, without counting it as approved. Draft mode shows **DRAFT**, never **COMPLETE**. Use `--review --drafts` to inspect that separate queue. When shooting manually, tap Tab during a save to review the new picture as soon as it's verified.
+- The GPU must render a separate 4K frame and copy it to the CPU. Encoding, verification, file writes and gallery updates run on one worker while the window processes events. Lossless PNG uses a fast setting that can produce larger files. Don't force-quit while saving: Esc finishes the current write before leaving. The terminal logs render/readback and total capture times separately.
+
 ## Controls
 
 | Key | Action |
@@ -17,6 +25,7 @@ Fly the camera to your favourite angle. **Click once or press F9** to render a c
 | Q / E | Previous / next available map viewpoint |
 | R | Reset to the first viewpoint |
 | G / H | Toggle thirds grid / hide all guides and text |
+| Tab | Open or close the photo list |
 | Left click / F9 / Enter | Save one 4K take and advance |
 | N | Skip for this session; the map remains pending |
 | Backspace | Return to the previous map in this session |
@@ -38,4 +47,4 @@ Open `shots/map-photos/index.html` locally to review the latest take per map. Re
 
 **Building from source?** In portable mode the launcher saves photos beside the executable, normally in `target/release/screenshots/`. Copy that directory outside `target/` before running `cargo clean`, which would delete both the originals and your queue progress.
 
-Optional: `./wosnext --photo-queue --drafts --map surf_anubis` tries one automatic angle. Omit `--map` to tour **all installed maps**. This runs a visible GPU session, not a background job; use Esc to stop. Drafts start at map spawns and can face walls. They go to a separate `photo-drafts/index.html` and never complete the manual list. The next manual session uses the matching draft camera when there isn't an approved take. Click to accept, or move first and shoot again. No map is uploaded or used as public artwork automatically.
+Optional: `./wosnext --photo-queue --drafts --map surf_anubis` tries one automatic angle. Omit `--map` to tour **all installed maps**. This runs a visible GPU session, not a background job; use Esc to stop. The engine uses the map's normal spawn resolver (including supported spawn teleports and certain fixed showcase cameras), then its first available viewpoint, then the origin as a last resort. It raises the camera 64 units, keeps the starting angles and uses 95° FOV. It does not score composition or check that the view is unobstructed. Drafts can face walls. They go to a separate `photo-drafts/index.html` and never complete the manual list. The next manual session uses the matching draft camera when there isn't an approved take. Click to accept, or move first and shoot again. No map is uploaded or used as public artwork automatically.

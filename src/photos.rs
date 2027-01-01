@@ -2,6 +2,7 @@
 //! A dedicated photographer, not a console macro: no player, timer, demo,
 //! admission, HUD or score submission is constructed on this code path.
 mod camera;
+pub(crate) mod sheet;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -21,14 +22,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Entry {
-    id: String,
+pub(crate) struct Entry {
+    pub(crate) id: String,
     name: String,
     #[cfg(feature = "menu-web")]
     offer: Option<maps::install::Offer>,
-    local: bool,
+    pub(crate) local: bool,
     previous: Option<storage::Take>,
-    done: bool,
+    pub(crate) done: bool,
 }
 fn slug(s: &str) -> bool {
     (1..=128).contains(&s.len())
@@ -41,6 +42,7 @@ struct Options {
     drafts: bool,
     map: Option<String>,
     list: bool,
+    review: bool,
     validate: bool,
 }
 impl Options {
@@ -49,7 +51,8 @@ impl Options {
         let mut iter = args.iter();
         while let Some(arg) = iter.next() {
             match arg.as_str() {
-                "--photo-queue" | "--list" | "--menu-web" | "--validate" | "--drafts" => (),
+                "--photo-queue" | "--list" | "--menu-web" | "--validate" | "--drafts"
+                | "--review" => (),
                 "--map" if map.is_none() => {
                     let id = iter
                         .next()
@@ -89,6 +92,7 @@ impl Options {
             drafts: has("--drafts"),
             map,
             list: has("--list"),
+            review: has("--review"),
             validate: has("--validate"),
         })
     }
@@ -175,6 +179,9 @@ impl Level {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
+    Sheet,
+    Resume,
+    Jump(usize),
     Quit,
     Skip,
     Back,
@@ -187,6 +194,7 @@ fn action(e: &Event) -> Option<Action> {
         // SDL physical scancodes are stable across keyboard layouts and do
         // not depend on the display name or text input state of the window.
         2 if e.clicks == 0 => match e.key {
+            43 => Some(Action::Sheet),      // Tab
             41 | 67 => Some(Action::Quit),  // Escape, F10
             66 | 40 => Some(Action::Shoot), // F9, Return
             17 => Some(Action::Skip),       // N
@@ -208,6 +216,7 @@ struct Studio {
     guides: bool,
     hidden: bool,
     drafts: bool,
+    index: storage::Index,
 }
 impl Studio {
     fn status(&mut self, id: &str, text: &str) -> Result<()> {
@@ -222,7 +231,7 @@ impl Studio {
         while let Some(e) = self.gpu.event() {
             match action(&e) {
                 Some(Action::Quit) => return Some(Action::Quit),
-                Some(a @ (Action::Skip | Action::Back | Action::Retry)) => {
+                Some(a @ (Action::Skip | Action::Back | Action::Retry | Action::Sheet)) => {
                     action_requested = Some(a)
                 }
                 _ => (), // Never carry a shutter press through a map change.
@@ -243,8 +252,10 @@ impl Studio {
             std::thread::sleep(Duration::from_millis(25));
         }
     }
-    fn show(&mut self, item: &mut Entry) -> Result<Action> {
-        let id = &item.id;
+    fn show(&mut self, entries: &mut [Entry], current: usize) -> Result<Action> {
+        let item = &mut entries[current];
+        let id = item.id.clone();
+        let id = id.as_str();
         #[cfg(feature = "menu-web")]
         if !item.local {
             let offer = item
@@ -334,16 +345,28 @@ impl Studio {
             std::mem::take(&mut self.status)
         };
         eprintln!("Photo ready: {id}   {} / {} saved", self.done, self.count);
+        let mut armed = start;
         loop {
             let now = Instant::now();
             let mut shoot =
-                self.drafts && shown && now.duration_since(start) >= Duration::from_millis(350);
+                self.drafts && shown && now.duration_since(armed) >= Duration::from_millis(350);
             while let Some(e) = self.gpu.event() {
                 match action(&e) {
                     Some(Action::Shoot) => {
-                        shoot = shown && now.duration_since(start) >= Duration::from_millis(250)
+                        shoot = shown && now.duration_since(armed) >= Duration::from_millis(250)
                     }
                     Some(Action::Retry) => (),
+                    Some(Action::Sheet) => {
+                        rig.pause();
+                        match self.sheet(entries, Some(current))? {
+                            Action::Jump(i) if i != current => return Ok(Action::Jump(i)),
+                            Action::Quit => return Ok(Action::Quit),
+                            _ => (),
+                        }
+                        shoot = false;
+                        shown = false;
+                        armed = Instant::now();
+                    }
                     Some(a) => return Ok(a),
                     None if !self.drafts => rig.event(&e),
                     None => (),
@@ -357,22 +380,75 @@ impl Studio {
             self.hidden = rig.hidden;
             let view = rig.camera.view(start.elapsed().as_secs_f32() + 0.15);
             if shoot {
-                let result = storage::save(
-                    &self.root.join(id),
-                    &level.stamp,
-                    &level.digest,
-                    rig.camera,
-                    |master, tile| {
-                        check(
-                            storage::stamp(&level.path)? == level.stamp,
-                            "Map changed on disk. Reload before saving",
-                        )?;
-                        self.gpu
-                            .photo_frame(&level.files, &mut level.scene, &view, master, tile)
-                    },
+                let start_save = Instant::now();
+                let photo = (|| -> Result<_> {
+                    check(
+                        storage::stamp(&level.path)? == level.stamp,
+                        "Map changed on disk. Reload before saving",
+                    )?;
+                    self.gpu.photo_frame(&level.files, &mut level.scene, &view)
+                })();
+                let drawn = start_save.elapsed();
+                let mut quit = false;
+                let mut review = false;
+                // Only one capture can be in flight. Keep pumping events while
+                // lossless compression, verification and fsync run off-thread.
+                let result = photo.and_then(|photo| {
+                    let dir = self.root.join(id);
+                    let stamp = &level.stamp;
+                    let digest = &level.digest;
+                    let camera = rig.camera;
+                    let root = self.root.clone();
+                    let index = &mut self.index;
+                    std::thread::scope(|scope| -> Result<_> {
+                        let worker = std::thread::Builder::new()
+                            .name("photo-writer".into())
+                            .spawn_scoped(scope, move || {
+                                let take =
+                                    storage::save(&dir, stamp, digest, camera, |master, tile| {
+                                        photo.save(master, tile)
+                                    })
+                                    .map_err(|e| e.to_string())?;
+                                index.insert(id.to_owned(), take.number);
+                                if let Err(e) = storage::gallery(&root, index) {
+                                    eprintln!("Review page update failed: {e}");
+                                }
+                                Ok::<_, String>(take)
+                            })?;
+                        while !worker.is_finished() {
+                            while let Some(e) = self.gpu.event() {
+                                match action(&e) {
+                                    Some(Action::Quit) => quit = true,
+                                    Some(Action::Sheet) => review = true,
+                                    _ => (),
+                                }
+                            }
+                            self.ui.resize(self.gpu.canvas());
+                            self.ui.photo_loading(
+                                id,
+                                if quit {
+                                    "Finishing save before exit"
+                                } else {
+                                    "Saving and verifying 4K PNG"
+                                },
+                                "",
+                                self.done,
+                                self.count,
+                            );
+                            self.gpu.render_browser(true, &self.ui.verts)?;
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Ok(worker.join().map_err(|_| "Photo writer stopped")??)
+                    })
+                });
+                eprintln!(
+                    "Photo capture: GPU and readback {:.1} ms, total {:.1} ms",
+                    drawn.as_secs_f64() * 1000.,
+                    start_save.elapsed().as_secs_f64() * 1000.
                 );
                 match result {
                     Ok(take) => {
+                        let item = &mut entries[current];
                         if !item.done {
                             self.done += 1;
                         }
@@ -380,13 +456,19 @@ impl Studio {
                         self.status = format!("Saved {id}   /   Take {}", take.number);
                         eprintln!("{}   /   3840 x 2160", self.status);
                         item.previous = Some(take);
-                        if let Err(e) = storage::gallery(&self.root) {
-                            eprintln!("Review page update failed: {e}");
+                        if quit {
+                            return Ok(Action::Quit);
+                        }
+                        if review {
+                            let action = self.sheet(entries, Some(current))?;
+                            if action != Action::Resume {
+                                return Ok(action);
+                            }
                         }
                         return Ok(Action::Shoot);
                     }
                     Err(e) => {
-                        if self.drafts {
+                        if self.drafts || quit {
                             return Err(e);
                         }
                         note = format!("NOT SAVED: {e}");
@@ -419,6 +501,16 @@ impl Studio {
             )?;
         }
     }
+}
+
+fn reorder(queue: &mut VecDeque<usize>, entries: &[Entry], to: usize) {
+    queue.clear();
+    queue.push_back(to);
+    queue.extend(
+        (to + 1..entries.len())
+            .chain(0..to)
+            .filter(|&i| !entries[i].done),
+    );
 }
 
 pub(super) fn run(args: &[String], budget: usize) -> Result<()> {
@@ -462,8 +554,9 @@ pub(super) fn run(args: &[String], budget: usize) -> Result<()> {
     let lock = fs::File::open(&root)?;
     lock.try_lock()
         .map_err(|_| "This photo queue is already open")?;
-    storage::gallery(&root)?;
-    if queue.is_empty() {
+    let index = storage::index(&root)?;
+    storage::gallery(&root, &index)?;
+    if queue.is_empty() && !options.review {
         return Ok(());
     }
     let mut gpu = Video::new(
@@ -487,11 +580,28 @@ pub(super) fn run(args: &[String], budget: usize) -> Result<()> {
         guides: false,
         hidden: false,
         drafts: options.drafts,
+        index,
     };
+    if options.review {
+        match studio.sheet(&entries, None)? {
+            Action::Jump(i) => reorder(&mut queue, &entries, i),
+            _ => return Ok(()),
+        }
+    }
     let mut history = Vec::new();
     while let Some(i) = queue.pop_front() {
-        let action = studio.show(&mut entries[i])?;
+        let mut action = studio.show(&mut entries, i)?;
+        if action == Action::Sheet {
+            action = studio.sheet(&entries, Some(i))?;
+        }
         match action {
+            Action::Jump(to) => {
+                if to != i {
+                    history.push(i);
+                }
+                reorder(&mut queue, &entries, to);
+            }
+            Action::Resume | Action::Sheet => queue.push_front(i),
             Action::Quit => break,
             Action::Retry => queue.push_front(i),
             Action::Back => {

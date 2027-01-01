@@ -161,6 +161,7 @@ unsafe extern "C" {
         ui: *const Quad,
         usize: u32,
         shot: *const c_char,
+        rgb4k: *mut u8,
         metrics: *mut crate::telemetry::Driver,
     ) -> i32;
     fn gpu_menu_frame(
@@ -190,7 +191,9 @@ unsafe extern "C" {
     fn gpu_canvas(size: *mut u32);
     fn gpu_photo_begin();
     fn gpu_photo_canvas() -> i32;
-    fn gpu_photo_verify(path: *const c_char, preview: *const c_char) -> i32;
+    fn photo_save(pixels: *mut u8, path: *const c_char, preview: *const c_char) -> i32;
+    fn photo_thumbnail(path: *const c_char) -> i32;
+    fn photo_pointer(x: *mut f32, y: *mut f32);
     fn gpu_wait_before_input() -> i32;
     fn gpu_follow_frames(on: i32);
     fn gpu_wait_done() -> i32;
@@ -236,6 +239,20 @@ pub fn paste() -> String {
 pub fn cursor(edge: u8) {
     unsafe { gpu_cursor(edge as i32) }
 }
+/// Owned pixels, independent of the window, swapchain and renderer.
+pub struct Photo(Vec<u8>);
+impl Photo {
+    pub fn save(mut self, path: &str, tile: &str) -> Result<()> {
+        let master = CString::new(path)?;
+        let preview = CString::new(tile)?;
+        // SAFETY: RGB24 storage and paths are live for this synchronous call.
+        check(
+            unsafe { photo_save(self.0.as_mut_ptr(), master.as_ptr(), preview.as_ptr()) } != 0,
+            "4K PNG write, verification or thumbnail failed",
+        )
+    }
+}
+
 pub struct Video {
     pub fitting: Option<crate::rider::Preview>,
     pub studio: crate::rider::Studio,
@@ -405,16 +422,8 @@ impl Video {
         // SAFETY: this thread owns the live SDL window throughout photo mode.
         unsafe { gpu_photo_begin() };
     }
-    pub fn photo_frame(
-        &mut self,
-        files: &Files,
-        scene: &mut Scene,
-        view: &View,
-        path: &str,
-        tile: &str,
-    ) -> Result<()> {
-        let master = CString::new(path)?;
-        let preview = CString::new(tile)?;
+    pub fn photo_frame(&mut self, files: &Files, scene: &mut Scene, view: &View) -> Result<Photo> {
+        let mut photo = Photo(vec![0; 3840 * 2160 * 3]);
         // SAFETY: the GPU thread owns the targets. Change culling, reflections
         // and the render surface together; never enlarge a preview bitmap.
         check(
@@ -423,15 +432,20 @@ impl Video {
         )?;
         self.size = [3840, 2160];
         scene.forget_mirror();
-        let rendered = self.render(files, scene, view, &[], Some(path), None);
+        let rendered = self.render_to(files, scene, view, &[], None, None, Some(&mut photo));
         scene.forget_mirror();
         self.canvas();
         check(rendered?, "No visible window; restore it and retry")?;
-        // SAFETY: both paths remain live until synchronous verification ends.
-        check(
-            unsafe { gpu_photo_verify(master.as_ptr(), preview.as_ptr()) } != 0,
-            "4K PNG verification or thumbnail write failed",
-        )
+        Ok(photo)
+    }
+    pub fn photo_pointer(&self, mut x: f32, mut y: f32) -> [f32; 2] {
+        // SAFETY: live window, exclusive references for duration of call.
+        unsafe { photo_pointer(&mut x, &mut y) };
+        [x, y]
+    }
+    pub fn photo_thumbnail(&mut self, path: &str) -> bool {
+        // SAFETY: the SDL GPU copies the decoded pixels before returning.
+        CString::new(path).is_ok_and(|name| unsafe { photo_thumbnail(name.as_ptr()) != 0 })
     }
     pub fn canvas(&mut self) -> [f32; 2] {
         unsafe {
@@ -523,6 +537,19 @@ impl Video {
         shot: Option<&str>,
         terrain: Option<&crate::play::surf::Surf>,
     ) -> Result<bool> {
+        self.render_to(files, s, v, ui, shot, terrain, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn render_to(
+        &mut self,
+        files: &Files,
+        s: &mut Scene,
+        v: &View,
+        ui: &[Quad],
+        shot: Option<&str>,
+        terrain: Option<&crate::play::surf::Surf>,
+        photo: Option<&mut Photo>,
+    ) -> Result<bool> {
         let (sp, cp) = v.pitch.to_radians().sin_cos();
         let (sy, cy) = v.yaw.to_radians().sin_cos();
         let fwd = [cp * cy, cp * sy, -sp];
@@ -550,7 +577,7 @@ impl Video {
         let mirror = if v.flat_water || s.indices.is_empty() || !s.crowd.is_empty() {
             Mirror::default()
         } else {
-            let every = if v.water_rate > 0. && shot.is_none() {
+            let every = if v.water_rate > 0. && shot.is_none() && photo.is_none() {
                 1. / v.water_rate
             } else {
                 0.
@@ -659,6 +686,7 @@ impl Video {
                 ui.as_ptr(),
                 size(ui),
                 shot.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                photo.map_or(std::ptr::null_mut(), |p| p.0.as_mut_ptr()),
                 self.metrics
                     .as_mut()
                     .map_or(std::ptr::null_mut(), std::ptr::from_mut),

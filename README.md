@@ -6,7 +6,7 @@ For a resumable free-camera tour of your maps, run `./wosnext --photo-queue`. Cl
 
 ## Build on Linux
 
-Install Git, Rust with Cargo, Python 3, GCC, Make, binutils and `glslc`, plus the development packages for SDL3, FreeType, libzip, liblzma, zstd and zlib.
+Install Git, Rust with Cargo, Python 3, GCC, Make, binutils and `glslc`, plus the development packages for SDL3, FreeType, libpng 1.6, libzip, liblzma, zstd and zlib.
 
 ```sh
 git clone https://github.com/ProtoAus/WOS-Next.git

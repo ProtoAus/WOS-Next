@@ -231,7 +231,7 @@ fn desktop(out: &str) {
             &format!("{out}/{name}.frag.spv"),
         ]));
     }
-    for lib in ["freetype", "SDL3", "z"] {
+    for lib in ["freetype", "SDL3", "png16", "z"] {
         println!("cargo:rustc-link-lib={lib}");
     }
 }

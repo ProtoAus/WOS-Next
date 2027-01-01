@@ -73,6 +73,9 @@ impl Rig {
             hidden: false,
         })
     }
+    pub fn pause(&mut self) {
+        self.held.clear();
+    }
     pub fn event(&mut self, e: &Event) {
         let slow = self.held.contains(&226); // left Alt
         match e.kind {

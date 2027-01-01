@@ -91,7 +91,7 @@ fn retakes_keep_camera_and_never_clobber_previous_work() {
     assert_eq!(last.camera, adjusted);
     assert_eq!(last.stamp, "b");
     assert_eq!(last.digest, digest);
-    storage::gallery(&tmp.0).unwrap();
+    storage::gallery(&tmp.0, &storage::index(&tmp.0).unwrap()).unwrap();
     let html = fs::read_to_string(tmp.0.join("index.html")).unwrap();
     assert!(html.contains("surf_a_css/take-0002/4k.png"));
     assert!(!html.contains("take-0001") && !html.contains("https:"));

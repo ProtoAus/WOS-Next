@@ -3,6 +3,7 @@
 // on first sight.
 #include <SDL3/SDL.h>
 #include <ft2build.h>
+#include <png.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -1522,7 +1523,7 @@ int gpu_take_picture(void) {
 }
 int gpu_render(const Frame *f, const void *indices, Uint32 isize,
                const void *fx, Uint32 fsize, const void *ui, Uint32 usize,
-               const char *shot, Driver *out) {
+               const char *shot, Uint8 *rgb4k, Driver *out) {
   Uint64 start = out ? SDL_GetTicksNS() : 0;
   if (out)
     *out = (Driver){0};
@@ -1636,7 +1637,7 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
   // Swapchain images are write-only. Resolve the last pass straight to
   // the acquired image, except for readback, scaling or an incompatible
   // format. Single-sample multipass scenes still need a readable target.
-  bool direct = !shot && w == W && h == H && colour_format == swap_format &&
+  bool direct = !shot && !rgb4k && w == W && h == H && colour_format == swap_format &&
                 (ms || (!sky && !split));
   SDL_GPUTexture *target = direct ? swap : resolved;
   if (out) {
@@ -1746,7 +1747,7 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
   Uint64 recorded = out ? SDL_GetTicksNS() : 0;
   if (out)
     out->encode = recorded - copied;
-  if (!shot) {
+  if (!shot && !rgb4k) {
     if (out && f->queue && !follow && pending < COUNT(outstanding)) {
       SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
       REQUIRE(fence);
@@ -1788,17 +1789,21 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
   SDL_ReleaseGPUFence(dev, fence);
   void *pixels = SDL_MapGPUTransferBuffer(dev, readback, false);
   REQUIRE(pixels);
-  SDL_Surface *surf = SDL_CreateSurfaceFrom(
-      W, H,
-      colour_format == BGRA ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32,
-      pixels, 4 * W);
-  REQUIRE(surf);
-  // The world's alpha channel can carry renderer data, not transparency.
-  SDL_Surface *rgb = photo_mode ? SDL_ConvertSurface(surf, SDL_PIXELFORMAT_RGB24) : surf;
-  bool ok = rgb && SDL_SavePNG(rgb, shot);
-  if (rgb != surf && rgb)
-    SDL_DestroySurface(rgb);
-  SDL_DestroySurface(surf);
+  SDL_PixelFormat format = colour_format == BGRA ? SDL_PIXELFORMAT_BGRA32
+                                                 : SDL_PIXELFORMAT_RGBA32;
+  bool ok;
+  if (rgb4k) {
+    // Copy out of the transient GPU mapping, dropping the renderer's alpha.
+    // The worker owns ordinary RGB bytes, never a GPU or SDL window handle.
+    ok = photo_mode && W == 3840 && H == 2160 &&
+         SDL_ConvertPixels(W, H, format, pixels, W * 4, SDL_PIXELFORMAT_RGB24,
+                           rgb4k, W * 3);
+  } else {
+    SDL_Surface *surf = SDL_CreateSurfaceFrom(W, H, format, pixels, 4 * W);
+    ok = surf && SDL_SavePNG(surf, shot);
+    if (surf)
+      SDL_DestroySurface(surf);
+  }
   SDL_UnmapGPUTransferBuffer(dev, readback);
   SDL_ReleaseGPUTransferBuffer(dev, readback);
   if (out)
@@ -1806,18 +1811,69 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
   REQUIRE(ok);
   return 1;
 }
-// Verify the actual encoded master and make a small local contact sheet tile.
-int gpu_photo_verify(const char *path, const char *preview) {
-  SDL_Surface *image = SDL_LoadPNG(path);
+// Called only on the single photo writer. Verify the encoded master and
+// make its contact sheet tile before the directory is published.
+int photo_save(Uint8 *pixels, const char *path, const char *preview) {
+  png_image master = {.version = PNG_IMAGE_VERSION, .width = 3840,
+                      .height = 2160, .format = PNG_FORMAT_RGB,
+                      .flags = PNG_IMAGE_FLAG_FAST};
+  if (!png_image_write_to_file(&master, path, 0, pixels, 0, NULL))
+    return 0;
+  // Decode into the same allocation, not a second UHD buffer.
+  png_image check = {.version = PNG_IMAGE_VERSION};
+  if (!png_image_begin_read_from_file(&check, path))
+    return 0;
+  if (check.width != 3840 || check.height != 2160) {
+    png_image_free(&check);
+    return 0;
+  }
+  check.format = PNG_FORMAT_RGB;
+  if (!png_image_finish_read(&check, NULL, pixels, 0, NULL))
+    return 0;
+  SDL_Surface *image = SDL_CreateSurfaceFrom(3840, 2160, SDL_PIXELFORMAT_RGB24,
+                                            pixels, 3840 * 3);
   if (!image)
     return 0;
-  SDL_Surface *tile = image->w == 3840 && image->h == 2160
-      ? SDL_ScaleSurface(image, 384, 216, SDL_SCALEMODE_LINEAR) : NULL;
+  SDL_Surface *tile = SDL_ScaleSurface(image, 384, 216, SDL_SCALEMODE_LINEAR);
   SDL_DestroySurface(image);
-  bool ok = tile && SDL_SavePNG(tile, preview);
-  if (tile)
-    SDL_DestroySurface(tile);
+  if (!tile)
+    return 0;
+  png_image small = {.version = PNG_IMAGE_VERSION, .width = 384,
+                     .height = 216, .format = PNG_FORMAT_RGB,
+                     .flags = PNG_IMAGE_FLAG_FAST};
+  int ok = png_image_write_to_file(&small, preview, 0, tile->pixels, tile->pitch, NULL);
+  SDL_DestroySurface(tile);
   return ok;
+}
+// Photo mode uses the browser's otherwise idle single-photo texture.
+int photo_thumbnail(const char *path) {
+  png_image src = {.version = PNG_IMAGE_VERSION};
+  if (!png_image_begin_read_from_file(&src, path))
+    return 0;
+  src.format = PNG_FORMAT_RGBA;
+  Uint8 *pixels = src.width == 384 && src.height == 216
+      ? SDL_malloc(384 * 216 * 4) : NULL;
+  if (!pixels) {
+    png_image_free(&src);
+    return 0;
+  }
+  int ok = png_image_finish_read(&src, NULL, pixels, 0, NULL) &&
+           gpu_menu_image(PHOTO * MENU_LAYERS, 384, 216, pixels, 384 * 216 * 4);
+  SDL_free(pixels);
+  return ok;
+}
+// Mouse coordinates are in window points, while the 16:9 preview can be
+// letterboxed inside a high-DPI drawable. Use the same rectangle as blit().
+void photo_pointer(float *x, float *y) {
+  int pw, ph, ww, wh;
+  if (!SDL_GetWindowSizeInPixels(win, &pw, &ph) ||
+      !SDL_GetWindowSize(win, &ww, &wh) || ww <= 0 || wh <= 0) {
+    *x = *y = -1;
+    return;
+  }
+  int unit = SDL_max(1, SDL_min(pw / 16, ph / 9));
+  *x = (*x * pw / ww - (pw - 16 * unit) / 2) * W / (16 * unit);
+  *y = (*y * ph / wh - (ph - 9 * unit) / 2) * H / (9 * unit);
 }
 // A full-screen browser has its own opaque backdrop. Reuse the ordinary
 // submission, upload and presentation path without any hidden scene draws.
@@ -1837,7 +1893,7 @@ int gpu_menu_frame(Uint32 font, int vsync, int queue, const void *ui,
                    .rider_count = preview != NULL,
                    .detailed = preview != NULL,
                    .fitting = preview != NULL};
-  return gpu_render(&f, NULL, 0, NULL, 0, ui, bytes, NULL, out);
+  return gpu_render(&f, NULL, 0, NULL, 0, ui, bytes, NULL, NULL, out);
 }
 // One SDL-mapped gamepad at a time. Never poll live axes here: the event
 // timestamp determines which simulation tick first sees a change.

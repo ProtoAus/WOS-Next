@@ -200,7 +200,9 @@ pub(super) fn save(
 
 /// A static, local-only review page. Map IDs pass the filename allowlist;
 /// no map-provided entities, descriptions, scripts or network resources.
-pub(super) fn gallery(root: &Path) -> Result<()> {
+pub(super) type Index = BTreeMap<String, u32>;
+
+pub(super) fn index(root: &Path) -> Result<Index> {
     let mut photos = BTreeMap::new();
     for folder in fs::read_dir(root)?.flatten() {
         let Some(id) = folder.file_name().to_str().map(str::to_owned) else {
@@ -212,6 +214,10 @@ pub(super) fn gallery(root: &Path) -> Result<()> {
             photos.insert(id, t.number);
         }
     }
+    Ok(photos)
+}
+
+pub(super) fn gallery(root: &Path, photos: &Index) -> Result<()> {
     let mut html = String::from(
         "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>WOS | Photo review</title><style>body{background:#0b1320;color:#eef5ff;font:16px system-ui;margin:4%}header{color:#7fe8d0;letter-spacing:.1em}main{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:20px}a{display:block;overflow-wrap:anywhere;text-decoration:none;color:inherit;background:#18273a;padding:10px;border-radius:12px}a:is(:hover,:focus-visible){outline:2px solid #7fe8d0}img{width:100%;display:block;border-radius:7px;margin-bottom:8px}small{color:#aec1de}</style><header>WORLD OF SURF / MAP PHOTOS</header>",
     );
