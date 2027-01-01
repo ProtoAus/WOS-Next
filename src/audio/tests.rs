@@ -117,9 +117,8 @@ fn contact_material_is_captured_on_the_correct_tick_before_mixer_submission() {
     g.ticks += 1;
     assert!(m.observe(&g));
     assert_eq!((m.pending, m.surfaces()), (STEP | TAKEOFF, 6 << 16));
-    m.board_sound = Footing::Wood;
     m.ramp_sound = Footing::Silent;
-    assert_eq!(m.surfaces().to_le_bytes(), [0, 0, 6, 0, 5, 255, 0, 0]);
+    assert_eq!(m.surfaces().to_le_bytes(), [0, 0, 6, 0, 255, 0, 0, 0]);
 }
 
 #[test]
@@ -232,7 +231,7 @@ fn ramp_gaps_and_brush_edges_do_not_fake_landings_or_impacts() {
         vel: [900., 0., 0.],
         ..Player::default()
     };
-    assert_eq!(step(&mut m, 1, air, ramp, cmd), BOARD);
+    assert_eq!(step(&mut m, 1, air, ramp, cmd), 0);
     assert_eq!(step(&mut m, 2, ramp, air, cmd), 0);
     assert_eq!(step(&mut m, 3, air, ramp, cmd), 0);
     assert_eq!(step(&mut m, 4, ramp, air, cmd), 0);
@@ -241,7 +240,7 @@ fn ramp_gaps_and_brush_edges_do_not_fake_landings_or_impacts() {
     for tick in 7..=16 {
         assert_eq!(step(&mut m, tick, air, air, cmd), 0);
     }
-    assert_eq!(step(&mut m, 17, air, ramp, cmd), BOARD);
+    assert_eq!(step(&mut m, 17, air, ramp, cmd), 0);
     assert_eq!(step(&mut m, 18, ramp, air, cmd), 0);
     for tick in 19..=28 {
         assert_eq!(step(&mut m, tick, air, air, cmd), 0);
@@ -270,11 +269,11 @@ fn moving_contacts_strafes_and_discontinuities() {
         vel: [0.; 3],
         ..ground
     };
-    assert_eq!(step(&mut m, 1, air, board, cmd), BOARD);
+    assert_eq!(step(&mut m, 1, air, board, cmd), 0);
     assert!(m.riding && m.speed > 0);
     assert_eq!(step(&mut m, 2, board, board, cmd), 0);
     assert_eq!(step(&mut m, 3, board, ground, cmd), 0);
-    assert!(!m.riding && m.speed == 0);
+    assert!(!m.riding && m.speed == 200);
     assert_eq!(step(&mut m, 4, ground, stop, cmd), IMPACT);
     assert_eq!(step(&mut m, 5, ground, stop, cmd), 0);
     let jump = Player {
@@ -286,12 +285,12 @@ fn moving_contacts_strafes_and_discontinuities() {
         TAKEOFF
     );
     cmd.side = -450.;
-    assert_eq!(step(&mut m, 7, air, air, cmd), LEFT);
+    assert_eq!(step(&mut m, 7, air, air, cmd), 0);
     for tick in 8..=21 {
         assert_eq!(step(&mut m, tick, air, air, cmd), 0);
     }
     cmd.side = 450.;
-    assert_eq!(step(&mut m, 22, air, air, cmd), RIGHT);
+    assert_eq!(step(&mut m, 22, air, air, cmd), 0);
     let arrival = Player {
         teleports: 1,
         ..ground
@@ -299,6 +298,94 @@ fn moving_contacts_strafes_and_discontinuities() {
     assert_eq!(step(&mut m, 23, arrival, arrival, cmd), WARP);
     m.pending = STEP | BREAK;
     assert_eq!(step(&mut m, 3, stop, stop, cmd), 0); // rewind
+}
+
+#[test]
+fn strafe_uses_pre_push_projection_not_left_or_right_edges() {
+    let mut m = Movement::default();
+    let mut cmd = Cmd {
+        side: 450.,
+        ..Cmd::native_defaults()
+    };
+    let air = Player {
+        vel: [800., 0., 0.],
+        ..Default::default()
+    };
+    for tick in 1..=20 {
+        cmd.side = -cmd.side;
+        assert_eq!(step(&mut m, tick, air, air, cmd), 0);
+        assert_eq!(m.surf(0.), 0, "perpendicular input is not loss");
+    }
+    let mut early = Player {
+        vel: [800., 12., 0.],
+        ..air
+    };
+    assert_eq!(strafe_level(&early, &cmd), 0., "grade exactly 0.35");
+    early.vel[1] = 30.;
+    let filled = Player {
+        vel: [800., -30., 0.],
+        ..air
+    };
+    assert_eq!(step(&mut m, 21, early, filled, cmd), 0);
+    let neutral = 0.05f32 + 0.30 * (0.15f32 / 0.65).sqrt();
+    assert!((m.strafe - neutral).abs() < 0.0001);
+    assert_eq!(step(&mut m, 22, filled, filled, cmd), 0);
+    assert_eq!(m.surf(0.), 0);
+    let loss = Player { yaw: -90., ..air };
+    for tick in 23..=40 {
+        assert_eq!(step(&mut m, tick, loss, loss, cmd), 0);
+        assert_eq!(m.surf(0.), 255, "sustained loss, not a one-shot");
+    }
+    cmd.side = -450.;
+    assert!((strafe_level(&Player { yaw: 90., ..air }, &cmd) - 0.35).abs() < 0.0001);
+    assert_eq!(strafe_level(&loss, &cmd), 0.);
+    cmd.side = 0.;
+    cmd.forward = -450.;
+    for (speed, gain) in [(100., 0.), (250., 0.175), (400., 0.35)] {
+        let p = Player {
+            vel: [speed, 0., 0.],
+            ..air
+        };
+        assert!((strafe_level(&p, &cmd) - gain).abs() < 0.0001);
+    }
+    cmd.airaccelerate = 5.;
+    let rising = Player {
+        vel: [800., 0., 140.],
+        ..air
+    };
+    assert!((strafe_level(&rising, &cmd) - 0.35 * 4.875 / 30.).abs() < 0.0001);
+}
+
+#[test]
+fn ramp_contact_and_short_gaps_suppress_strafe() {
+    let mut m = Movement::default();
+    let cmd = Cmd {
+        side: 450.,
+        ..Cmd::native_defaults()
+    };
+    let air = Player {
+        vel: [0., 800., 0.],
+        ..Default::default()
+    };
+    let ramp = Player { boarding: 1, ..air };
+    assert_eq!(step(&mut m, 1, air, ramp, cmd), 0);
+    assert!(m.riding && m.strafe == 0. && m.surf(0.) == 127);
+    m.ramp_normal = [0., -0.8];
+    assert_eq!(m.surf(0.), 25);
+    assert_eq!(m.surf(90.), 127);
+    assert_eq!(m.surf(180.), 229);
+    for tick in 2..=6 {
+        assert_eq!(
+            step(&mut m, tick, if tick == 2 { ramp } else { air }, air, cmd),
+            0
+        );
+        assert_eq!(m.surf(0.), 0, "contact gap <= 75ms");
+    }
+    assert_eq!(step(&mut m, 7, air, air, cmd), 0);
+    assert_eq!(m.surf(0.), 255, "90ms off ramp");
+    let ground = Player { grounded: 1, ..air };
+    assert_eq!(step(&mut m, 8, air, ground, cmd), 0);
+    assert_eq!(m.surf(0.), 0);
 }
 
 fn wave(bits: u16, channels: u16, data: &[u8]) -> Vec<u8> {
@@ -331,35 +418,37 @@ fn pcm_decodes_padded_chunks_mono_stereo_and_loops() {
     let ramp = pcm::decode(sounds::SCRAPE, &stereo).unwrap();
     assert_eq!(ramp.len(), 4800 - 960);
     assert!(ramp.iter().all(|&x| x == 0.125));
-    let whoosh = pcm::decode(sounds::WHOOSH, &wave(8, 1, &[192; 12000])).unwrap();
-    assert_eq!((whoosh.len(), whoosh[0], whoosh[9599]), (9600, 0., 0.));
+    let wind = pcm::decode(sounds::STRAFE, &wave(8, 1, &[192; 12000])).unwrap();
+    assert_eq!(wind.len(), 48000 - 960);
+    assert!(wind.iter().all(|&x| x == 0.5));
 }
 
-const BANK_LIMIT: usize = 6 * (1 << 20) + (1 << 19); // 6.5 MiB
+const BANK_LIMIT: usize = 10 * (1 << 20); // 10 MiB
 
 #[test]
 fn surface_bank_has_bounded_steps_impacts_and_loops() {
     let short = wave(8, 1, &[192; 24000]);
-    let long = wave(8, 1, &[192; 72000]);
+    let long = wave(8, 1, &[192; 60000]);
+    let air = wave(8, 1, &[192; 132000]);
     assert_eq!((sounds::STEPS, sounds::COUNT), (17 * 4, 76));
     let mut frames = 0;
     for i in 0..sounds::COUNT {
-        let bytes = if i < sounds::SCRAPE { &short } else { &long };
+        let bytes = if i < sounds::SCRAPE {
+            &short
+        } else if i == sounds::AIR {
+            &air
+        } else {
+            &long
+        };
         let clip = pcm::decode(i, bytes).unwrap();
         frames += clip.capacity();
         if i < sounds::SCRAPE {
-            let ms = if i < sounds::STEPS {
-                300
-            } else if i == sounds::WHOOSH {
-                200
-            } else {
-                500
-            };
+            let ms = if i < sounds::STEPS { 300 } else { 500 };
             assert_eq!(clip.len(), ms * 48);
             assert_eq!((clip[0], clip[clip.len() - 1]), (0., 0.));
             assert_eq!(clip[clip.len() / 2], 0.5);
         } else {
-            let seconds = if i == sounds::AIR { 6 } else { 2 };
+            let seconds = if i == sounds::AIR { 11 } else { 5 };
             assert_eq!(clip.len(), seconds * 48000 - 960);
             assert!(clip.iter().all(|&x| x == 0.5));
         }
@@ -382,7 +471,7 @@ fn malformed_or_oversized_wav_falls_back() {
     }
     assert!(pcm::decode(0, &wave(16, 1, &[0; 601])).is_none());
     assert!(pcm::decode(0, &wave(8, 1, &[0; 24001])).is_none());
-    assert!(pcm::decode(sounds::SCRAPE, &wave(8, 1, &[0; 72001])).is_none());
+    assert!(pcm::decode(sounds::SCRAPE, &wave(8, 1, &[0; 60001])).is_none());
 }
 
 #[test]
@@ -409,19 +498,25 @@ fn steam_movement_bank() {
 }
 
 #[test]
-fn wind_uses_airborne_speed_including_falls() {
+fn speed_bed_uses_full_speed_including_falls_floors_and_ramps() {
     let mut m = Movement::default();
     let slide = Player {
-        vel: [1000., 0., 0.],
+        vel: [2000., 0., 0.],
         grounded: 1,
         ..Player::default()
     };
     let drop = Player {
-        vel: [0., 0., -1000.],
+        vel: [1200., 0., -1600.],
         ..Player::default()
     };
     assert_eq!(step(&mut m, 1, slide, slide, Cmd::default()), 0);
-    assert_eq!(m.speed, 0);
+    assert_eq!(m.speed, 2000);
     assert_eq!(step(&mut m, 2, drop, drop, Cmd::default()), 0);
-    assert!(m.speed > 0);
+    assert_eq!(m.speed, 2000);
+    let ride = Player {
+        boarding: 1,
+        ..drop
+    };
+    assert_eq!(step(&mut m, 3, ride, ride, Cmd::default()), 0);
+    assert!(m.riding && m.speed == 2000);
 }

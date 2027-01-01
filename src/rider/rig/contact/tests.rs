@@ -89,7 +89,7 @@ fn flat_is_exact_and_walk_keeps_its_stride_and_clearance_on_steps() {
 }
 
 #[test]
-fn mirrored_ramps_bank_compress_and_set_both_soles_on_the_face() {
+fn ducked_carves_bank_compress_and_plant_both_soles() {
     for normal in [
         [0., 0.8, 0.6],
         [0., -0.8, 0.6],
@@ -280,7 +280,7 @@ fn carve_locks_the_stride_and_mirrors_the_trailing_hand_and_heel() {
 }
 
 #[test]
-fn standing_carve_extends_the_legs_and_keeps_both_soles_on_the_face() {
+fn standing_carve_extends_the_loaded_leg_and_keeps_the_hand_down() {
     let normal = |v: V| scale(v, 1. / dot(v, v).sqrt());
     for n in [
         [0., 0.8, 0.6],
@@ -304,17 +304,17 @@ fn standing_carve_extends_the_legs_and_keeps_both_soles_on_the_face() {
             )
             .unwrap();
             check(&tall, carry);
-            assert!(marks.hand.is_none());
-            assert!(dot(sub(tall[0].pos(), low[0].pos()), n) > 8., "{n:?}");
+            assert_eq!(marks.hand.is_some(), !carry);
+            assert!(dot(sub(tall[0].pos(), low[0].pos()), n) > 5., "{n:?}");
             assert!(
                 tall[10].p[2] > low[10].p[2] + 3.,
                 "head {n:?} high {:?} low {:?}",
                 tall[10].pos(),
                 low[10].pos()
             );
-            for i in [3, 6] {
-                assert!(clearance(tall[i], plane).abs() < 0.001, "sole {i} {n:?}");
-            }
+            let (loaded, free) = if n[1] < 0. { (3, 6) } else { (6, 3) };
+            assert!(clearance(tall[loaded], plane).abs() < 0.001);
+            assert!(clearance(tall[free], plane) > 10.);
         }
     }
 }
@@ -322,14 +322,28 @@ fn standing_carve_extends_the_legs_and_keeps_both_soles_on_the_face() {
 #[test]
 fn scrape_uses_rendered_vertices_and_releases_the_hand_for_carry() {
     for z in [0.69f32, 0.6, 0.35, 0.12] {
-        for y in [-0.55, 0.55, (1. - z * z).sqrt(), -(1. - z * z).sqrt()] {
+        for y in [
+            -0.34,
+            0.34,
+            -0.55,
+            0.55,
+            (1. - z * z).sqrt(),
+            -(1. - z * z).sqrt(),
+        ] {
             for direction in [-1., 1.] {
                 let normal = [direction * (1. - z * z - y * y).max(0.).sqrt(), y, z];
                 let (boot, hand) = if y < 0. { (3, 13) } else { (6, 16) };
-                for carry in [false, true] {
+                for (carry, upright) in [
+                    (false, 0.),
+                    (false, 0.5),
+                    (false, 1.),
+                    (true, 0.),
+                    (true, 1.),
+                ] {
                     let mut p = animate([7., 34., 0.1], 1., direction * 89., direction, carry);
                     let c = Contact {
                         carry,
+                        upright,
                         side: direction,
                         vertical: direction * 500.,
                         ..ramp(normal)
@@ -338,21 +352,27 @@ fn scrape_uses_rendered_vertices_and_releases_the_hand_for_carry() {
                     check(&p, carry);
                     close(scrape.normal, normal);
                     assert_eq!(scrape.hand.is_some(), !carry, "{normal:?}");
-                    for (bone, point) in [(boot, Some(scrape.boot)), (hand, scrape.hand)] {
+                    let other = if boot == 3 { 6 } else { 3 };
+                    assert_eq!(scrape.second_boot.is_some(), upright == 0.);
+                    for (bone, point) in [
+                        (boot, Some(scrape.boot)),
+                        (hand, scrape.hand),
+                        (other, scrape.second_boot),
+                    ] {
                         if let Some(point) = point {
                             assert!(shell(bone, p[bone]).any(|v| v == point));
                             assert!((dot(point, normal) + 12.).abs() < 0.001);
                         }
                     }
-                    for i in [3, 6, 12, 13, 15, 16] {
-                        let gap = shell(i, p[i])
+                    for (i, joint) in p.iter().enumerate() {
+                        let gap = shell(i, *joint)
                             .map(|v| dot(v, normal) + 12.)
                             .fold(f32::INFINITY, f32::min);
                         assert!(gap >= -0.001, "{normal:?} bone {i} clipped: {gap}");
-                        if i == 3 || i == 6 || (i == hand && !carry) {
+                        if i == boot || (i == hand && !carry) || (i == other && upright == 0.) {
                             assert!(gap < 0.001);
                         } else {
-                            assert!(gap > 1.);
+                            assert!(gap > 1., "{normal:?} bone {i} extra contact: {gap}");
                         }
                     }
                 }
@@ -376,7 +396,7 @@ fn cuts_cross_a_continuous_neutral_stance_and_scrapes_require_a_plant() {
                 assert!(dot(step, step) < 1., "{y}: {step:?}");
             }
         }
-        if y.abs() < 0.55 {
+        if y.abs() < BRACE_SIDE {
             assert!(scrape.and_then(|s| s.hand).is_none());
         }
         last = p;

@@ -5,13 +5,18 @@ use super::*;
 mod brace;
 
 const SEAT_HEIGHT: f32 = 20.;
-const BRACE_SIDE: f32 = 0.55;
+// Original RM_Ramp: reach full brace at |normal.left| * 3 >= 1.
+const BRACE_SIDE: f32 = 1. / 3.;
+fn seat_height(upright: f32) -> f32 {
+    SEAT_HEIGHT + 5.5 * upright
+}
 
 /// Model-space contacts on the posed shells, not projected IK targets.
 #[derive(Clone, Copy, Debug)]
 pub struct Scrape {
     pub hand: Option<V>,
     pub boot: V,
+    pub second_boot: Option<V>,
     pub normal: V,
 }
 
@@ -27,11 +32,17 @@ pub struct Contact {
     pub feet: [Option<Plane>; 2],
     pub ground: f32,
     pub ramp: f32,
-    /// 0: low hand brace, 1: high extended carve. Blended on duck changes.
+    /// Retain the leading side across a straight-on run. Static samples
+    /// (no history) can derive a symmetric transition from the plane.
+    pub brace: Option<f32>,
+    /// 0: low carve, 1: extended carve. Both brace against the bank.
     pub upright: f32,
     pub air: f32,
     pub vertical: f32,
     pub side: f32,
+    /// Smoothed rightward strafe and continuous shoulder phase in radians.
+    pub strafe: f32,
+    pub orbit: f32,
     pub landing: f32,
     pub carry: bool,
 }
@@ -65,7 +76,7 @@ fn towards(a: Q, b: Q, t: f32) -> Q {
 }
 
 // Rotate a whole subchain in place, including its sockets and bend planes.
-fn pivot(chain: &mut [Joint], q: Q, at: V) {
+pub(super) fn pivot(chain: &mut [Joint], q: Q, at: V) {
     let origin = Joint::new(q, [0.; 3]).rotate(chain[0].pos());
     let delta = Joint::new(q, sub(at, origin));
     for j in chain {
@@ -75,7 +86,7 @@ fn pivot(chain: &mut [Joint], q: Q, at: V) {
 
 pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
     if ![
-        c.ground, c.ramp, c.upright, c.air, c.vertical, c.side, c.landing,
+        c.ground, c.ramp, c.upright, c.air, c.vertical, c.side, c.strafe, c.orbit, c.landing,
     ]
     .into_iter()
     .all(f32::is_finite)
@@ -101,7 +112,9 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
     // Cross through a square stance on a head-on cut, not a left/right switch.
     let lateral = -0.5 * feet.iter().flatten().map(|(n, _)| n[1]).sum::<f32>();
     let side = (lateral / BRACE_SIDE).clamp(-1., 1.);
-    let uphill_side = side * side.abs() * (3. - 2. * side.abs());
+    let uphill_side = c
+        .brace
+        .unwrap_or(side * side.abs() * (3. - 2. * side.abs()));
     for ((i, side), plane) in [(3, 1.), (6, -1.)].into_iter().zip(feet) {
         let flat = p[i];
         let boot = &mut p[i];
@@ -118,13 +131,16 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
             // dividing the full stride by a near-horizontal normal's Z.
             // Bias the stance a little uphill as the face approaches vertical.
             let uphill = sub(Z, scale(n, n[2]));
-            let ramp = Joint::new(tilt, add(scale(n, d), scale(uphill, 8. + 4. * c.upright)));
+            let ramp = Joint::new(tilt, add(scale(n, d), scale(uphill, 8. + 8. * c.upright)));
             let mut pos = add(flat.pos(), scale(Z, walk * dz));
             if edge > 0. {
+                // Only ducking lowers the free boot into a three-point
+                // brace. On side swaps the glove releases before transfer.
+                let free = (-side * uphill_side).max(0.);
                 let stance = [
                     -(11. - 4. * c.upright) * side * uphill_side,
-                    side * (8. - c.upright),
-                    4.,
+                    side * (8. - c.upright + 2. * free),
+                    4. + 11. * c.upright * free,
                 ];
                 let slide = sub(ramp.transform(stance), flat.pos());
                 pos = add(pos, scale(slide, edge));
@@ -157,7 +173,7 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
         }
     }
 
-    let roll = -bank[1] - 0.2 * c.air * c.side;
+    let roll = -bank[1] + c.air * (0.14 * c.strafe - 0.06 * c.side);
     let pitch = bank[0] + 0.2 * (c.air * rise + c.landing);
     let lean = product(turn(X, roll), turn(Y, pitch));
     // Solve in the support frame so the knees fold away from a steep face
@@ -169,12 +185,11 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
         p[i] = local.concat(p[i]);
     }
     p[0].p[2] -= 5. * c.landing;
-    // A longer standing leg requires a narrower stance. Both variants
-    // plant the boot shells first, then solve the pelvis inside leg reach.
+    // Keep the heel and bracing glove in reach, even when standing.
     let seat = [
         -3. + 2. * c.upright,
         (3. - 3. * c.upright) * uphill_side,
-        SEAT_HEIGHT + 9.5 * c.upright,
+        seat_height(c.upright),
     ];
     p[0] = Joint::new(
         towards(p[0].q, turn(Z, 0.32 * uphill_side), weight),
@@ -188,11 +203,35 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
     pivot(&mut p[7..], lean, chest);
     if !c.carry && (c.air > 0. || c.landing > 0.) {
         for (i, side) in [(11, 1.), (14, -1.)] {
-            let spread = (0.55 + 0.65 * tuck) * c.air + 0.35 * c.landing;
-            let sweep = 0.55 * rise * c.air - 0.3 * c.landing;
-            let q = product(turn(X, side * spread), turn(Y, sweep));
-            let shoulder = p[i].pos();
-            pivot(&mut p[i..i + 3], q, shoulder);
+            if c.landing > 0. {
+                let q = product(turn(X, side * 0.35 * c.landing), turn(Y, -0.3 * c.landing));
+                let shoulder = p[i].pos();
+                pivot(&mut p[i..i + 3], q, shoulder);
+            }
+            // Offset the two shoulders and trail each elbow behind its
+            // shoulder. Aim for absolute angles: adding to a raised arm
+            // (e.g. on a duck jump) would sweep it over the helmet.
+            let phase = c.orbit + if side < 0. { 2.45 } else { 0. };
+            let (sin, cos) = phase.sin_cos();
+            let radius = 6. + 8. * c.strafe.abs();
+            let spread = side * (57. - 6. * rise + 0.72 * radius * cos) - 11. * c.strafe;
+            let upper = product(
+                turn(Z, (10. * side + radius * cos).to_radians()),
+                product(
+                    turn(Y, (8. + radius * sin).to_radians()),
+                    turn(X, spread.to_radians()),
+                ),
+            );
+            let curl = -23. + radius * 0.65 * (phase - 0.65).sin();
+            let lower = product(
+                upper,
+                product(turn(Y, curl.to_radians()), turn(X, side * 0.12)),
+            );
+            for (j, goal) in (i..i + 3).zip([upper, lower, lower]) {
+                p[j].q = towards(p[j].q, goal, c.air);
+            }
+            attach(p, i + 1, i, [0., 0., -11.]);
+            attach(p, i + 2, i + 1, [0., 0., -11.]);
         }
     }
     if weight > 0. {
@@ -201,24 +240,7 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
     brace::scrape(p, c, feet, uphill_side)
 }
 
-/// Rotate around the rider origin rather than spinning boots in place.
-/// The same leg solve used for terrain preserves knee length during a pivot.
-pub(in crate::rider) fn turn_feet(p: &mut Pose, yaw: [f32; 2], lift: [f32; 2]) {
-    if yaw == [0.; 2] && lift == [0.; 2] {
-        return;
-    }
-    for (j, i) in [3, 6].into_iter().enumerate() {
-        p[i] = Joint::new(turn(Z, yaw[j]), scale(Z, lift[j])).concat(p[i]);
-    }
-    let hip = p[0].pos();
-    legs(p, 0.);
-    let shift = sub(p[0].pos(), hip);
-    for j in &mut p[7..] {
-        *j = Joint::new(j.q, add(j.pos(), shift));
-    }
-}
-
-fn legs(p: &mut Pose, weight: f32) {
+pub(super) fn legs(p: &mut Pose, weight: f32) {
     // Intersect both legs' vertical reach intervals before compromising
     // either plant. Keep ankles below their hips so the knee pole is defined.
     // Ease off full extension as the knees take the load.
@@ -241,7 +263,8 @@ fn legs(p: &mut Pose, weight: f32) {
         let reach = dot(delta, delta).sqrt().max(max_reach);
         let pos = add(p[i].pos(), scale(delta, max_reach / reach));
         p[i + 2] = Joint::new(p[i + 2].q, pos);
-        bend(p, i, 13.5, [1., side * 0.42 * weight, 0.]);
+        let pole = p[0].rotate([1., side * 0.42 * weight, 0.]);
+        bend(p, i, 13.5, pole);
     }
 }
 

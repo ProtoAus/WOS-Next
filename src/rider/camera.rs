@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! A local camera boom. Simulation, room poses and run recordings always
 //! see the player's own eyes, even when the renderer is facing their visor.
-use super::{Batch, Crashes, Instance, gait, paint, playback, rig};
+use super::{Batch, Crashes, Instance, paint, playback, rig, terrain};
 use crate::{
     console::Console,
     pack::Result,
@@ -63,6 +63,11 @@ impl Controls {
     pub fn orbiting(&self) -> bool {
         self.crashed() || self.orbit.is_some()
     }
+    pub fn listener_yaw(&self, rider: f32) -> f32 {
+        // Freecam is a relative orbit. Wrecks use a different camera and
+        // audition only crash sounds (no ramp pan).
+        rider + self.orbit.map_or(0., |a| a.yaw)
+    }
     pub fn orbit(&mut self, [x, y]: [f32; 2], [sensitivity, yaw, pitch]: [f32; 3]) {
         if let Some(a) = self.wreck.as_mut().or(self.orbit.as_mut()) {
             let next = [
@@ -77,8 +82,19 @@ impl Controls {
     }
 }
 
+#[test]
+fn orbit_pan_is_relative_to_the_riders_look_direction() {
+    let mut controls = Controls::default();
+    assert_eq!(controls.listener_yaw(130.), 130.);
+    controls.command("freecam", "front").unwrap();
+    assert_eq!(controls.listener_yaw(130.), 310.);
+    controls.orbit([30., 0.], [1., 1., 1.]);
+    assert_eq!(controls.listener_yaw(130.), 280.);
+}
+
 #[derive(Clone, Copy)]
 pub struct Local {
+    pub skid: Option<super::Skid>,
     instance: Instance,
     pose: rig::Pose,
     gear: u8,
@@ -131,10 +147,7 @@ pub(super) struct Boom {
     yaw: f32,
     pitch: f32,
     motion: playback::Motion,
-    phase: f32,
-    terrain: super::terrain::Tracker,
-    turn: super::stride::Turn,
-    previous: Option<V>,
+    terrain: terrain::Tracker,
 }
 fn blend(a: V, b: V, f: f32) -> V {
     add(scale(a, 1. - f), scale(b, f))
@@ -190,39 +203,58 @@ impl Crashes {
 #[derive(Default)]
 pub struct Guide {
     motion: playback::Motion,
-    last: Option<(f32, V, Local)>,
-    phase: f32,
+    last: Option<(f32, Local)>,
+    terrain: terrain::Tracker,
 }
 impl Guide {
     pub fn animate(&mut self, d: wosnext::labfeed::Dot, cursor: f32, c: &Console) -> Local {
         use wosnext::labfeed::{BOARD, CUT, DUCK, GROUND};
         let t = cursor * 0.015;
         let gear = c.num("rider_gear") as u8;
-        if let Some((last, prev, local)) = self.last {
+        if let Some((last, local)) = self.last {
             if last == t && local.gear == gear {
                 return local;
             }
             let dt = t - last;
             if !(0. ..0.24).contains(&dt) || d.flags & CUT != 0 {
                 *self = Self::default();
-            } else if d.flags & (BOARD | GROUND) == GROUND {
-                self.phase = (self.phase
-                    + super::stride::advance((prev[0] - d.pos[0]).hypot(prev[1] - d.pos[1]), dt))
-                .rem_euclid(6.);
             }
         }
         let facing = d.yaw.to_radians().sin_cos();
-        let keys = gait(d.vel, facing, d.flags & DUCK != 0, self.phase);
-        let lean = ((facing.1 * d.vel[1] - facing.0 * d.vel[0]) / 550.).clamp(-1., 1.);
-        let pose = self.motion.evaluate(keys, t, d.pitch, lean, gear);
-        let mut instance = Instance::new(d.pos, facing, keys, paint(c), 0.94);
+        let ducked = d.flags & DUCK != 0;
+        // The compact guide stream carries a board bit but no plane. Don't
+        // invent a side for its carve or emit sparks without real support.
+        let pose = if d.flags & BOARD != 0 {
+            self.terrain = Default::default();
+            self.motion.evaluate(2, t, d.pitch, 0., gear)
+        } else {
+            let mut pose = self.motion.base(ducked, t, d.pitch, gear);
+            self.terrain.conform(
+                &mut pose,
+                terrain::Step {
+                    feet: d.pos,
+                    yaw: facing,
+                    velocity: d.vel,
+                    strafe: None,
+                    carry: gear & 1 != 0,
+                    ducked,
+                    grounded: Some(d.flags & GROUND != 0),
+                    bank: None,
+                },
+                t,
+                None,
+            );
+            pose
+        };
+        let mut instance = Instance::new(d.pos, facing, [0.; 3], paint(c), 0.94);
         instance.light(0.94, playback::aperture(t, 0));
         let local = Local {
+            skid: None,
             instance,
             pose,
             gear,
         };
-        self.last = Some((t, d.pos, local));
+        self.last = Some((t, local));
         local
     }
 }
@@ -300,10 +332,7 @@ impl Boom {
             self.settle = 0.;
             self.mix = if active && !self.wreck { 1. } else { 0. };
             self.reach = c.num("cam_idealdist");
-            self.phase = 0.;
             self.terrain = Default::default();
-            self.turn = Default::default();
-            self.previous = None;
             self.motion = Default::default();
         }
         let catch_up = if self.settle > 0. {
@@ -348,63 +377,45 @@ impl Boom {
             return None;
         }
         let fade = ((radius - 18.) / 22.).min(1.);
-        Some(self.animate(g, c, v.t, dt, body_yaw, fade))
+        Some(self.animate(g, c, v.t, body_yaw, fade))
     }
-    fn animate(
-        &mut self,
-        g: &Game,
-        c: &Console,
-        time: f32,
-        dt: f32,
-        body_yaw: f32,
-        fade: f32,
-    ) -> Local {
+    fn animate(&mut self, g: &Game, c: &Console, time: f32, body_yaw: f32, fade: f32) -> Local {
         let feet = g.feet(g.render_alpha);
         let p = g.player;
         let facing = body_yaw.to_radians().sin_cos();
-        let (s, co) = facing;
         let gear = c.num("rider_gear") as u8;
-        // Advance the six keys by actual interpolated ground travel, never by
-        // render time spent trying to push through a wall or flying in air.
-        if let Some(prev) = self.previous.replace(feet)
-            && p.grounded != 0
-            && p.boarding == 0
-            && !g.noclip
-        {
-            let dist = (feet[0] - prev[0]).hypot(feet[1] - prev[1]);
-            self.phase = (self.phase + super::stride::advance(dist, dt)).rem_euclid(6.);
-        }
-        let keys = gait(p.vel, facing, p.ducked != 0, self.phase);
-        let lean = ((co * p.vel[1] - s * p.vel[0]) / 550.).clamp(-1., 1.);
-        let mut pose = self.motion.evaluate(keys, time, p.pitch, lean, gear);
+        let mut pose = self.motion.base(p.ducked != 0, time, p.pitch, gear);
+        let mut skid = None;
         if !g.noclip {
-            let grounded = p.grounded != 0;
             let carry = gear & 1 != 0;
-            self.turn.step(
-                &mut pose,
-                body_yaw,
-                grounded && p.speed() < 8. && p.boarding == 0,
-                time,
-            );
             let bank = super::skid::support(g, facing, carry).and_then(|c| c.feet[0]);
-            self.terrain.conform(
+            let contacts = self.terrain.conform(
                 &mut pose,
-                super::terrain::Step {
+                terrain::Step {
                     feet,
                     yaw: facing,
                     velocity: p.vel,
+                    strafe: Some(g.cmd.side / 450.),
                     ducked: p.ducked != 0,
                     carry,
-                    grounded: Some(grounded),
+                    grounded: Some(p.grounded != 0 && p.boarding == 0),
                     bank,
                 },
                 time,
                 g.scenery(),
             );
+            // Draw sparks at the *visible* contacts, not a second pose
+            // already at the end of its duck or facing the other way.
+            if p.teleports == g.prev.teleports && c.on("r_drawparticles") {
+                skid = contacts.and_then(|marks| {
+                    super::Skid::world(marks, feet, facing, p.vel, fade * 0.8, 0)
+                });
+            }
         }
-        let mut instance = Instance::new(feet, facing, keys, paint(c), fade);
+        let mut instance = Instance::new(feet, facing, [0.; 3], paint(c), fade);
         instance.light(fade, playback::aperture(time, 0));
         Local {
+            skid,
             instance,
             pose,
             gear,

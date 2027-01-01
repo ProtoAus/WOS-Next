@@ -57,6 +57,31 @@ fn connected(p: &Pose, carry: bool) {
 }
 
 #[test]
+fn walk_reversals_and_crouch_keep_links_and_grip() {
+    for carry in [false, true] {
+        let mut motion = stride::Stride::default();
+        let mut feet = [0.; 3];
+        let mut prev = None::<Pose>;
+        for i in 0..480 {
+            let t = i as f32 / 120.;
+            let low = ((t - 1.) * 3.).clamp(0., 1.);
+            let mut pose = animate([0., 9., low], t, 15., 0., carry);
+            feet[0] += if i % 120 < 60 { 1.2 } else { -1.2 };
+            feet[1] -= 0.9;
+            motion.step(&mut pose, feet, 12. * t, true, t, carry);
+            connected(&pose, carry);
+            if let Some(a) = prev {
+                for bone in [3, 6, 10, 13, 16] {
+                    let d = sub(pose[bone].pos(), a[bone].pos());
+                    assert!(dot(d, d) < 25., "{i}: bone {bone} popped {d:?}");
+                }
+            }
+            prev = Some(pose);
+        }
+    }
+}
+
+#[test]
 fn blend_keeps_links_and_two_handed_grip_across_stances() {
     for carry in [false, true] {
         for k in 0..35 {

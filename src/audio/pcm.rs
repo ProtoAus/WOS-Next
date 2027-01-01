@@ -2,7 +2,7 @@
 //! Fixed-rate mono bank. Decode only the uncompressed PCM used by the selected
 //! Source effects. No codec, sample conversion or loop stitching in the mixer.
 use crate::{
-    mounts::sounds::{AIR, SCRAPE, STEPS, WHOOSH},
+    mounts::sounds::{AIR, SCRAPE, STEPS, STRAFE},
     pack::{Bytes, Result, check},
 };
 
@@ -73,19 +73,18 @@ fn pcm(bytes: &[u8], seconds: usize, limit: usize) -> Result<Vec<f32>> {
     Ok(out)
 }
 
-// At most 300 ms per step, 500 ms per impact, 200 ms for the whoosh,
-// 2 s per scrape and 6 s for wind: under 6.5 MiB for all 76 effects.
+// At most 300 ms per step, 500 ms per impact,
+// 5 s per scrape and strafe, 11 s for air: under 10 MiB for all 76 effects.
 pub(super) fn decode(slot: usize, bytes: &[u8]) -> Option<Vec<f32>> {
     let limit = match slot {
         0..STEPS => RATE * 3 / 10,
-        STEPS..WHOOSH => RATE / 2,
-        WHOOSH => RATE * 2, // crop after skipping the run-in
-        SCRAPE..AIR => RATE * 2,
-        AIR => RATE * 6,
+        STEPS..SCRAPE => RATE / 2,
+        SCRAPE..=STRAFE => RATE * 5,
+        AIR => RATE * 11,
         _ => return None,
     };
     let looping = slot >= SCRAPE;
-    let mut out = pcm(bytes, if looping { 6 } else { 2 }, limit).ok()?;
+    let mut out = pcm(bytes, if looping { limit / RATE } else { 2 }, limit).ok()?;
     if looping {
         // Blend the tail into the first 20 ms, then start after that overlap.
         let n = (RATE / 50).min(out.len() / 4);
@@ -96,18 +95,7 @@ pub(super) fn decode(slot: usize, bytes: &[u8]) -> Option<Vec<f32>> {
         }
         out.drain(..n);
     } else {
-        if slot == WHOOSH {
-            // A direction change needs just the close pass, not the long run-in.
-            out.drain(..(RATE * 3 / 10).min(out.len() / 4));
-            out.truncate(RATE / 5);
-            out.shrink_to_fit();
-        }
-        let attack = (if slot == WHOOSH {
-            RATE / 20
-        } else {
-            RATE / 500
-        })
-        .min(out.len() / 2);
+        let attack = (RATE / 500).min(out.len() / 2);
         // Keep the transient, but fade any clipped-off footstep/impact tail.
         let tail = if out.len() == limit {
             RATE / 50

@@ -311,7 +311,10 @@ impl Scene {
         self.configure_run(c, g, hud);
         let t = &mut self.trails;
         t.local_skid = if g.player.boarding != 0 && c.on("r_drawparticles") {
-            crate::rider::Skid::local(g, c.num("rider_gear") as u8 & 1 != 0)
+            match &t.local {
+                Some(rider) => rider.skid,
+                None => crate::rider::Skid::local(g, c.num("rider_gear") as u8 & 1 != 0),
+            }
         } else {
             None
         };

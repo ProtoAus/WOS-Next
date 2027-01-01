@@ -10,18 +10,20 @@
 #define CHUNK 512
 #define CRASH 64u
 #define BREAK 128u
-// Same bit positions as audio.rs. The ramp level is replaced on every submit;
+// Same bit positions as audio.rs. Continuous levels change on every submit;
 // only one-shots survive a subsequent submit before SDL drains them.
-enum { TAKEOFF, LAND, BOARD, STEP = 8, IMPACT, STRAFE_LEFT, STRAFE_RIGHT, CUES };
+enum { TAKEOFF, LAND, IMPACT, STEP = 8, CUES };
 #define RIDING (1u << CUES)
+#define OUTSIDE (RIDING << 1)
 // Immutable mono buffers, ordered as in mounts/sounds.rs. Empty = synthesize.
 enum { CONCRETE, METAL, METALGRATE, DUCT, CHAINLINK, WOOD, WOODPANEL,
        LADDER = 16, FAMILIES, SILENT = 31 };
-enum { FOOT = 0, HIT = 4 * FAMILIES, WHOOSH = HIT + 3, SCRAPE,
-       AIR = SCRAPE + 3, CLIPS };
+enum { FOOT = 0, HIT = 4 * FAMILIES, SCRAPE = HIT + 3,
+       STRAFE = SCRAPE + 3, AIR, CLIPS };
 enum { MS = RATE / 1000, CRASH_FRAMES = 380 * MS };
 
-// One snapshot: gain, speed, cue bits, then a five-bit family per contact.
+// One snapshot: gain (8), speed (12), cues (11), five families (5 each),
+// and strafe level or ramp side (8).
 // Input bytes are in Movement::surfaces order, including a separate ride.
 typedef unsigned long long Controls;
 _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2,
@@ -29,10 +31,11 @@ _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2,
 static const struct {
   unsigned byte_shift, state_shift;
 } contact[CUES + 1] = {
-    [TAKEOFF] = {0, 32}, [LAND] = {8, 37}, [STEP] = {16, 42},
-    [IMPACT] = {24, 47}, [BOARD] = {32, 52}, [CUES] = {40, 57}, // RIDING
+    [TAKEOFF] = {0, 31}, [LAND] = {8, 36}, [STEP] = {16, 41},
+    [IMPACT] = {24, 46}, [CUES] = {32, 51}, // RIDING
 };
-#define LEVELS (0xffffull | (RIDING << 16) | (31ull << contact[CUES].state_shift))
+#define LEVELS (0xfffffull | ((RIDING | OUTSIDE) << 20) | \
+                (31ull << contact[CUES].state_shift) | (255ull << 56))
 
 static unsigned family(Controls controls, int cue) {
   unsigned shift = contact[cue].state_shift;
@@ -48,6 +51,10 @@ typedef struct {
   Clip playing;
 } Voice;
 typedef struct {
+  double frame;
+  float level, pitch, low;
+} Loop;
+typedef struct {
   float x, v;
 } Mode;
 typedef struct {
@@ -62,10 +69,10 @@ typedef struct {
   uint32_t noise;
   Clip clips[CLIPS];
   unsigned step[FAMILIES], ramp_slot;
-  size_t air_frame, ramp_frame;
+  Loop air, ramp, strafe;
   Voice voice[CUES];
   Crash crash;
-  float wind, left, right, ramp, grit;
+  float pan;
 } Sound;
 
 static float noise(Sound *s) {
@@ -172,14 +179,11 @@ static Voice trigger(Sound *s, int cue, unsigned surface) {
   } shape[CUES] = {
       {.24f, .9983f, .65f, FOOT, .38f},    // takeoff
       {.45f, .9984f, .21f, FOOT, .95f},    // hard landing: a firm surface step
-      {.38f, .9994f, .27f, HIT, .2f},      // ramp contact
+      {.71f, .9986f, .16f, HIT, .52f},     // wall or ceiling
       {.51f, .9995f, .13f, -1, 0},         // teleport
       {.35f, .9988f, .97f, -1, 0},         // split
       {.40f, .9998f, .46f, -1, 0},         // finish
       [STEP] = {.38f, .9984f, .21f, FOOT, .8f},
-      [IMPACT] = {.71f, .9986f, .16f, HIT, .52f},
-      [STRAFE_LEFT] = {.16f, .9993f, .35f, WHOOSH, .14f},
-      [STRAFE_RIGHT] = {.16f, .9993f, .35f, WHOOSH, .14f},
   };
   if (surface == SILENT)
     return (Voice){0};
@@ -191,13 +195,46 @@ static Voice trigger(Sound *s, int cue, unsigned surface) {
       clip = footstep(s, CONCRETE);
   } else if (slot == HIT) {
     clip = s->clips[physics_slot(s, HIT, surface)];
-  } else if (slot >= 0) {
-    clip = s->clips[slot];
   }
   if (clip.frames)
     return (Voice){.level = shape[cue].gain, .playing = clip};
   return (Voice){.level = shape[cue].level, .decay = shape[cue].decay,
                  .filter = shape[cue].filter};
+}
+
+// SurfSfx_Fade: close 90% of the gap in ms. At 48 kHz the first-order
+// coefficient ln(10)/frames is within 0.04% of 1 - pow(0.1, 1/frames).
+#define EASE(ms) (2.3025851f / ((ms) * MS))
+static float loop_sample(Sound *s, Loop *loop, unsigned slot, float target,
+                         float pitch, float release, float pitch_release,
+                         float filter) {
+  if (target < 1.f / 255)
+    target = 0;
+  if (!target && loop->level < .0001f) {
+    loop->level = 0;
+    return 0;
+  }
+  if (!loop->level) {
+    loop->frame = 0;
+    loop->pitch = pitch;
+  } else if (target) {
+    loop->pitch += (pitch - loop->pitch) *
+                   (pitch > loop->pitch ? EASE(65) : pitch_release);
+  }
+  loop->level += (target - loop->level) *
+                 (target > loop->level ? EASE(65) : release);
+  Clip clip = s->clips[slot];
+  if (!clip.frames) {
+    loop->low += (noise(s) - loop->low) * filter;
+    return loop->low * loop->level;
+  }
+  size_t i = (size_t)loop->frame;
+  float t = (float)(loop->frame - i);
+  float a = clip.samples[i], b = clip.samples[i + 1 == clip.frames ? 0 : i + 1];
+  loop->frame += loop->pitch;
+  while (loop->frame >= clip.frames)
+    loop->frame -= clip.frames;
+  return (a + t * (b - a)) * loop->level;
 }
 
 static void SDLCALL mix(void *context, SDL_AudioStream *stream, int needed,
@@ -209,25 +246,32 @@ static void SDLCALL mix(void *context, SDL_AudioStream *stream, int needed,
   Controls controls =
       atomic_fetch_and_explicit(&s->state, LEVELS, memory_order_relaxed);
   float gain = (controls & 255u) / 255.f;
-  float target = gain ? ((controls >> 8) & 255u) * (.26f / 255.f) : 0;
-  uint16_t cues = (uint16_t)(controls >> 16);
-  float ride = 0;
-  if (cues & RIDING) {
-    unsigned surface = family(controls, CUES);
-    if (surface == SILENT) {
-      s->ramp = 0;
-    } else {
-      ride = .09f + .5f * target;
-      unsigned slot = physics_slot(s, SCRAPE, surface);
-      if (slot != s->ramp_slot) {
-        s->ramp_slot = slot;
-        s->ramp_frame = 0; // the new loop may be shorter
-        s->ramp = 0;
-      }
+  float speed = (float)((controls >> 8) & 4095);
+  unsigned cues = (controls >> 20) & 2047;
+  float surf = (float)(controls >> 56);
+  float boost = cues & OUTSIDE ? 1.35f : 1;
+  float strafe = cues & RIDING ? 0 : surf * (.35f / 255);
+  float blend = SDL_clamp((speed - 1500) / 2500, 0.f, 1.f);
+  float air = speed > 1500 ? boost * (.025f + .13f * blend) : 0;
+  float ride = 0, side = s->pan;
+  unsigned surface = family(controls, CUES);
+  if ((cues & RIDING) && surface != SILENT) {
+    // One smooth concrete slide across material seams. Without that sample,
+    // pick a fallback only when quiet so a bank change never cuts a loop.
+    side = (surf - 127) * (.35f / 127);
+    if (!s->ramp.level) {
+      s->pan = side;
+      s->ramp_slot = s->clips[SCRAPE].frames
+                         ? SCRAPE
+                         : physics_slot(s, SCRAPE, surface);
     }
+    ride = boost * .7f * (.10f * SDL_min(speed / 600, 1.f) +
+                          .22f * SDL_clamp((speed - 600) / 3400, 0.f, 1.f));
+    if (s->ramp_slot == SCRAPE && s->clips[SCRAPE].frames)
+      ride *= 1.45f;
   }
-  // Keep fading the last loop when contact ends.
-  Clip air = s->clips[AIR], scrape = s->clips[s->ramp_slot];
+  float pitch = 1 + .02f * SDL_min(speed / 1000, 1.f) +
+                .03f * SDL_clamp((speed - 1000) / 1000, 0.f, 1.f);
   for (int i = 0; i < CUES; ++i) {
     if (!gain)
       s->voice[i].level = 0;
@@ -237,7 +281,7 @@ static void SDLCALL mix(void *context, SDL_AudioStream *stream, int needed,
   if (cues & (CRASH | BREAK))
     s->voice[IMPACT].level *= .55f; // leave headroom for the mechanical layer
   if (!gain) {
-    s->wind = s->ramp = 0;
+    s->strafe = s->air = s->ramp = (Loop){0};
     s->crash.remaining = 0;
   } else if (cues & (CRASH | BREAK)) {
     s->crash = (Crash){.remaining = CRASH_FRAMES, .broken = (cues & BREAK) != 0,
@@ -248,7 +292,6 @@ static void SDLCALL mix(void *context, SDL_AudioStream *stream, int needed,
     int count = SDL_min(CHUNK, 1 + (needed - 1) / (int)sizeof(out[0]));
     for (int j = 0; j < count; ++j) {
       float centre = s->crash.remaining ? crash_sample(s) : 0;
-      float pan = 0;
       for (int k = 0; k < CUES; ++k) {
         Voice *v = &s->voice[k];
         if (v->level < .0001f)
@@ -264,33 +307,16 @@ static void SDLCALL mix(void *context, SDL_AudioStream *stream, int needed,
           v->level *= v->decay;
         }
         centre += x;
-        if (k == STRAFE_LEFT || k == STRAFE_RIGHT)
-          pan += k == STRAFE_LEFT ? x * .45f : -x * .45f;
       }
-      if (ride || s->ramp > .0001f) {
-        s->ramp += (ride - s->ramp) * .001f;
-        if (scrape.frames) {
-          centre += scrape.samples[s->ramp_frame++] * s->ramp;
-          if (s->ramp_frame == scrape.frames)
-            s->ramp_frame = 0;
-        } else {
-          s->grit += (noise(s) - s->grit) * .27f;
-          centre += s->grit * s->ramp;
-        }
-      }
-      s->wind += (target - s->wind) * .0005f;
-      if (air.frames) {
-        // Decorrelate the mono tunnel wind by a fraction of a millisecond.
-        s->left = air.samples[s->air_frame];
-        s->right = air.samples[(s->air_frame + 23) % air.frames];
-        if (++s->air_frame == air.frames)
-          s->air_frame = 0;
-      } else {
-        s->left += (noise(s) - s->left) * .095f;
-        s->right += (noise(s) - s->right) * .095f;
-      }
-      out[j][0] = SDL_clamp((centre + pan + s->left * s->wind) * gain, -.95f, .95f);
-      out[j][1] = SDL_clamp((centre - pan + s->right * s->wind) * gain, -.95f, .95f);
+      centre += loop_sample(s, &s->strafe, STRAFE, strafe, 1, EASE(120),
+                            EASE(120), .16f);
+      centre += loop_sample(s, &s->air, AIR, air, 1 + .05f * blend, EASE(220),
+                            EASE(220), .095f);
+      float slide = loop_sample(s, &s->ramp, s->ramp_slot, ride, pitch,
+                                EASE(190), EASE(140), .27f);
+      s->pan += (side - s->pan) * EASE(100);
+      out[j][0] = SDL_clamp((centre + slide * (1 - s->pan)) * gain, -.95f, .95f);
+      out[j][1] = SDL_clamp((centre + slide * (1 + s->pan)) * gain, -.95f, .95f);
     }
     int bytes = count * (int)sizeof(out[0]);
     if (!SDL_PutAudioStreamData(stream, out, bytes))
@@ -337,12 +363,13 @@ Sound *sound_open(const Clip *clips, size_t count) {
   return s;
 }
 
-void sound_submit(Sound *s, uint8_t gain, uint8_t speed, uint16_t cues,
-                  uint64_t surfaces) {
+void sound_submit(Sound *s, uint8_t gain, uint16_t speed, uint16_t cues,
+                  uint64_t surfaces, uint8_t surf) {
   Controls keep = 0, update = 0;
   if (gain) {
     keep = ~LEVELS;
-    update = gain | ((unsigned)speed << 8) | ((unsigned)cues << 16);
+    update = gain | ((unsigned)SDL_min(speed, 4000) << 8) |
+             ((cues & 2047u) << 20) | ((Controls)surf << 56);
     for (int i = 0; i <= CUES; ++i) {
       unsigned shift = contact[i].state_shift;
       if (!shift || !(cues & (1u << i)))

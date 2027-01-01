@@ -17,7 +17,6 @@ pub mod hit;
 mod playback;
 mod rig;
 mod skid;
-mod stride;
 mod terrain;
 pub use crash::{Crashes, Debris};
 pub use playback::Studio;
@@ -201,6 +200,7 @@ pub fn preview_frame([x, y, w, h]: [f32; 4], gear: u8, surface: usize) -> ([f32;
     let unit = (w / width).min(h * 0.76 / height);
     ([x + w * 0.5, y + h * 0.52], unit)
 }
+#[cfg(any(test, feature = "rooms"))]
 fn cycle(base: u32, t: f32) -> [f32; 3] {
     let at = t.rem_euclid(6.);
     let i = at.floor() as u32 % 6;
@@ -261,14 +261,14 @@ impl Instance {
     }
 }
 
-// The same animation keys for a room rider and the local chase model.
+// Cheap key pairs for distant room riders without a joint palette.
+#[cfg(feature = "rooms")]
 fn gait([dx, dy, dz]: V, (s, c): (f32, f32), ducked: bool, phase: f32) -> V {
     let speed2 = dx * dx + dy * dy;
     let forward = c * dx + s * dy;
     let side = c * dy - s * dx;
     if speed2 > 345. * 345. || dz.abs() > 105. {
-        // Don't cycle the sneak animation at surf speed. The contact solver
-        // supplies the low body and hand brace separately on a ducked bank.
+        // Don't cycle the sneak animation at surf speed.
         if ducked {
             [9., 9., 0.]
         } else {
@@ -449,7 +449,7 @@ mod tests {
                 .fitting()[0];
             let [x, y, w, h] = rect;
             for surface in [2, 3] {
-                for (gear, stance) in [(0, 1), (0, 3), (3, 1)] {
+                for (gear, stance) in [(0, 1), (0, 3), (2, 6), (3, 1), (3, 3)] {
                     let mut studio = Studio::default();
                     for tick in 0..24 {
                         let req = Request {
@@ -485,13 +485,14 @@ mod tests {
                         let mut glows = 0;
                         p.sample.skid.unwrap().emit(p.sample.time, |f| {
                             // A streak starts at zero length at time zero.
-                            // Only the two hot cores count as contact marks.
+                            // Only the hot cores count as contact marks.
                             if f.a == f.b && f.alpha > 0.9 && f.radius > 1. {
                                 check(f.a);
                                 glows += 1;
                             }
                         });
-                        assert_eq!(glows, if stance == 3 && gear & 1 == 0 { 2 } else { 1 });
+                        let boots = if matches!(stance, 3 | 6) { 2 } else { 1 };
+                        assert_eq!(glows, boots + i32::from(gear & 1 == 0));
                     }
                 }
             }

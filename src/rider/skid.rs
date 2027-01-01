@@ -78,6 +78,7 @@ impl Skid {
         marks.normal = turn(marks.normal);
         marks.hand = marks.hand.map(place);
         marks.boot = place(marks.boot);
+        marks.second_boot = marks.second_boot.map(place);
         Self::new(marks, velocity, alpha, id)
     }
 
@@ -122,7 +123,9 @@ impl Skid {
                 alpha: gain * 0.18 * (1. - u),
             });
         }
-        for (i, mark) in [Some(boot), self.marks.hand]
+        // Share the same 16-fleck budget across all three ducked plants.
+        let three = self.marks.hand.is_some() && self.marks.second_boot.is_some();
+        for (i, mark) in [Some(boot), self.marks.hand, self.marks.second_boot]
             .into_iter()
             .flatten()
             .enumerate()
@@ -151,6 +154,7 @@ impl Skid {
                 [-5., 1., 26.],
             ]
             .into_iter()
+            .take(if three { [3, 3, 2][i] } else { 5 })
             .enumerate()
             {
                 let u = (t * (0.84 + j as f32 * 0.08) + j as f32 * 0.39).fract();
@@ -179,6 +183,7 @@ mod tests {
     fn sample() -> Scrape {
         Scrape {
             boot: [1., 0., 0.],
+            second_boot: None,
             hand: Some([2., 3., 4.]),
             normal: [0., -0.8, 0.6],
         }
@@ -195,14 +200,16 @@ mod tests {
         }
     }
     #[test]
-    fn emitters_track_both_contacts_and_have_a_fixed_budget() {
-        for hand in [true, false] {
+    fn emitters_track_every_contact_and_have_a_fixed_budget() {
+        for (hand, duck) in [(true, false), (false, false), (true, true), (false, true)] {
             let mut p = sample();
+            p.second_boot = duck.then_some([3., 1., 2.]);
             if !hand {
                 p.hand = None;
             }
             let skid = Skid::world(p, [3., 8., 0.], (1., 0.), [0., 720., 0.], 1., 1).unwrap();
             assert_eq!(skid.marks.boot, [3., 9., 0.]);
+            assert_eq!(skid.marks.second_boot, duck.then_some([2., 11., 2.]));
             assert_eq!(skid.marks.hand, hand.then_some([0., 10., 4.]));
             for t in 0..40 {
                 let mut n = 0;
@@ -210,7 +217,7 @@ mod tests {
                     assert!(f.b[1] <= f.a[1] && f.radius > 0. && (0.0..=1.).contains(&f.alpha));
                     n += 1;
                 });
-                assert_eq!(n, if hand { 16 } else { 9 });
+                assert_eq!(n, if hand || duck { 16 } else { 9 });
             }
         }
     }

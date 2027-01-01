@@ -64,6 +64,11 @@ Gameplay and UI logic is adapted from ProtoAus/WorldofSurf at
 sv_timer.qc, cl_board.qc, cl_hud.qc, sh_strafe.qc, sh_ui.qc, sh_zones.qc and
 the default configuration.
 
+Rider movement and surf sound cues (2027-01-01) adapt cl_stride.qc,
+cl_quakeplayer.qc, cl_ride.qc and cl_surfsfx.qc from ProtoAus/WorldofSurf
+at d34a812a8fa386e02833fccbfc945d368f2c3061. Movement samples are read
+from local game installations at runtime, not included here.
+
 Built into the program: the Rust standard library (MIT or Apache-2.0, and the
 licences of its own parts; the full list comes with the Rust toolchain). SDL3,
 FreeType, libzip, liblzma, Zstandard and zlib are loaded from the system (see

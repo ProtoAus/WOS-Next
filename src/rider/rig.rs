@@ -2,6 +2,7 @@
 //! Absolute model-space joints, shared by skinning, sockets and surface queries.
 use super::ASSET;
 pub mod contact;
+pub mod stride;
 use std::array::from_fn;
 use std::f32::consts::FRAC_1_SQRT_2;
 

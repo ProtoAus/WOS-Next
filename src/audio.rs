@@ -20,42 +20,71 @@ struct Clip {
 }
 unsafe extern "C" {
     fn sound_open(clips: *const Clip, count: usize) -> *mut c_void;
-    fn sound_submit(sound: *mut c_void, gain: u8, speed: u8, cues: u16, surfaces: u64);
+    fn sound_submit(sound: *mut c_void, gain: u8, speed: u16, cues: u16, surfaces: u64, surf: u8);
     fn sound_close(sound: *mut c_void);
     fn SDL_GetKeyboardFocus() -> *mut c_void;
 }
 
-// Bits 0..11 are pending one-shots; RIDING is a level, not an event (audio.c).
+// Bits 0..8 are pending one-shots. The rest are levels (audio.c).
 const TAKEOFF: u16 = 1;
 const LAND: u16 = 2;
-const BOARD: u16 = 4;
+const IMPACT: u16 = 4;
 const WARP: u16 = 8;
 const SPLIT: u16 = 16;
 const FINISH: u16 = 32;
 const CRASH: u16 = 64;
 const BREAK: u16 = 128;
 const STEP: u16 = 256;
-const IMPACT: u16 = 512;
-const LEFT: u16 = 1024;
-const RIGHT: u16 = 2048;
-const RIDING: u16 = 4096;
+const RIDING: u16 = 512;
+const OUTSIDE: u16 = 1024;
+
+// WOS SurfSfx_StrafeOf: warn as a push approaches net speed loss. Use the
+// velocity entering the command, before AirAccelerate fills the projection.
+fn strafe_level(p: &Player, cmd: &Cmd) -> f32 {
+    const AIR_CAP: f32 = 30.;
+    const THRESHOLD: f32 = 0.35;
+    let speed = p.speed();
+    let wish = cmd.forward.hypot(cmd.side);
+    if speed <= 100. || wish <= 0. || cmd.airaccelerate <= 0. {
+        return 0.;
+    }
+    let (sin, cos) = p.yaw.to_radians().sin_cos();
+    let [x, y, z] = p.vel;
+    let projection = (x * (cos * cmd.forward + sin * cmd.side)
+        + y * (sin * cmd.forward - cos * cmd.side))
+        / wish;
+    let wish_speed = wish.min(cmd.maxspeed);
+    let cap = AIR_CAP.min(wish_speed);
+    let grip = if z > 0. && z <= 140. { 0.25 } else { 1. };
+    let push = (cmd.airaccelerate * wish_speed * cmd.dt * grip).min(cap - projection);
+    if push <= 0. || cap <= 0. {
+        return 0.;
+    }
+    let grade = (0.5 - (projection + 0.5 * push) / (2. * cap)).min(1.);
+    if grade <= THRESHOLD {
+        return 0.;
+    }
+    (0.05 + 0.30 * ((grade - THRESHOLD) / (1. - THRESHOLD)).sqrt())
+        * ((speed - 100.) / 300.).min(1.)
+        * (push / AIR_CAP).min(1.)
+}
 
 #[derive(Default)]
 struct Movement {
     pending: u16,
     last: Option<(u64, i32)>,
-    speed: u8,
+    speed: u16,
     riding: bool,
     stride: f32,
     foot_delay: f32,
     ramp_delay: f32,
-    side: i8,
-    strafe_delay: f32,
+    strafe: f32,
+    ramp_normal: [f32; 2],
+    yaw: f32,
     impact_delay: f32,
     takeoff_sound: Footing,
     land_sound: Footing,
     step_sound: Footing,
-    board_sound: Footing,
     impact_sound: Footing,
     ramp_sound: Footing,
     ramp_sample_in: f32,
@@ -76,16 +105,18 @@ impl Movement {
         true
     }
 
-    /// Only query on real sound events, not every physics or display frame.
+    /// Read the live plane for pan, but only query materials on contact or cadence.
     /// Bind a pending jump to the old floor before airborne motion can move
     /// the rider onto a different material in this same render batch.
     fn contacts(&mut self, g: &Game, emitted: u16) {
-        if !self.riding {
-            self.ramp_sample_in = 0.;
-        } else {
+        let normal = if self.riding { g.ramp_normal() } else { None };
+        if let Some([x, y, _]) = normal {
+            self.ramp_normal = [x, y];
+        }
+        if self.riding {
             self.ramp_sample_in -= g.cmd.dt;
         }
-        let sample_ramp = self.riding && (self.ramp_sample_in <= 0. || emitted & BOARD != 0);
+        let sample_ramp = self.riding && self.ramp_sample_in <= 0.;
         if !sample_ramp && emitted & (STEP | TAKEOFF | LAND | IMPACT) == 0 {
             return;
         }
@@ -115,13 +146,8 @@ impl Movement {
         if sample_ramp {
             // Follow changes on long rides but hold through tiny brush gaps.
             self.ramp_sample_in = 0.08;
-            if let Some(surface) = map.and_then(|h| h.ramp_sound(&g.player, g.ramp_normal()?)) {
+            if let Some(surface) = map.and_then(|h| h.ramp_sound(&g.player, normal?)) {
                 self.ramp_sound = surface;
-            } else if emitted & BOARD != 0 {
-                self.ramp_sound = Footing::default();
-            }
-            if emitted & BOARD != 0 {
-                self.board_sound = self.ramp_sound;
             }
         }
     }
@@ -133,11 +159,24 @@ impl Movement {
             self.land_sound as u8,
             self.step_sound as u8,
             self.impact_sound as u8,
-            self.board_sound as u8,
             self.ramp_sound as u8,
             0,
             0,
+            0,
         ])
+    }
+
+    // A warning and ramp pan are mutually exclusive, so share one state byte.
+    fn surf(&self, listener_yaw: f32) -> u8 {
+        if self.riding {
+            // The bank is opposite its outward normal. Project in the
+            // listener frame at submit time, even while orbiting between ticks.
+            let (sin, cos) = listener_yaw.to_radians().sin_cos();
+            let [x, y] = self.ramp_normal;
+            (127. + 127. * (y * cos - x * sin).clamp(-1., 1.)).round() as u8
+        } else {
+            (self.strafe * (255. / 0.35)).round() as u8
+        }
     }
 
     fn foot(&mut self, cue: u16) {
@@ -168,18 +207,14 @@ impl Movement {
         }
         self.last = Some((tick, b.teleports));
         let speed = b.speed();
-        // Include a vertical fall, but not a fast slide on flat ground.
-        self.speed = if b.grounded == 0 {
-            ((speed.hypot(b.vel[2]) - 300.) * 0.10) as u8
-        } else {
-            0
-        };
+        // The speed bed continues through ramp, air and floor transitions.
+        self.speed = speed.hypot(b.vel[2]).min(4000.).ceil() as u16;
         self.riding = b.boarding != 0 && b.grounded == 0;
+        self.yaw = b.yaw;
         if warp {
             return true;
         }
         self.impact_delay -= cmd.dt;
-        self.strafe_delay -= cmd.dt;
         self.foot_delay -= cmd.dt;
         // Match the mover's 80 ms ramp hold across brush seams (motion/tick.c).
         if a.boarding != 0 {
@@ -187,16 +222,22 @@ impl Movement {
         }
         self.ramp_delay -= cmd.dt;
         let off_ramp = a.boarding == 0 && self.ramp_delay <= 0.;
+        if self.riding && off_ramp {
+            self.ramp_sound = Footing::default();
+            self.ramp_sample_in = 0.;
+            self.ramp_normal = [0.; 2];
+        }
+        self.strafe = if b.grounded == 0 && !self.riding && self.ramp_delay < 0. {
+            strafe_level(a, cmd)
+        } else {
+            0.
+        };
         if a.grounded != 0 && b.grounded == 0 && b.vel[2] > 100. && cmd.jump != 0 {
             self.foot(TAKEOFF);
         } else if a.grounded == 0 && b.grounded != 0 {
             // CS:S fall-punch threshold, above the normal ~302 u/s jump.
             if a.vel[2] < -350. && b.boarding == 0 && off_ramp {
                 self.foot(LAND);
-            }
-        } else if self.riding {
-            if off_ramp {
-                self.pending |= BOARD;
             }
         } else if a.grounded == b.grounded
             && a.boarding == 0
@@ -225,21 +266,6 @@ impl Movement {
         } else {
             self.stride = 0.;
         }
-        let side = if cmd.side.abs() > 20. {
-            cmd.side.signum() as i8
-        } else {
-            0
-        };
-        if b.grounded == 0
-            && speed > 100.
-            && side != 0
-            && side != self.side
-            && self.strafe_delay <= 0.
-        {
-            self.pending |= if side < 0 { LEFT } else { RIGHT };
-            self.strafe_delay = 0.12;
-        }
-        self.side = side;
         true
     }
 }
@@ -276,7 +302,7 @@ impl Audio {
 
     pub fn silence(&mut self) {
         self.movement = Movement::default();
-        unsafe { sound_submit(self.device.as_ptr(), 0, 0, 0, 0) };
+        unsafe { sound_submit(self.device.as_ptr(), 0, 0, 0, 0, 0) };
     }
 
     pub fn tick(&mut self, g: &Game, before: Option<(usize, bool)>) {
@@ -315,12 +341,19 @@ impl Audio {
             (c.num("volume") * 255.).round() as u8
         };
         let m = &mut self.movement;
-        let (speed, cues) = if audition {
-            (0, m.pending & (CRASH | BREAK))
+        let (speed, cues, surf) = if audition {
+            (0, m.pending & (CRASH | BREAK), 0)
         } else {
-            (m.speed, m.pending | if m.riding { RIDING } else { 0 })
+            let mut cues = m.pending;
+            if m.riding {
+                cues |= RIDING;
+            }
+            if c.chase.following() || c.chase.orbiting() {
+                cues |= OUTSIDE;
+            }
+            (m.speed, cues, m.surf(c.chase.listener_yaw(m.yaw)))
         };
-        unsafe { sound_submit(self.device.as_ptr(), gain, speed, cues, m.surfaces()) };
+        unsafe { sound_submit(self.device.as_ptr(), gain, speed, cues, m.surfaces(), surf) };
         m.pending = 0;
     }
 }

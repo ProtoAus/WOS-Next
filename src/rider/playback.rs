@@ -2,7 +2,7 @@
 //! Pose transitions are visual only. Separate clocks prevent refresh-rate
 //! dependent strides, whole-room synchronized blinking, or blending over cuts.
 use super::{
-    Instance, cycle,
+    Instance,
     gear::Palette,
     rig::{self, Pose},
 };
@@ -26,28 +26,6 @@ pub fn aperture(t: f32, id: u32) -> f32 {
     })
 }
 
-pub fn preview_keys(stance: usize, t: f32) -> [f32; 3] {
-    match stance {
-        1 => cycle(1, t * 10.),
-        2 => [7., 34., 0.12 * (1. + (t * 2.3).sin())],
-        3 => [9., 9., 0.],
-        4 => cycle(28, t * 6.5),
-        5 => cycle(16, t * 9.),
-        6 => cycle(10, t * 7.),
-        7 => [8., 8., 0.],
-        _ => [0.; 3],
-    }
-}
-fn clip(k: f32) -> u8 {
-    match k as u32 {
-        1..=6 => 1,
-        10..=15 => 10,
-        16..=21 => 16,
-        22..=27 => 22,
-        28..=33 => 28,
-        _ => k as u8,
-    }
-}
 #[derive(Default)]
 pub struct Motion {
     last: Option<(f32, u8)>,
@@ -57,8 +35,13 @@ pub struct Motion {
     lean: f32,
 }
 impl Motion {
-    pub fn evaluate(&mut self, keys: [f32; 3], t: f32, pitch: f32, lean: f32, gear: u8) -> Pose {
-        let state = clip(keys[0]) | (gear & 1) << 7;
+    /// Live movement layers a procedural stride and contacts over this
+    /// stance. Changing direction never restarts a clip transition.
+    pub fn base(&mut self, ducked: bool, t: f32, pitch: f32, gear: u8) -> Pose {
+        self.evaluate(if ducked { 3 } else { 0 }, t, pitch, 0., gear)
+    }
+    pub fn evaluate(&mut self, stance: usize, t: f32, pitch: f32, lean: f32, gear: u8) -> Pose {
+        let state = stance as u8 | (gear & 1) << 7;
         let prev = self
             .last
             .filter(|(time, _)| (0.0..0.24).contains(&(t - *time)));
@@ -73,7 +56,22 @@ impl Motion {
             self.lean = lean;
             self.start = t - 1.;
         }
-        let goal = rig::animate(keys, t, pitch, self.lean, gear & 1 != 0);
+        let keys = match stance {
+            2 => [7., 34., 0.12 * (1. + (t * 2.3).sin())],
+            3 | 6 => [9., 9., 0.],
+            7 => [8., 8., 0.],
+            _ => [0.; 3],
+        };
+        let carry = gear & 1 != 0;
+        let mut goal = rig::animate(keys, t, pitch, self.lean, carry);
+        // Use the in-game solver even in a paused or frame-stepped preview.
+        match stance {
+            1 => rig::stride::preview(&mut goal, t, 260., false, carry),
+            4 => rig::stride::preview(&mut goal, t, 95., false, carry),
+            5 => rig::stride::preview(&mut goal, t, 120., true, carry),
+            6 => rig::stride::preview(&mut goal, t, 55., false, carry),
+            _ => (),
+        }
         let u = (t - self.start) / 0.125;
         self.pose = if u < 1. {
             rig::blend(&self.from, &goal, smooth(u))
@@ -112,9 +110,8 @@ impl Studio {
         }
         let t = self.time;
         let surface = if controls.lab { controls.surface } else { 0 };
-        let keys = preview_keys(input.stance, t);
         let mut pose = self.motion.evaluate(
-            keys,
+            input.stance,
             t,
             controls.pitch as f32,
             if input.stance == 2 {
@@ -227,7 +224,6 @@ pub struct PlayerMotion {
     gear: u8,
     final_pose: Pose,
     terrain: super::terrain::Tracker,
-    turn: super::stride::Turn,
     pub scrape: Option<rig::contact::Scrape>,
 }
 #[cfg(feature = "rooms")]
@@ -244,43 +240,32 @@ impl PlayerMotion {
             self.identity = key;
             self.motion.last = None;
             self.terrain = Default::default();
-            self.turn = Default::default();
         } else if self.gear == ghost.gear && (0.0..1. / 144.).contains(&(t - self.sampled)) {
             return self.final_pose;
         }
         self.gear = ghost.gear;
         self.sampled = t;
-        let [a, b, phase, s] = instance.motion;
-        let lean = (instance.origin[3] * ghost.velocity[1] - s * ghost.velocity[0]) / 550.;
-        self.final_pose = self.motion.evaluate(
-            [a, b, phase],
+        self.final_pose = self.motion.base(
+            ghost.pose.ducked,
             t + (ghost.id % 227) as f32 * 0.073,
             ghost.pose.pitch,
-            lean.clamp(-1., 1.),
             ghost.gear,
         );
-        self.turn.step(
+        self.scrape = self.terrain.conform(
             &mut self.final_pose,
-            ghost.pose.yaw,
-            ghost.velocity[0].hypot(ghost.velocity[1]) < 8. && ghost.velocity[2].abs() < 12.,
+            super::terrain::Step {
+                feet: ghost.pose.feet,
+                velocity: ghost.velocity,
+                yaw: (instance.motion[3], instance.origin[3]),
+                ducked: ghost.pose.ducked,
+                carry: ghost.gear & 1 != 0,
+                strafe: None,
+                grounded: None,
+                bank: None,
+            },
             t,
+            surf,
         );
-        self.scrape = surf.and_then(|surf| {
-            self.terrain.conform(
-                &mut self.final_pose,
-                super::terrain::Step {
-                    feet: ghost.pose.feet,
-                    velocity: ghost.velocity,
-                    yaw: (s, instance.origin[3]),
-                    ducked: ghost.pose.ducked,
-                    carry: ghost.gear & 1 != 0,
-                    grounded: None,
-                    bank: None,
-                },
-                t,
-                Some(surf),
-            )
-        });
         self.final_pose
     }
 }

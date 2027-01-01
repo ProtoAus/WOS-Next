@@ -281,22 +281,35 @@ fn contacts_from_real_sweeps_emit_only_for_visible_sliding_riders() {
                     .iter()
                     .all(|v| v.pos.into_iter().all(f32::is_finite))
             );
+            // Count the bright cores, not the variable number of streaks
+            // sharing the same render budget in a two- or three-point skid.
+            if count == 1 && !scene.effects.is_empty() {
+                let cores = scene
+                    .effects
+                    .chunks_exact(6)
+                    .filter(|quad| quad[0].colour == [1., 1., 0.84])
+                    .count();
+                let boots = if g.pose.ducked { 2 } else { 1 };
+                assert_eq!(cores, boots + usize::from(g.gear & 1 == 0));
+            }
             scene.effects.len() / 6
         };
         let sparks = draw(ghost, -240., 1);
         assert!(
-            (6..=9).contains(&sparks),
-            "standing heel: {sparks} quads on side {side}"
+            (13..=16).contains(&sparks),
+            "standing heel and hand: {sparks} quads on side {side}"
         );
         ghost.pose.ducked = true;
         assert!(
             (13..=16).contains(&draw(ghost, -240., 1)),
-            "ducked heel and hand: {side}"
+            "ducked heels and hand: {side}"
         );
         assert!(draw(ghost, -240., 31) <= 8 * 16);
         assert_eq!(draw(ghost, 200., 1), 0);
         assert_eq!(draw(ghost, -1500., 1), 0);
         ghost.gear = 1;
+        assert!((13..=16).contains(&draw(ghost, -240., 1)));
+        ghost.pose.ducked = false;
         assert!((6..=9).contains(&draw(ghost, -240., 1)));
         ghost.velocity = ZERO;
         assert_eq!(draw(ghost, -240., 1), 0);

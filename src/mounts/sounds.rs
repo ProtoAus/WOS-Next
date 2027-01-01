@@ -32,15 +32,15 @@ const EFFECTS: [&str; 8] = [
     "sound/physics/concrete/concrete_impact_soft1.wav",
     "sound/physics/metal/metal_solid_impact_soft1.wav",
     "sound/physics/wood/wood_plank_impact_soft1.wav",
-    "sound/physics/nearmiss/whoosh_large1.wav",
     "sound/physics/concrete/concrete_scrape_smooth_loop1.wav",
     "sound/physics/metal/metal_box_scrape_smooth_loop1.wav",
     "sound/physics/wood/wood_plank_scrape_smooth_loop1.wav",
     "sound/ambient/wind/wind_tunnel1.wav",
+    "sound/ambient/levels/canals/windmill_wind_loop1.wav",
 ];
 pub(crate) const STEPS: usize = FAMILIES.len() * 4;
-pub(crate) const WHOOSH: usize = STEPS + 3;
-pub(crate) const SCRAPE: usize = WHOOSH + 1;
+pub(crate) const SCRAPE: usize = STEPS + 3;
+pub(crate) const STRAFE: usize = SCRAPE + 3;
 pub(crate) const COUNT: usize = STEPS + EFFECTS.len();
 pub(crate) const AIR: usize = COUNT - 1;
 

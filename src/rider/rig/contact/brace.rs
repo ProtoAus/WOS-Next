@@ -11,7 +11,7 @@ pub(super) fn upper(p: &mut Pose, frame: Joint, side: f32, weight: f32, c: &Cont
     // Fold across the bank and twist the uphill shoulder back. Keep the
     // two-handed grip and its elbow planes together as a rigid group.
     let [x, _, z] = frame.rotate(Z);
-    let bank = 1.48 + 0.65 * (0.6 - z) + 0.06 * side * c.side;
+    let bank = 1.48 + 0.65 * (0.6 - z) + 0.06 * side * c.side - 0.10 * c.upright;
     let pitch = (0.54 - x * (1.1 - 0.73 * side.abs()) - 0.08 * (c.vertical / 300.).clamp(-1., 1.))
         .min(1.05);
     let twist = if c.carry { -0.52 } else { side * 0.38 };
@@ -22,17 +22,7 @@ pub(super) fn upper(p: &mut Pose, frame: Joint, side: f32, weight: f32, c: &Cont
         ),
         [0.; 3],
     );
-    // The low carve folds over the ramp to brace a hand. In the standing
-    // carve the spine stays mostly vertical and the arms counterbalance.
-    let tall = product(
-        towards(Joint::default().q, frame.q, 0.38),
-        product(turn(Y, 0.14), turn(Z, 0.26 * side)),
-    );
-    let chest = towards(
-        p[7].q,
-        towards(product(frame.q, torso.q), tall, c.upright),
-        weight,
-    );
+    let chest = towards(p[7].q, product(frame.q, torso.q), weight);
     let delta = product(chest, p[7].inverse().q);
     let at = p[7].pos();
     let end = if c.carry { p.len() } else { 9 };
@@ -47,23 +37,19 @@ pub(super) fn upper(p: &mut Pose, frame: Joint, side: f32, weight: f32, c: &Cont
         let socket = [0., sign * 11.4, 13.];
         let brace = (sign * side).max(0.);
         let balance = (-sign * side).max(0.);
-        // At full plant the shoulder is 20 + 4 above the plane plus its
-        // rotated socket height. The knuckle cap is five below the wrist.
-        let drop = SEAT_HEIGHT + 4. + torso.rotate(socket)[2] + KNUCKLE[2];
-        // Keep a little daylight as the hand releases. These three wrist
-        // offsets (brace, neutral, balance) are all inside the 22-unit reach.
-        let lower = (drop - 3. * (1. - brace)).min(13.);
-        let low = [
-            5. - 20.5 * brace + 8. * balance,
+        // Standing changes the shoulder height, not the knuckle's gap to
+        // the face. Spend the remaining reach trailing the glove behind.
+        let drop = seat_height(c.upright) + 4. + torso.rotate(socket)[2] + KNUCKLE[2];
+        let lower = (drop - 3. * (1. - brace)).min(13. + 6. * c.upright);
+        let mut reach = [
+            5. - (20.5 - 5. * c.upright) * brace + 8. * balance,
             sign * (14. - 7. * brace + balance),
             -lower + 15. * balance,
         ];
-        let high = [
-            8. - 17. * brace,
-            sign * (14. + 2. * balance),
-            -10. + 6. * balance,
-        ];
-        let reach = add(low, scale(sub(high, low), c.upright));
+        let radius = (21.8f32.powi(2) - reach[2].powi(2)).max(0.).sqrt();
+        let scale = radius / reach[0].hypot(reach[1]).max(radius);
+        reach[0] *= scale;
+        reach[1] *= scale;
         // Solve in the support frame, then blend rotations and reconnect
         // along each link. Neither hand teleports when the loaded side swaps.
         let animated = [p[root].q, p[root + 1].q, p[root + 2].q];
@@ -104,22 +90,19 @@ pub(super) fn scrape(
     {
         return None;
     }
-    let (ankle, wrist) = if side > 0. { (3, 13) } else { (6, 16) };
+    let (ankle, other, wrist) = if side > 0. { (3, 6, 13) } else { (6, 3, 16) };
     let planted = |v| (dot(v, n) - d).abs() < 0.1;
     // Out-of-range probes were clamped for posing, not for contact effects.
-    if c.feet.iter().flatten().any(|plane| !planted(plane.point))
-        || [3, 6]
-            .into_iter()
-            .any(|i| !planted(p[i].transform([0., 0., -4.])))
-    {
+    if c.feet.iter().flatten().any(|plane| !planted(plane.point)) {
         return None;
     }
     let mirror = |[x, y, z]: V| [x, side.signum() * y, z];
     let boot = p[ankle].transform(mirror(HEEL));
     let knuckle = p[wrist].transform(mirror(KNUCKLE));
+    let second = p[other].transform([HEEL[0], -side.signum() * HEEL[1], HEEL[2]]);
     planted(boot).then_some(Scrape {
-        hand: (!c.carry && c.upright < 0.001 && n[1].abs() >= BRACE_SIDE && planted(knuckle))
-            .then_some(knuckle),
+        second_boot: (c.upright == 0. && planted(second)).then_some(second),
+        hand: (!c.carry && side.abs() == 1. && planted(knuckle)).then_some(knuckle),
         boot,
         normal: n,
     })

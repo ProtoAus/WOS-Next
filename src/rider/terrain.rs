@@ -64,7 +64,10 @@ pub fn demonstrate(p: &mut Pose, surface: usize, t: f32, carry: bool, ducked: bo
             c.air = (u.min(1. - u) * 7.).clamp(0., 1.);
             c.ground = 1. - c.air;
             c.vertical = (0.5 - u) * 900.;
-            c.side = 0.42;
+            // Show both strafe directions in a single, scrubbable jump.
+            c.strafe = (std::f32::consts::TAU * u).sin();
+            c.side = -c.strafe * 0.42;
+            c.orbit = 4. * (1. - (std::f32::consts::TAU * u).cos());
             c.landing = if (1.0..1.32).contains(&u) {
                 ((u - 1.) / 0.32 * std::f32::consts::PI).sin()
             } else {
@@ -104,6 +107,9 @@ pub struct Tracker {
     last_facing: (f32, f32),
     planes: [Option<Plane>; 2], // world-space samples, reprojected between probes
     state: Contact,
+    stride: super::rig::stride::Stride,
+    reverse: bool,
+    leading: f32,
     airborne: f32,
     impact: f32,
     falling: f32,
@@ -149,6 +155,8 @@ pub(super) struct Step {
     pub feet: V,
     pub yaw: (f32, f32),
     pub velocity: V,
+    /// Right-positive local command. Ghosts have travel, not key data.
+    pub strafe: Option<f32>,
     pub carry: bool,
     pub ducked: bool,
     pub grounded: Option<bool>,
@@ -172,6 +180,21 @@ impl Tracker {
         let feet = step.feet;
         let [x, y, vz] = step.velocity;
         let speed = x * x + y * y;
+        let ground = step.grounded.unwrap_or_else(|| {
+            if first || surf.is_none() {
+                speed < 345. * 345. && vz.abs() < 105.
+            } else {
+                self.state.ground > 0.5
+            }
+        });
+        self.stride.step(
+            pose,
+            feet,
+            s.atan2(c).to_degrees(),
+            ground && step.bank.is_none(),
+            t,
+            step.carry,
+        );
         let moved = add(feet, scale(self.last_root, -1.));
         if step.bank.is_some() || step.grounded == Some(false) {
             self.next = t;
@@ -202,6 +225,10 @@ impl Tracker {
         });
         if let Some(bank) = step.bank {
             samples = [Some(bank); 2];
+            // A local plane is exact and already in the current look frame.
+            // Smoothing it against last frame's yaw can push the free leg
+            // into the bank. Blend the posture, not the mover's support.
+            self.state.feet = samples;
         }
         let mut ramp = 0f32;
         let mut supported = false;
@@ -215,14 +242,14 @@ impl Tracker {
             // speed; ascending along it is not a jump.
             supported |= dot(local(step.velocity), p.normal) < 140.;
         }
-        if let Some(grounded) = step.grounded {
-            supported = grounded || step.bank.is_some();
+        if step.grounded.is_some() || surf.is_none() {
+            supported = ground || step.bank.is_some();
         }
         self.state.carry = step.carry;
         let goal = if step.ducked { 0. } else { 1. };
         self.state.upright +=
             (goal - self.state.upright) * if first { 1. } else { 1. - (-21. * dt).exp() };
-        if (goal - self.state.upright).abs() < 0.001 {
+        if (goal - self.state.upright).abs() < 0.01 {
             self.state.upright = goal;
         }
         let marks = self.update(
@@ -230,7 +257,12 @@ impl Tracker {
             samples,
             supported,
             ramp,
-            [c * y - s * x, vz],
+            [
+                c * y - s * x,
+                vz,
+                step.strafe
+                    .unwrap_or_else(|| (s * x - c * y) / speed.sqrt().max(160.)),
+            ],
             if first { 0. } else { dt },
         )?;
         // The pose eases off a seam. Hot metal must not continue throwing
@@ -246,6 +278,7 @@ impl Tracker {
             return None;
         }
         Some(contact::Scrape {
+            second_boot: marks.second_boot.filter(|&v| on_face(v)),
             hand: marks.hand.filter(|&v| on_face(v)),
             ..marks
         })
@@ -257,7 +290,7 @@ impl Tracker {
         samples: [Option<Plane>; 2],
         supported: bool,
         ramp: f32,
-        [side, vz]: [f32; 2],
+        [side, vz, strafe]: V,
         dt: f32,
     ) -> Option<contact::Scrape> {
         let mix = if dt == 0. { 1. } else { 1. - (-16. * dt).exp() };
@@ -311,10 +344,41 @@ impl Tracker {
             state.ramp = 0.;
         }
         state.ramp = state.ramp.min(1. - state.air);
+        if state.ramp == 0. {
+            state.brace = None;
+        } else if supported && ramp > 0. {
+            // Keep the same hand through near head-on jitter. Transfer
+            // the load only on a real side change.
+            let lateral = -0.5 * samples.iter().flatten().map(|p| p.normal[1]).sum::<f32>();
+            if state.brace.is_none() || lateral.abs() > 0.12 {
+                self.leading = if lateral < 0. { -1. } else { 1. };
+            }
+            let hand = state.brace.get_or_insert(self.leading);
+            *hand += (self.leading - *hand).clamp(-12. * dt, 12. * dt);
+        }
         state.ground = 1. - state.air - state.ramp;
         state.vertical += (vz - state.vertical) * mix;
         state.side += (side / 550. - state.side) * mix;
         state.side = state.side.clamp(-1., 1.);
+        if state.air > 0. {
+            // Change angular speed, never phase, on A/D reversal. Ignore
+            // stick noise at centre but keep a gentle orbit with no input.
+            let input = strafe.clamp(-1., 1.);
+            let follow = if dt == 0. {
+                1.
+            } else {
+                1. - (-12.43 * dt).exp()
+            };
+            state.strafe += (input - state.strafe) * follow;
+            if state.strafe.abs() > 0.07 {
+                self.reverse = state.strafe < 0.;
+            }
+            let rate = 3.4 + 7.5 * state.strafe.abs();
+            let angle = dt * if self.reverse { -rate } else { rate };
+            state.orbit = (state.orbit + angle).rem_euclid(std::f32::consts::TAU);
+        } else {
+            state.strafe = 0.;
+        }
         state.landing += (self.impact - state.landing) * mix;
         self.impact *= (-11. * dt).exp();
         if state.landing < 0.001 {
@@ -355,7 +419,7 @@ mod tests {
                 [Some(plane); 2],
                 true,
                 ramp,
-                [0., 0.],
+                [0.; 3],
                 1. / 120.,
             )
         };
@@ -373,7 +437,7 @@ mod tests {
         let mut track = Tracker::default();
         for dt in [0., 0.008, 0.008, 0.008, 0.008] {
             let mut p = rig::sample([0.; 3]);
-            track.update(&mut p, [None; 2], false, 0., [0., 0.], dt);
+            track.update(&mut p, [None; 2], false, 0., [0.; 3], dt);
             assert_eq!(track.state.air, 1.);
         }
     }
@@ -393,6 +457,7 @@ mod tests {
                     feet: [0.; 3],
                     yaw: (0., 1.),
                     velocity: [450., 0., 0.],
+                    strafe: None,
                     carry: false,
                     ducked: i >= 80,
                     grounded: Some(false),
@@ -426,6 +491,135 @@ mod tests {
     }
 
     #[test]
+    fn turning_on_a_bank_only_marks_the_second_heel_when_ducked() {
+        for side in [1., -1.] {
+            let mut track = Tracker::default();
+            for i in 0..=150 {
+                // Turn on a stationary world plane. Its rider-space normal
+                // rotates every frame and must not lag behind the mesh.
+                let t = i as f32 / 120.;
+                let (s, c) = (0.7 * (10. * t).sin()).sin_cos();
+                let normal = [-s * side * 0.8, -c * side * 0.8, 0.6];
+                let face = Plane {
+                    normal,
+                    point: scale(normal, -12.8),
+                };
+                let mut pose = rig::sample([0.; 3]);
+                let ducked = (40..100).contains(&i);
+                let marks = track
+                    .conform(
+                        &mut pose,
+                        Step {
+                            feet: [0.; 3],
+                            yaw: (s, c),
+                            velocity: [450., 0., 0.],
+                            strafe: None,
+                            carry: false,
+                            ducked,
+                            grounded: Some(false),
+                            bank: Some(face),
+                        },
+                        t,
+                        None,
+                    )
+                    .unwrap();
+                let (loaded, free) = if side > 0. { (3, 6) } else { (6, 3) };
+                let gap = |v| dot(v, normal) + 12.8;
+                assert!(gap(marks.hand.unwrap()).abs() < 0.001);
+                assert!((gap(pose[loaded].pos()) - 4.).abs() < 0.001);
+                let clearance = gap(pose[free].pos()) - 4.;
+                if !ducked {
+                    assert!(clearance > 1. && marks.second_boot.is_none());
+                } else if i >= 75 {
+                    assert!(clearance.abs() < 0.001);
+                    assert!(gap(marks.second_boot.unwrap()).abs() < 0.001);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_head_on_run_keeps_the_same_glove_and_boot_until_the_bank_changes() {
+        for direction in [1., -1.] {
+            let mut track = Tracker::default();
+            for k in 0..72 {
+                let y: f32 = if k >= 30 {
+                    0.8
+                } else if k % 2 != 0 {
+                    0.025
+                } else {
+                    -0.025
+                };
+                let normal = [direction * (0.75 - y * y).sqrt(), y, 0.5];
+                let plane = Plane {
+                    point: scale(normal, -12.),
+                    normal,
+                };
+                let mut pose = rig::sample([0.; 3]);
+                let dt = if k == 0 { 0. } else { 1. / 120. };
+                let marks = track.update(&mut pose, [Some(plane); 2], true, 1., [0.; 3], dt);
+                if k < 30 || k > 60 {
+                    let marks = marks.unwrap();
+                    assert!(marks.hand.is_some(), "{direction}, {k}");
+                    let loaded = if k < 30 { 3 } else { 6 };
+                    let d = add(marks.boot, scale(pose[loaded].pos(), -1.));
+                    assert!(dot(d, d) < 64.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn balance_reverses_continuously_on_input_even_at_constant_velocity() {
+        use std::f32::consts::{PI, TAU};
+        let mut track = Tracker::default();
+        let rest = rig::sample([0.; 3]);
+        let mut previous = rest;
+        let mut min = [f32::MAX; 3];
+        let mut max = [f32::MIN; 3];
+        for i in 0..=192 {
+            let mut pose = rest;
+            let phase = track.state.orbit;
+            let side = if i < 96 { -1. } else { 1. };
+            track.conform(
+                &mut pose,
+                Step {
+                    feet: [i as f32 * 2., 0., 50.],
+                    yaw: (0., 1.),
+                    velocity: [240., 0., 0.],
+                    strafe: Some(side),
+                    carry: false,
+                    ducked: false,
+                    grounded: Some(false),
+                    bank: None,
+                },
+                i as f32 / 120.,
+                None,
+            );
+            let angle = (track.state.orbit - phase + PI).rem_euclid(TAU) - PI;
+            if i > 0 {
+                assert!(angle.abs() < 0.092);
+                if !(96..136).contains(&i) {
+                    assert!(angle * side > 0.08);
+                }
+                for j in [13, 16] {
+                    let d = add(pose[j].pos(), scale(previous[j].pos(), -1.));
+                    assert!(dot(d, d) < 4., "wrist popped at {i}: {d:?}");
+                }
+            }
+            if i < 96 {
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(pose[13].p[axis]);
+                    max[axis] = max[axis].max(pose[13].p[axis]);
+                }
+            }
+            previous = pose;
+        }
+        // Fore/aft as well as up/down, not just a bank or a static spread.
+        assert!(max[0] - min[0] > 6. && max[2] - min[2] > 4.);
+    }
+
+    #[test]
     fn no_launch_at_a_seam_and_one_compression_per_landing() {
         let mut track = Tracker::default();
         let mut tick = |ground: bool, v| {
@@ -435,7 +629,7 @@ mod tests {
                 [ground.then_some(floor(0.)); 2],
                 ground,
                 0.,
-                [0., v],
+                [0., v, 0.],
                 1. / 120.,
             );
             (track.state.air, track.state.landing)
