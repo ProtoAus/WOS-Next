@@ -4,6 +4,7 @@
 //! checked independently by the desktop before committing a map transition.
 pub mod auto;
 mod directory;
+mod linked;
 use crate::console::browser::Join;
 use crate::{console::Console, play::Game, scene::V};
 use directory::Directory;
@@ -165,6 +166,7 @@ impl Backoff {
 
 pub struct Room {
     invitation: PathBuf,
+    login: Option<linked::Login>,
     guest: surf_rooms::GuestSession,
     scope: Scope,
     client: Option<Client>,
@@ -179,8 +181,22 @@ pub struct Room {
     directory: Option<Directory>,
 }
 impl Room {
+    pub fn automatic(dir: &str) -> Self {
+        let mut room = Self::new(dir, Scope::Internet, true);
+        let mut login = linked::Login::default();
+        login.start(room.invitation.clone());
+        room.login = Some(login);
+        room.join_requested = true;
+        room
+    }
     pub fn open(dir: &str, scope: Scope, directory: bool) -> Self {
-        let mut room = Self {
+        let mut room = Self::new(dir, scope, directory);
+        room.connect(Instant::now());
+        room
+    }
+    fn new(dir: &str, scope: Scope, directory: bool) -> Self {
+        Self {
+            login: None,
             directory: directory.then(|| Directory::new(dir)),
             invitation: dir.into(),
             guest: Default::default(),
@@ -194,9 +210,7 @@ impl Room {
             hidden: false,
             epoch: 0,
             notice: None,
-        };
-        room.connect(Instant::now());
-        room
+        }
     }
     fn leave(&mut self) {
         if let Some(mut old) = self.client.take() {
@@ -218,7 +232,11 @@ impl Room {
         self.retry_at = now + Duration::from_secs(1);
         self.backoff.due = None;
         self.client = if self.directory.is_some() {
-            Client::resume_directory(&self.invitation, env!("COURSE_ID"), self.scope, &self.guest)
+            let seat = self
+                .login
+                .as_ref()
+                .map_or(self.invitation.as_path(), |l| l.path(&self.invitation));
+            Client::resume_directory(seat, env!("COURSE_ID"), self.scope, &self.guest)
         } else {
             Client::connect_in(&self.invitation, env!("COURSE_ID"), self.scope)
         }
@@ -297,6 +315,9 @@ impl Room {
         while let Some(action) = c.room_actions.pop_front() {
             let warning = match action {
                 Action::Leave => {
+                    if let Some(login) = &mut self.login {
+                        login.cancel();
+                    }
                     self.leave();
                     continue;
                 }
@@ -307,6 +328,11 @@ impl Room {
                         .is_none_or(|p| p.status() == Status::Offline) =>
                 {
                     self.leave();
+                    if let Some(login) = &mut self.login
+                        && !login.pending()
+                    {
+                        login.start(self.invitation.clone());
+                    }
                     self.join_requested = true;
                     "Rejoining room..."
                 }
@@ -344,9 +370,11 @@ impl Room {
             };
             self.notice = Some((now, warning));
         }
+        self.identity(c);
         // A quick leave/join must neither block the game nor start two workers
         // using the same ticket. A second leave cancels even a pending join.
         if self.join_requested
+            && !self.login.as_ref().is_some_and(linked::Login::pending)
             && now >= self.retry_at
             && self.closing.as_ref().is_none_or(|t| t.is_finished())
         {
@@ -403,6 +431,48 @@ impl Room {
         c.can_chat = client.status() == Status::Online && !game.watching();
         if !c.can_chat {
             c.room_draft = None;
+        }
+    }
+    fn identity(&mut self, console: &mut Console) {
+        let Some(login) = &mut self.login else {
+            return;
+        };
+        let mut switch = false;
+        if let Some(b) = console.browser.as_mut() {
+            // F5 can retry an unavailable account, but must never rejoin after
+            // Leave. Do not disrupt a guest until a matching seat is available.
+            if std::mem::take(&mut b.account.refresh_seat)
+                && self
+                    .client
+                    .as_ref()
+                    .is_some_and(|c| c.status() != Status::Offline)
+                && !login.private()
+                && !login.pending()
+            {
+                login.start(self.invitation.clone());
+            }
+        }
+        if login.poll() && login.private() && self.client.is_some() {
+            switch = true;
+        }
+        if let Some(b) = console.browser.as_mut() {
+            let status = match self.client.as_ref() {
+                Some(client) if client.status() == Status::Offline => {
+                    "Disconnected · F6 to reconnect"
+                }
+                Some(client) if client.status() == Status::Online && login.private() && !switch => {
+                    client.name().unwrap_or("Connected")
+                }
+                _ => login.note,
+            };
+            if b.account.multiplayer != status {
+                status.clone_into(&mut b.account.multiplayer);
+                b.changed();
+            }
+        }
+        if switch {
+            self.leave();
+            self.join_requested = true;
         }
     }
     pub fn directory(&self) -> bool {

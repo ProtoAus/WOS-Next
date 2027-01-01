@@ -50,7 +50,11 @@ impl Ui {
                 "Steam account"
             },
         );
-        let indicator = if linked {
+        let online;
+        let indicator = if linked && !a.multiplayer.is_empty() {
+            online = format!("Steam linked  /  {}", a.multiplayer);
+            &online
+        } else if linked {
             "Steam linked"
         } else if a.busy() {
             "Connecting"
@@ -59,7 +63,7 @@ impl Ui {
         };
         let tint = if linked { MINT } else { ICE };
         let span = self.width(14. * s, indicator) + 38. * s;
-        if w > 460. * s {
+        if w > 275. * s + span {
             self.rect(
                 right - span,
                 y + 22. * s,
@@ -108,7 +112,7 @@ impl Ui {
                 (HOVER, INK)
             };
             self.rect(bx, by, bw, bh, 7. * s, fill);
-            let caption = ["Link Steam", "Refresh", "Use relay", "Back"][i];
+            let caption = ["Link Steam", "Refresh", "", "Back"][i];
             let px = (15. * s).min(bw * 0.8 * 15. / self.width(15., caption));
             self.text(bx + bw * 0.5, mid(r, px), px, ink, caption, false, true);
         }

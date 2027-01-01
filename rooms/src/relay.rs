@@ -7,10 +7,10 @@ use super::{
 use super::{CAPACITY, Result, Scope, transport, wire::*};
 use quinn::{Connection, Endpoint, RecvStream, SendStream, rustls::pki_types::PrivatePkcs8KeyDer};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     net::{Ipv4Addr, SocketAddr},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -20,9 +20,32 @@ use tokio::{
     time::timeout,
 };
 
+mod linked;
+
+// Static invitations and guest sessions have fixed, reserved names. A linked
+// ticket and its display name may both change between connections.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Identity {
+    Named(String),
+    Linked([u8; 12]),
+}
+#[derive(Clone)]
+struct Member {
+    identity: Identity,
+    name: String,
+}
+impl Member {
+    fn named(name: String) -> Self {
+        Self {
+            identity: Identity::Named(name.clone()),
+            name,
+        }
+    }
+}
+
 struct Peer {
     id: u32,
-    name: String,
+    member: Member,
     conn: Connection,
     control: mpsc::Sender<Message>,
     activity: Activity,
@@ -42,7 +65,10 @@ struct Room {
     invites: Vec<([u8; 32], String)>,
     guests: Option<Guests>,
     peers: Vec<Peer>,
-    muted: HashSet<String>,
+    linked_socket: Option<PathBuf>,
+    linked_names: HashMap<[u8; 12], String>,
+    muted: HashSet<Identity>,
+    banned: HashSet<Identity>,
     generation: u32,
     capacity: usize,
     directory: bool,
@@ -54,16 +80,12 @@ type Shared = Arc<Mutex<Room>>;
 // random session prefix keeps a previous mute from targeting a new player.
 struct Guests {
     prefix: String,
-    keys: std::collections::HashMap<[u8; 32], String>,
-    banned: HashSet<String>,
+    keys: HashMap<[u8; 32], String>,
     joins: Rate,
 }
 impl Guests {
     fn admit(&mut self, token: [u8; 32]) -> Result<String> {
         if let Some(name) = self.keys.get(&token) {
-            if self.banned.contains(name) {
-                return Err("removed".into());
-            }
             return Ok(name.clone());
         }
         if self.keys.len() >= 4096 || !self.joins.take(Instant::now()) {
@@ -74,37 +96,80 @@ impl Guests {
         Ok(name)
     }
 }
-impl Room {
-    fn join(
-        &mut self,
-        guest: bool,
-        token: [u8; 32],
-        conn: Connection,
-        control: mpsc::Sender<Message>,
-    ) -> Result<Option<u32>> {
-        if guest
-            && self.peers.len() >= self.capacity
-            && !self
+async fn authenticate(room: &Shared, prefix: &[u8], token: [u8; 32]) -> Result<Member> {
+    let socket = {
+        let mut room = room.lock().unwrap();
+        if room.directory && prefix == directory::GUEST {
+            let full = room.peers.len() >= room.capacity;
+            let guests = room.guests.as_mut().ok_or("guests disabled")?;
+            if full && !guests.keys.contains_key(&token) {
+                return Err("room full".into());
+            }
+            return guests.admit(token).map(Member::named);
+        }
+        let protocol = if room.directory { DIRECTORY } else { PROTOCOL };
+        if prefix != protocol {
+            return Err("different course".into());
+        }
+        // Keep even banned static tickets local. A guest key replayed under
+        // the private prefix is not a candidate for linked admission either.
+        if let Some((_, name)) = room
+            .invites
+            .iter()
+            .find(|(key, _)| bool::from(key.ct_eq(&token)))
+        {
+            return Ok(Member::named(name.clone()));
+        }
+        if !room.directory
+            || room
                 .guests
                 .as_ref()
                 .is_some_and(|g| g.keys.contains_key(&token))
         {
-            return Err("room full".into());
+            return Err("no invitation".into());
         }
-        let name = if guest {
-            self.guests
-                .as_mut()
-                .ok_or("guests disabled")?
-                .admit(token)?
-        } else {
-            self.invites
-                .iter()
-                .find(|(key, _)| bool::from(key.ct_eq(&token)))
-                .map(|(_, name)| name.clone())
-                .ok_or("no invitation")?
-        };
-        if self.peers.iter().any(|p| p.name == name) {
+        room.linked_socket.clone().ok_or("no invitation")?
+    };
+    linked::resolve(&socket, &token)
+        .await
+        .ok_or_else(|| "no invitation".into())
+}
+
+impl Room {
+    fn set_linked_socket(&mut self, scope: Scope, socket: &Path) -> Result<()> {
+        if !cfg!(unix) || scope != Scope::Internet || !self.directory || !socket.is_absolute() {
+            return Err(
+                "linked access requires an Internet directory and absolute Unix socket path".into(),
+            );
+        }
+        self.linked_socket = Some(socket.to_owned());
+        Ok(())
+    }
+    // Recheck moderation, conflicts and capacity together after any socket IO
+    // or reconnect delay. Never reserve an alias for a failed admission.
+    fn reserve(&mut self, member: &Member) -> Result<Option<u32>> {
+        if self.banned.contains(&member.identity) {
+            return Err("removed".into());
+        }
+        if self
+            .peers
+            .iter()
+            .any(|p| p.member.identity == member.identity)
+        {
             return Ok(None);
+        }
+        if let Identity::Linked(handle) = &member.identity
+            && (self
+                .invites
+                .iter()
+                .any(|(_, n)| n.eq_ignore_ascii_case(&member.name))
+                || self
+                    .linked_names
+                    .iter()
+                    .any(|(h, n)| h != handle && n.eq_ignore_ascii_case(&member.name))
+                || (self.linked_names.len() >= 4096 && !self.linked_names.contains_key(handle)))
+        {
+            return Err("no invitation".into());
         }
         let slot = (0..self.capacity)
             .find(|s| self.peers.iter().all(|p| p.id as usize % CAPACITY != *s))
@@ -113,10 +178,23 @@ impl Room {
             .generation
             .checked_add(CAPACITY as u32)
             .ok_or("room exhausted")?;
-        let id = self.generation + slot as u32;
+        if let Identity::Linked(handle) = &member.identity {
+            self.linked_names.insert(*handle, member.name.clone());
+        }
+        Ok(Some(self.generation + slot as u32))
+    }
+    fn join(
+        &mut self,
+        member: Member,
+        conn: Connection,
+        control: mpsc::Sender<Message>,
+    ) -> Result<Option<u32>> {
+        let Some(id) = self.reserve(&member)? else {
+            return Ok(None);
+        };
         let client = Peer {
             id,
-            name: name.clone(),
+            member,
             conn,
             control,
             activity: Activity::default(),
@@ -124,13 +202,13 @@ impl Room {
             pending: false,
             far_sent: None,
         };
-        client.send(Message(WELCOME, id, name.clone()));
+        client.send(Message(WELCOME, id, client.member.name.clone()));
         for other in &self.peers {
-            client.send(Message(JOIN, other.id, other.name.clone()));
+            client.send(Message(JOIN, other.id, other.member.name.clone()));
             if other.activity.epoch != 0 {
                 client.send(Message(ACTIVITY, other.id, other.activity.encode()))
             }
-            other.send(Message(JOIN, id, name.clone()));
+            other.send(Message(JOIN, id, client.member.name.clone()));
         }
         self.peers.push(client);
         Ok(Some(id))
@@ -142,30 +220,32 @@ impl Room {
         }
     }
     fn admin(&mut self, action: &str, name: &str) {
-        let guest = self
+        let identity = if let Some((handle, _)) = self.linked_names.iter().find(|(_, n)| *n == name)
+        {
+            Identity::Linked(*handle)
+        } else if self
             .guests
-            .as_mut()
-            .filter(|g| g.keys.values().any(|n| n == name));
-        if guest.is_none() && !self.invites.iter().any(|(_, n)| n == name) {
+            .as_ref()
+            .is_some_and(|g| g.keys.values().any(|n| n == name))
+            || self.invites.iter().any(|(_, n)| n == name)
+        {
+            Identity::Named(name.into())
+        } else {
             return;
-        }
+        };
         match action {
             "mute" => {
-                self.muted.insert(name.to_owned());
+                self.muted.insert(identity);
             }
             "unmute" => {
-                self.muted.remove(name);
+                self.muted.remove(&identity);
             }
             "kick" | "ban" => {
-                if action == "ban" {
-                    if let Some(guest) = guest {
-                        guest.banned.insert(name.into());
-                    } else {
-                        self.invites.retain(|(_, n)| n != name);
-                    }
-                }
-                if let Some(p) = self.peers.iter().find(|p| p.name == name) {
+                if let Some(p) = self.peers.iter().find(|p| p.member.identity == identity) {
                     p.conn.close(1u32.into(), b"removed");
+                }
+                if action == "ban" {
+                    self.banned.insert(identity);
                 }
             }
             _ => (),
@@ -245,7 +325,7 @@ async fn texts(room: &Shared, id: u32, mut rx: RecvStream) -> Result<()> {
             return Err("unexpected control".into());
         }
         let from = room.peers.iter().find(|p| p.id == id).ok_or("left")?;
-        if room.muted.contains(&from.name) || !chat.take(now) {
+        if room.muted.contains(&from.member.identity) || !chat.take(now) {
             from.send(Message(NOTICE, 0, "Chat paused".into()));
             continue;
         }
@@ -323,7 +403,7 @@ async fn session(
     course: [u8; 16],
     handshake: Option<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<()> {
-    let (conn, tx, rx, token, guest) = timeout(Duration::from_secs(4), async {
+    let (conn, tx, rx, member) = timeout(Duration::from_secs(4), async {
         let conn = incoming.await?;
         let (tx, mut rx) = conn.accept_bi().await?;
         let mut prefix = [0; PROTOCOL.len()];
@@ -332,23 +412,18 @@ async fn session(
         rx.read_exact(&mut prefix).await?;
         rx.read_exact(&mut version).await?;
         rx.read_exact(&mut key).await?;
-        let protocol = if room.lock().unwrap().directory {
-            DIRECTORY
-        } else {
-            PROTOCOL
-        };
-        let guest = &prefix == directory::GUEST && room.lock().unwrap().guests.is_some();
-        if (!guest && prefix != protocol) || version != course {
+        if version != course {
             return Err("different course".into());
         }
-        Result::Ok((conn, tx, rx, key, guest))
+        let member = authenticate(&room, &prefix, key).await?;
+        Result::Ok((conn, tx, rx, member))
     })
     .await??;
     let (send, queue) = mpsc::channel(128);
     let first = room
         .lock()
         .unwrap()
-        .join(guest, token, conn.clone(), send.clone())?;
+        .join(member.clone(), conn.clone(), send.clone())?;
     let id = if let Some(id) = first {
         id
     } else {
@@ -360,7 +435,7 @@ async fn session(
         }
         room.lock()
             .unwrap()
-            .join(guest, token, conn.clone(), send)?
+            .join(member, conn.clone(), send)?
             .ok_or("already present")?
     };
     drop(handshake);
@@ -482,6 +557,14 @@ impl Relay {
         self.room.lock().unwrap().directory = true;
         self
     }
+    /// Trust only a host-configured inbox socket, never a client profile.
+    pub fn allow_linked(self, socket: &Path) -> Result<Self> {
+        self.room
+            .lock()
+            .unwrap()
+            .set_linked_socket(self.scope, socket)?;
+        Ok(self)
+    }
     /// Opt in at server startup only. Never infer this from a client packet.
     pub fn allow_guests(self) -> Result<Self> {
         let mut room = self.room.lock().unwrap();
@@ -502,7 +585,6 @@ impl Relay {
         room.guests = Some(Guests {
             prefix: format!("Guest{:02x}{:02x}{:02x}-", salt[0], salt[1], salt[2]),
             keys: Default::default(),
-            banned: Default::default(),
             joins: Rate::new(2., 32.),
         });
         drop(room);

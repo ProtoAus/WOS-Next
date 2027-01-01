@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Steam-linked multiplayer**: on supported Linux installations the lobby uses your linked account automatically. F11 shows your room identity and can retry with Refresh. Hosts can enable the local account resolver without changing WSR6 or replacing existing guest profiles.
+
 - **Automatic submissions**: with a configured sender, timed local layouts can now submit clean and segmented bests for separate Next replay checks. Only exact builds enabled by the server are sent. No change to native course pins, original WOS rankings or TAS consent.
 
 - **Maps and times**: ordinary launches open the public catalogue when web support is built. Solo starts in Maps. Get & play supports Surf, Bhop and their editions, including local timers on zoned maps beyond the six verified courses. Tab preloads the original WOS ranked board, separate from your local times. `--offline` skips the network.

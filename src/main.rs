@@ -759,7 +759,17 @@ fn run() -> Result<()> {
         } else {
             "Room enabled: sharing poses and typed chat while connected. Type leave to disconnect."
         });
-        social::Room::open(dir, scope, directory)
+        // Only an ordinary default guest launch can upgrade itself. Explicit
+        // destinations, private tickets, diagnostic runs and LAN stay literal.
+        if !remember && !has("--factory") && directory && scope == surf_rooms::Scope::Internet
+            && std::env::var_os("WOS_ONLINE").is_none_or(|v| v.is_empty())
+            && std::path::Path::new(dir).join("guest").is_file()
+            && !std::path::Path::new(dir).join("ticket").try_exists().unwrap_or(true)
+            && std::path::Path::new("./sender").is_file() {
+            social::Room::automatic(dir)
+        } else {
+            social::Room::open(dir, scope, directory)
+        }
     });
     #[cfg(feature = "shadow")]
     if let Some(invitation) = shadow_dir {
