@@ -31,12 +31,23 @@ def check(send, game, log, keys, wait, words):
         time.sleep(.18)
         subprocess.run(['grim', log.parent / (name + '.png')], check=True)
 
+    keys(37)  # default K opens directly on Movement
+    capture('keys-first')
+    send(8, 3, words(stamp(), 0, (-10 * 256) & 0xffffffff))  # vertical axis up
+    send(8, 4)
+    capture('look')
+    click(1218, 401)  # sensitivity
+    keys(11, 52, 2, 3, 6, 28)  # 0.125, Enter
+    click(1218, 464)  # turn speed
+    keys(8, 3, 11, 52, 3, 6)  # 720.25, Apply without Enter
+    capture('number')
+    click(1256, 856)
     keys(1)
     time.sleep(.16)
     click(1196, 343)
     capture('binds')
     click(1088, 441)  # forward, alternate
-    keys(37)          # k
+    keys(37, 28)      # K, confirm moving it from Key bindings
     click(956, 472)   # back, primary
     keys(37)
     capture('conflict')
@@ -59,11 +70,12 @@ def check(send, game, log, keys, wait, words):
     # W is already the preferred primary; K needs no extra column metadata.
     if any(line.startswith('bindslot ') for line in lines):
         raise RuntimeError('redundant binding column saved')
-    for line in ('bind k "+forward"', 'bind w "+forward"', 'bind s "+back"'):
+    for line in ('bind k "+forward"', 'bind w "+forward"', 'bind s "+back"',
+                 'seta sensitivity "0.125"', 'seta cl_yawspeed "720.25"'):
         if lines.count(line) != 1:
             raise RuntimeError(f'expected one {line!r} in {cfg}')
     cfg.rename(log.parent / cfg.name)
     keys(41, 68)
     if game.wait(timeout=5) != 0:
         raise RuntimeError('abnormal close')
-    print('PASS mouse alternate, cancelled conflict, scrolling, original keys, persisted slot and F10')
+    print('PASS K, wheel up, exact values, alternate, cancelled conflict, scrolling, config and F10')

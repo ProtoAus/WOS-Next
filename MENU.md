@@ -115,6 +115,10 @@ For manual loopback games use `--lobby` instead of `--lan-lobby`. Use a separate
 - The fixed row uses **M** for Main, **1, 2, …** for individual stages, **B1, B2, …** for bonuses and **B2.3** for a staged bonus. Use Left/Right or wheel over a long strip. The separate live line lists current activity, not record holders. Click the source button to rotate WOS, CS:S and Momentum Clean. Scroll the board independently; `<` and `>` page through longer results.
 - F2 bindings, F3 HUD, F4 Rider, F10 quit. Tournaments is a navigation placeholder.
 
+## Key bindings
+
+Press **K** in play (default) or **F2** in the browser. The menu opens on movement keys. **Scroll up** or click the blue hint to reveal **Sensitivity** (mouse) and **Turn speed** (turn keys and buttons, in degrees per second). Drag a slider or click its number to type an exact value, including decimals. Enter accepts the number and Esc cancels the edit. **Apply** or **Ctrl+Enter** saves both settings and key changes.
+
 ## Story Mode and Events
 
 - **Story Mode** and **Events** open the original published WOS lists by default when public access is available. The selected mission shows its actual goals, earned medals, and the next target. A selected public profile adds ladder placement and, with public boards enabled, the clean map or bonus PB and placement. A map rank is not an event score. Use Left/Right for chapters and Up/Down or the wheel for missions.

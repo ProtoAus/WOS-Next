@@ -5,6 +5,12 @@ use super::{BINDS, Console, Event, pairs, picker::Rect};
 use std::collections::BTreeMap;
 #[cfg(test)]
 mod tests;
+mod tuning;
+pub use tuning::{Number, SETTINGS, Slider};
+
+// Each slider takes two key rows. Scroll the section as a unit so neither
+// control can be clipped or partially clickable at the top of the list.
+const TUNING_ROWS: usize = 2 * SETTINGS.len();
 
 pub const ROWS: &[(&str, &str)] = &[
     ("MOVEMENT", ""),
@@ -50,6 +56,9 @@ type Slots = [Option<String>; 3];
 pub enum Hit {
     #[default]
     None,
+    Hint,
+    Slider(usize),
+    Number(usize),
     Row(usize),
     Key(usize, usize),
     Scroll,
@@ -62,24 +71,34 @@ pub enum Hit {
 pub enum Mode {
     #[default]
     Browse,
+    Number(Number),
     Capture,
     Conflict(String),
     Defaults,
+}
+#[derive(Clone, Copy)]
+pub(super) enum Drag {
+    Scroll(f32),
+    Slider(usize),
 }
 #[derive(Default)]
 pub struct Bindings {
     pub open: bool,
     pub revision: u64,
     pub first: usize,
+    pub tuning: bool,
+    pub focus: Option<usize>,
+    pub values: [f32; SETTINGS.len()],
     pub row: usize,
     pub col: usize,
     pub hover: Hit,
     pub mode: Mode,
     pub slots: Vec<Slots>,
     pub note: String,
-    pub changed: bool,
+    original_values: [f32; SETTINGS.len()],
+    binds_changed: bool,
     from_picker: bool,
-    pub(super) drag: Option<f32>,
+    pub(super) drag: Option<Drag>,
     pub layout: Layout,
     draft: Binds,
 }
@@ -90,6 +109,9 @@ fn action(cmd: &str) -> Option<usize> {
 }
 
 impl Bindings {
+    pub fn changed(&self) -> bool {
+        self.binds_changed || self.original_values != self.values
+    }
     fn touch(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
@@ -138,7 +160,7 @@ impl Bindings {
                 }
                 self.draft.insert(k.clone(), ROWS[self.row].1.into());
             }
-            self.changed = true;
+            self.binds_changed = true;
         }
         self.slots[self.row][self.col] = key;
         self.browse();
@@ -178,8 +200,10 @@ impl Bindings {
                 // a factory key, which the confirmation explicitly mentions.
                 self.draft.retain(|_, cmd| action(cmd).is_none());
                 self.draft.extend(pairs(BINDS));
+                let defaults = pairs(super::VARS);
+                self.values = SETTINGS.map(|s| defaults[s.var].parse().unwrap());
                 self.populate(&BTreeMap::new());
-                self.changed = true;
+                self.binds_changed = true;
                 self.browse();
             }
             _ => (),
@@ -194,14 +218,39 @@ impl Bindings {
     pub(super) fn layout(&mut self, rect: Rect) {
         self.layout = Layout::new(rect, true);
         self.drag = None;
-        self.select(self.row);
+        if self.focus.is_none() {
+            self.select(self.row);
+        }
         self.touch();
     }
+    pub fn keys(&self) -> Layout {
+        let mut l = self.layout;
+        if self.tuning {
+            let dy = l.row * TUNING_ROWS as f32;
+            l.rows = l.rows.saturating_sub(TUNING_ROWS);
+            l.list[1] += dy;
+            l.list[3] -= dy;
+        }
+        l
+    }
+    pub fn hint(&self) -> Rect {
+        let l = self.layout;
+        [l.list[0], l.list[1] - 28., l.col[0] - l.list[0], 28.]
+    }
+    // Even when maximized, open on Movement with room to scroll up.
+    fn offset(&self) -> usize {
+        if self.tuning {
+            0
+        } else {
+            TUNING_ROWS + self.first
+        }
+    }
     pub fn thumb(&self) -> (f32, f32) {
-        self.layout.thumb(self.first, ROWS.len())
+        self.layout
+            .thumb(self.offset(), self.last() + self.layout.rows)
     }
     fn last(&self) -> usize {
-        ROWS.len().saturating_sub(self.layout.rows)
+        TUNING_ROWS + ROWS.len().saturating_sub(self.layout.rows)
     }
     fn hit(&self, x: f32, y: f32) -> Hit {
         let inside = |[l, t, w, h]: Rect| (l..l + w).contains(&x) && (t..t + h).contains(&y);
@@ -217,7 +266,21 @@ impl Bindings {
                 return h;
             }
         }
-        if inside(l.list) {
+        if self.tuning {
+            for i in 0..SETTINGS.len() {
+                let s = self.slider(i);
+                if inside(s.number) {
+                    return Hit::Number(i);
+                }
+                if inside(s.track) {
+                    return Hit::Slider(i);
+                }
+            }
+        } else if self.first == 0 && inside(self.hint()) {
+            return Hit::Hint;
+        }
+        let l = self.keys();
+        if inside(l.list) && l.rows != 0 {
             let i = self.first + (((y - l.list[1]) / l.row) as usize).min(l.rows - 1);
             if i < ROWS.len() && !ROWS[i].1.is_empty() {
                 for (j, left) in l.col.into_iter().enumerate() {
@@ -231,19 +294,27 @@ impl Bindings {
         Hit::None
     }
     fn select(&mut self, i: usize) {
+        self.focus = None;
         self.row = i.clamp(1, ROWS.len() - 1);
+        if self.row >= self.keys().rows {
+            self.tuning = false;
+        }
         self.first = self.first.clamp(
             (self.row + 1).saturating_sub(self.layout.rows),
-            self.row.min(self.last()),
+            self.row.min(self.last() - TUNING_ROWS),
         );
         if self.row == 1 {
             self.first = 0;
         }
         self.hover = Hit::None;
     }
-    fn scroll(&mut self, first: usize) {
-        self.first = first.min(self.last());
-        let last = (self.first + self.layout.rows - 1).min(ROWS.len() - 1);
+    fn scroll(&mut self, offset: usize) {
+        self.tuning = offset < TUNING_ROWS / 2;
+        if !self.tuning {
+            self.focus = None;
+        }
+        self.first = offset.min(self.last()).saturating_sub(TUNING_ROWS);
+        let last = (self.first + self.keys().rows.max(2) - 1).min(ROWS.len() - 1);
         self.row = self.row.clamp(self.first, last);
         if ROWS[self.row].1.is_empty() {
             self.row = if self.row == last {
@@ -255,7 +326,24 @@ impl Bindings {
         self.hover = Hit::None;
     }
     fn navigate(&mut self, key: &str, ctrl: i32) -> Hit {
+        if key == "home" || key == "pageup" && self.first == 0 {
+            self.scroll(0);
+            self.focus = Some(0);
+            return Hit::None;
+        }
         match key {
+            "up" if self.focus.is_some() || self.row == 1 => {
+                self.scroll(0);
+                self.focus = Some(self.focus.unwrap_or(SETTINGS.len()).saturating_sub(1));
+            }
+            "down" | "tab" if self.focus.is_some() => {
+                let i = self.focus.unwrap() + 1;
+                if i < SETTINGS.len() {
+                    self.focus = Some(i);
+                } else {
+                    self.select(1);
+                }
+            }
             "up" | "down" | "pageup" | "pagedown" => {
                 let dir = if key.ends_with("up") { -1 } else { 1 };
                 let n = if key.starts_with("page") {
@@ -272,8 +360,10 @@ impl Bindings {
                 }
                 self.select(i);
             }
-            "home" => self.select(1),
             "end" => self.select(ROWS.len() - 1),
+            "left" | "right" if self.focus.is_some() => {
+                self.nudge(self.focus.unwrap(), if key == "left" { -1. } else { 1. });
+            }
             "left" | "right" | "tab" => {
                 self.col = (self.col
                     + if key == "left" || key == "tab" && ctrl & 2 != 0 {
@@ -284,12 +374,16 @@ impl Bindings {
                     % 3;
                 self.hover = Hit::None;
             }
-            "delete" | "backspace" => self.assign(None),
+            "delete" | "backspace" if self.focus.is_none() => self.assign(None),
             "return" | "enter" | "keypadenter" | "space" => {
                 if ctrl & 1 != 0 {
                     return Hit::Apply;
                 }
-                self.mode = Mode::Capture;
+                if let Some(i) = self.focus {
+                    self.edit_number(i);
+                } else {
+                    self.mode = Mode::Capture;
+                }
             }
             _ => (),
         }
@@ -298,6 +392,7 @@ impl Bindings {
     fn handle(&mut self, e: &Event, name: &str) -> Hit {
         if e.kind == 2
             && e.clicks != 0
+            && !matches!(self.mode, Mode::Number(_))
             && (self.mode != Mode::Browse
                 || !matches!(
                     name,
@@ -306,7 +401,8 @@ impl Bindings {
         {
             return Hit::None;
         }
-        let old = (self.first, self.row, self.col, self.hover);
+        let state = |b: &Self| (b.offset(), b.row, b.col, b.focus, b.hover);
+        let old = state(self);
         if e.kind == 2 && name == "escape" {
             if self.mode == Mode::Browse {
                 return Hit::Cancel;
@@ -316,12 +412,17 @@ impl Bindings {
         }
         let release = e.kind == 7 && e.key == 1;
         if matches!(e.kind, 5..=7) {
-            if let Some(offset) = self.drag
+            if let Some(drag) = self.drag
                 && (e.kind == 5 || release)
             {
-                let track = self.layout.track;
-                let frac = (e.y - track[1] - offset) / (track[3] - self.thumb().1).max(1.);
-                self.scroll((frac * self.last() as f32).round() as usize);
+                match drag {
+                    Drag::Scroll(offset) => {
+                        let track = self.layout.track;
+                        let frac = (e.y - track[1] - offset) / (track[3] - self.thumb().1).max(1.);
+                        self.scroll((frac * self.last() as f32).round() as usize);
+                    }
+                    Drag::Slider(i) => self.slide(i, e.x),
+                }
                 if release {
                     self.drag = None;
                 }
@@ -330,6 +431,28 @@ impl Bindings {
         }
         let click = e.kind == 6 && e.key == 1;
         let enter = e.kind == 2 && matches!(name, "return" | "enter" | "keypadenter");
+        if let Mode::Number(edit) = &mut self.mode {
+            if click && matches!(self.hover, Hit::Cancel | Hit::Close) {
+                return self.hover;
+            }
+            if enter || e.kind == 2 && name == "tab" || click || e.kind == 8 {
+                if !self.finish_number() {
+                    return Hit::None;
+                }
+                if enter {
+                    return if e.ctrl & 1 != 0 {
+                        Hit::Apply
+                    } else {
+                        Hit::None
+                    };
+                }
+            } else if matches!(e.kind, 2 | 4) {
+                edit.input(e, name);
+                self.note.clear();
+                self.touch();
+                return Hit::None;
+            }
+        }
         if self.mode != Mode::Browse {
             if click && matches!(self.hover, Hit::Cancel | Hit::Close) {
                 self.browse();
@@ -340,6 +463,8 @@ impl Bindings {
             } else if enter || click && self.hover == Hit::Apply {
                 self.confirm();
             }
+        } else if self.drag.is_some() && matches!(e.kind, 2 | 8) {
+            return Hit::None;
         } else if e.kind == 2 {
             if self.navigate(name, e.ctrl) == Hit::Apply {
                 return Hit::Apply;
@@ -348,13 +473,19 @@ impl Bindings {
                 self.touch();
             }
         } else if e.kind == 8 && e.dy != 0. {
-            self.scroll(
-                self.first
-                    .saturating_add_signed((-3. * e.dy).round() as isize),
-            );
+            let offset = if self.first == 0 && e.dy > 0. {
+                0
+            } else if self.tuning {
+                TUNING_ROWS
+            } else {
+                self.offset()
+                    .saturating_add_signed((-3. * e.dy).round() as isize)
+            };
+            self.scroll(offset);
         } else if click || e.kind == 6 && e.key == 3 {
             match self.hover {
                 Hit::Key(i, j) => {
+                    self.focus = None;
                     self.row = i;
                     self.col = j;
                     if click {
@@ -365,27 +496,33 @@ impl Bindings {
                     }
                 }
                 _ if !click => (),
+                Hit::Hint => self.scroll(0),
+                Hit::Slider(i) => {
+                    self.focus = Some(i);
+                    self.drag = Some(Drag::Slider(i));
+                    self.slide(i, e.x);
+                }
+                Hit::Number(i) => self.edit_number(i),
                 Hit::Row(i) => self.select(i),
                 Hit::Defaults => {
-                    self.note =
-                        "Restore defaults? Custom binds on default keys are replaced.".into();
+                    self.note = "Reset look settings and replace binds on default keys?".into();
                     self.mode = Mode::Defaults;
                     self.touch();
                 }
                 Hit::Scroll => {
                     let (top, h) = self.thumb();
                     if e.y < top {
-                        self.scroll(self.first.saturating_sub(self.layout.rows));
+                        self.scroll(self.offset().saturating_sub(self.layout.rows));
                     } else if e.y >= top + h {
-                        self.scroll(self.first + self.layout.rows);
+                        self.scroll(self.offset() + self.layout.rows);
                     } else {
-                        self.drag = Some(e.y - top);
+                        self.drag = Some(Drag::Scroll(e.y - top));
                     }
                 }
                 hit => return hit,
             }
         }
-        if old != (self.first, self.row, self.col, self.hover) {
+        if old != state(self) {
             self.touch();
         }
         Hit::None
@@ -420,10 +557,13 @@ impl Console {
     pub(super) fn open_bindings(&mut self) {
         self.release();
         self.board.close();
+        let values = SETTINGS.map(|s| self.num(s.var));
         self.bindings = Bindings {
             open: true,
             revision: self.bindings.revision.wrapping_add(1),
             row: 1,
+            original_values: values,
+            values,
             from_picker: self.picker.open || self.picker.launch,
             draft: self.binds.clone(),
             ..Default::default()
@@ -439,8 +579,20 @@ impl Console {
         if !matches!(hit, Hit::Close | Hit::Apply | Hit::Cancel) {
             return;
         }
+        if hit == Hit::Apply {
+            for (i, setting) in SETTINGS.iter().enumerate() {
+                let value = self.bindings.values[i];
+                if value != self.bindings.original_values[i]
+                    && let Err(e) = self.set(setting.var, &value.to_string(), true)
+                {
+                    self.bindings.note = e.to_string();
+                    self.bindings.touch();
+                    return;
+                }
+            }
+        }
         let b = &mut self.bindings;
-        if hit == Hit::Apply && b.changed {
+        if hit == Hit::Apply && b.binds_changed {
             self.binds = std::mem::take(&mut b.draft);
             self.bind_columns.clear();
             for slots in &b.slots {

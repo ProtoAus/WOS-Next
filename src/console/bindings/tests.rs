@@ -31,7 +31,9 @@ fn draft_changes_only_on_apply_and_preserves_unlisted_commands() {
     assert!(c.down("+forward"));
     start(&mut c);
     assert!(!c.down("+forward"));
-    for name in ["Return", "K", "Down", "Delete"] {
+    // K already opens this editor, so moving it needs confirmation.
+    let rebind = ["Return", "K", "Return", "Down", "Delete"];
+    for name in rebind {
         tap(&mut c, name);
         assert_eq!(c.binds, original);
     }
@@ -41,7 +43,7 @@ fn draft_changes_only_on_apply_and_preserves_unlisted_commands() {
     apply(&mut c);
     assert_eq!(c.binds, original, "discarded draft leaked on reopen");
     start(&mut c);
-    for name in ["Return", "K", "Down", "Delete"] {
+    for name in rebind {
         tap(&mut c, name);
     }
     apply(&mut c);
@@ -80,21 +82,158 @@ fn alternate_does_not_displace_primary_and_can_be_cleared() {
         let mut c = Console::new("surf_live", false);
         let mut expected = c.binds.clone();
         start(&mut c);
-        for name in [select, "Return", "K"] {
+        for name in [select, "Return", "J"] {
             tap(&mut c, name);
         }
         assert_eq!(c.binds, expected);
         apply(&mut c);
-        expected.insert("k".into(), "+forward".into());
+        expected.insert("j".into(), "+forward".into());
         assert_eq!(c.binds, expected);
         start(&mut c);
         tap(&mut c, select);
         tap(&mut c, "Delete");
         assert_eq!(c.binds, expected);
         apply(&mut c);
-        expected.remove("k");
+        expected.remove("j");
         assert_eq!(c.binds, expected);
     }
+}
+
+fn wheel(c: &mut Console, dy: f32) {
+    let mut e = Event::sample(0, 8, "");
+    e.dy = dy;
+    c.event(&e);
+}
+
+fn pointer(c: &mut Console, kind: i32, x: f32, y: f32) {
+    let mut e = Event::sample(0, kind, "");
+    e.key = 1;
+    e.x = x;
+    e.y = y;
+    c.event(&e);
+}
+
+fn click(c: &mut Console, [x, y, w, h]: Rect) {
+    for kind in [6, 7] {
+        pointer(c, kind, x + w / 2., y + h / 2.);
+    }
+}
+
+#[test]
+fn k_opens_on_keys_with_settings_one_notch_above_even_when_maximized() {
+    let c = &mut Console::new("surf_live", false);
+    for panel in [
+        super::super::window::DEFAULT,
+        [0., 0., 600., 360.],
+        [0., 0., 2560., 1600.],
+    ] {
+        c.windows.menu = panel;
+        tap(c, "K");
+        assert!(c.bindings.open && !c.bindings.tuning);
+        let l = c.bindings.layout;
+        let forward = [l.col[0], l.list[1] + l.row, l.width, l.row];
+        assert!(c.bindings.thumb().0 > l.track[1]);
+        wheel(c, 1.);
+        assert!(c.bindings.tuning && !c.wheel);
+        assert_eq!(c.bindings.thumb().0, l.track[1]);
+        let keys = c.bindings.keys();
+        assert!(keys.list[1] > l.list[1]);
+        click(
+            c,
+            [keys.col[0], keys.list[1] + keys.row, keys.width, keys.row],
+        );
+        assert!(c.bindings.mode == Mode::Capture && c.bindings.row == 1);
+        tap(c, "Escape");
+        wheel(c, -1.);
+        assert!(!c.bindings.tuning && c.bindings.first == 0);
+        click(c, forward);
+        assert!(c.bindings.mode == Mode::Capture && c.bindings.row == 1);
+        tap(c, "Escape");
+        click(c, c.bindings.hint());
+        assert!(c.bindings.tuning);
+        tap(c, "Escape");
+    }
+    c.run("unbind k");
+    tap(c, "K");
+    assert!(!c.captured());
+}
+
+#[test]
+fn slider_drag_tracks_outside_and_stays_in_the_draft() {
+    let c = &mut Console::new("surf_live", false);
+    start(c);
+    wheel(c, 1.);
+    for (i, setting) in SETTINGS.iter().enumerate() {
+        let slider = c.bindings.slider(i);
+        let (x, w) = slider.span();
+        let y = slider.track[1] + 16.;
+        pointer(c, 6, x, y);
+        assert_eq!(c.bindings.values[i], 0.);
+        pointer(c, 5, x + w + 300., y - 100.);
+        assert_eq!(c.bindings.values[i], setting.max);
+        pointer(c, 7, x + w / 2., y);
+        assert_eq!(c.bindings.values[i], setting.max / 2.);
+        assert!(c.bindings.drag.is_none());
+    }
+    assert_eq!(c.bindings.values, [2.5, 180.]);
+    tap(c, "Escape");
+    start(c);
+    assert_eq!(c.bindings.values, [0.5, 60.]);
+    assert!(!c.bindings.changed());
+}
+
+#[test]
+fn exact_values_cross_slider_limits_and_apply_together() {
+    let c = &mut Console::new("surf_live", false);
+    let original = c.binds.clone();
+    start(c);
+    wheel(c, 1.);
+    click(c, c.bindings.slider(0).number);
+    c.event(&Event::sample(0, 4, "0.125"));
+    tap(c, "Left");
+    c.event(&Event::sample(0, 4, "3"));
+    click(c, c.bindings.slider(1).number);
+    c.event(&Event::sample(0, 4, "720.25"));
+    assert_eq!(c.num("sensitivity"), 0.5);
+    assert_eq!(c.num("cl_yawspeed"), 60.);
+    click(c, c.bindings.layout.apply);
+    assert!(!c.captured() && c.dirty);
+    assert_eq!(c.num("sensitivity"), 0.1235);
+    assert_eq!(c.num("cl_yawspeed"), 720.25);
+    assert_eq!(c.binds, original);
+    assert!(c.bind_columns.is_empty(), "look settings rewrote key slots");
+    start(c);
+    assert_eq!(c.bindings.values, [0.1235, 720.25]);
+    assert!(!c.bindings.tuning);
+}
+
+#[test]
+fn invalid_numbers_and_focus_loss_never_leak_or_capture_keys() {
+    let c = &mut Console::new("surf_live", false);
+    c.run("sensitivity 1.23; cl_yawspeed 130");
+    start(c);
+    tap(c, "PageUp");
+    for input in [".", "32001"] {
+        tap(c, "Return");
+        c.event(&Event::sample(0, 4, input));
+        click(c, c.bindings.layout.apply);
+        assert!(!c.bindings.note.is_empty() && c.bindings.open);
+        tap(c, "Escape");
+        assert!(c.bindings.mode == Mode::Browse);
+    }
+    tap(c, "Down");
+    tap(c, "Return");
+    c.event(&Event::sample(0, 4, "222"));
+    c.event(&Event::sample(0, 9, ""));
+    assert_eq!(c.bindings.values, [1.23, 130.]);
+    tap(c, "Right");
+    assert_eq!(c.bindings.values, [1.23, 131.]);
+    click(c, c.bindings.layout.extra);
+    tap(c, "Return");
+    assert_eq!(c.bindings.values, [0.5, 60.]);
+    apply(c);
+    assert_eq!(c.num("sensitivity"), 0.5);
+    assert_eq!(c.num("cl_yawspeed"), 60.);
 }
 
 #[test]

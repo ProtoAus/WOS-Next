@@ -26,11 +26,69 @@ pub(super) fn legend(key: &str) -> String {
     }
 }
 impl Ui {
+    fn look_slider(&mut self, b: &Bindings, i: usize) {
+        let s = &SETTINGS[i];
+        let slider = b.slider(i);
+        let active = b.focus == Some(i);
+        let hot = b.hover == Hit::Slider(i) || b.hover == Hit::Number(i);
+        let [left, top, _, height] = slider.row;
+        let mid = (top + height * 0.5).round();
+        self.row(slider.row, active, hot);
+        self.label(left + TEXT, mid - 2., 18., INK, s.label);
+        self.label(left + TEXT, mid + 17., 14., DIM, s.unit);
+        let (x, w) = slider.span();
+        let editor = match &b.mode {
+            Mode::Number(edit) if active => Some(edit),
+            _ => None,
+        };
+        let value = editor.and_then(Number::value).unwrap_or(b.values[i]);
+        let fill = (value / s.max).clamp(0., 1.) * w;
+        let tint = if active || hot { MINT } else { ICE };
+        self.rect(x, mid - 5., w, 10., 5., WELL);
+        self.rect(x, mid - 5., fill, 10., 5., tint);
+        let r = Slider::RADIUS;
+        self.rect(x + fill - r, mid - r, 2. * r, 2. * r, r, tint);
+        self.rect(x + fill - 4., mid - 4., 8., 8., 4., WELL);
+
+        let [x, y, w, h] = slider.number;
+        if let Some(edit) = editor {
+            self.rect(x, y, w, h, ITEM, GOLD);
+            let at = edit.cursor.unwrap_or(edit.text.len());
+            let range = super::text::input_range(&edit.text, at, 18., w - 16.);
+            let text = &edit.text[range.clone()];
+            let start = x + (w - self.width(18., text)) * 0.5;
+            if edit.cursor.is_some() {
+                self.rect(x + 2., y + 2., w - 4., h - 4., ITEM, WELL);
+                let caret = start + self.width(18., &edit.text[range.start..at]);
+                self.rect(caret, mid - 11., 2., 22., 1., GOLD);
+                self.label(start, mid + 6., 18., INK, text);
+            } else {
+                self.label(start, mid + 6., 18., WELL, text);
+            }
+        } else {
+            let mut text = value.to_string();
+            if self.width(14., &text) > w - 12. {
+                text = format!("{value:e}");
+            }
+            let size = if self.width(18., &text) <= w - 12. {
+                18.
+            } else {
+                14.
+            };
+            let (bg, fg) = if b.hover == Hit::Number(i) {
+                (tint, WELL)
+            } else {
+                (WELL, tint)
+            };
+            self.rect(x, y, w, h, ITEM, bg);
+            self.text(x + w * 0.5, mid + 6., size, fg, &text, false, true);
+        }
+    }
     pub(super) fn key_bindings(&mut self, b: &Bindings, hover: u8, look: Look) {
-        let l = b.layout;
-        let note = if b.changed { "Unsaved changes" } else { "" };
+        let l = b.keys();
+        let note = if b.changed() { "Unsaved changes" } else { "" };
         self.window(l.panel, "Key bindings", (note, GOLD), hover, look);
-        if b.mode == Mode::Browse {
+        if matches!(b.mode, Mode::Browse | Mode::Number(_)) {
             self.button(
                 l.extra,
                 "Restore defaults",
@@ -44,7 +102,27 @@ impl Ui {
         }
         let [left, top, width, _] = l.list;
         let name = left + TEXT;
-        self.label(name, top - 9., SMALL, DIM, "Action");
+        if b.tuning {
+            for i in 0..SETTINGS.len() {
+                self.look_slider(b, i);
+            }
+        }
+        if !b.tuning && b.first == 0 {
+            let hint = if b.hint()[2] > 260. {
+                "^  Scroll up for sensitivity & turn speed"
+            } else {
+                "^  Scroll up for look settings"
+            };
+            self.label(
+                name,
+                top - 9.,
+                14.,
+                if b.hover == Hit::Hint { INK } else { ICE },
+                hint,
+            );
+        } else {
+            self.label(name, top - 9., SMALL, DIM, "Action");
+        }
         for (i, label) in ["Primary", "Alternate 1", "Alternate 2"]
             .into_iter()
             .enumerate()
@@ -66,12 +144,12 @@ impl Ui {
             }
             self.row(
                 [left, a + 1., width, end - a - 2.],
-                b.row == idx,
+                b.focus.is_none() && b.row == idx,
                 matches!(b.hover, Hit::Row(i) | Hit::Key(i, _) if i == idx),
             );
             self.clipped([name, mid + 6.], BODY, INK, label, l.col[0] - name - 8.);
             for (j, left) in l.col.into_iter().enumerate() {
-                let selected = (b.row, b.col) == (idx, j);
+                let selected = b.focus.is_none() && (b.row, b.col) == (idx, j);
                 let key = b.slots[idx][j].as_deref();
                 let label = if editing && selected {
                     "Press key".into()
@@ -107,13 +185,15 @@ impl Ui {
                 );
             }
         }
-        if l.rows < ROWS.len() {
-            self.scrollbar(l.track, b.thumb(), b.hover == Hit::Scroll);
-        }
+        self.scrollbar(l.track, b.thumb(), b.hover == Hit::Scroll);
         let (tip, colour) = if !b.note.is_empty() {
             (b.note.as_str(), GOLD)
         } else if editing {
             ("Press a key, mouse button or wheel. Esc cancels.", GOLD)
+        } else if matches!(b.mode, Mode::Number(_)) {
+            ("Enter confirms the number   Esc cancels editing", GOLD)
+        } else if b.tuning {
+            ("Drag a slider or click its number to type a value.", DIM)
         } else {
             (
                 "Enter changes a key   Del clears it   Ctrl+Enter applies",
