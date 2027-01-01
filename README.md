@@ -2,6 +2,8 @@
 
 A standalone surf game for Linux. Practise a route, race your best time or join friends on a private network. Bring your own trusted `.bsp` maps.
 
+For multiplayer, run `./wosnext` with a bundled guest profile or select a trusted relay once with `./wosnext --set-online /path/to/profile`. The next launch connects automatically. [Server setup, chat, public WOS profiles and map selection](MENU.md#play-with-other-people). No relay is bundled with the source code.
+
 For a resumable free-camera tour of your maps, run `./wosnext --photo-queue`. Click or press F9 to save a clean 3840×2160 PNG and load the next map. [Photo queue, review gallery and retakes](PHOTOS.md).
 
 ## Build on Linux

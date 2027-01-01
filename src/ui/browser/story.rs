@@ -52,7 +52,7 @@ impl Ui {
             format!("{} trophies", book.trophies)
         };
         self.align_right(x + w - 14. * s, y + 27. * s, 14. * s, GOLD, &summary);
-        for (i, label) in ["Next", "WOS"].into_iter().enumerate() {
+        for (i, label) in ["Next", "WOS (web)"].into_iter().enumerate() {
             self.menu_chip(
                 b,
                 Hit::Mission(Action::Source(i == 1)),
@@ -329,15 +329,23 @@ impl Ui {
                     "Clear"
                 };
                 self.menu_chip(b, Hit::Mission(Action::Clear), l.roster, label, false);
+            } else {
+                self.menu_chip(
+                    b,
+                    Hit::Mission(Action::OpenBoard),
+                    l.roster,
+                    "Open board",
+                    false,
+                );
             }
             let hint = if story.editing {
-                "Public handle or lobby mark"
+                "Paste profile link, public ID or lobby mark"
             } else if !status.is_empty() {
                 "Showing last available results"
             } else if !book.player.is_empty() {
-                "Public profile"
+                "Public profile / Not signed in to Steam"
             } else if id.is_empty() {
-                "Choose a rider in Top 100 or enter a public ID"
+                "Find your previous profile on the WOS board"
             } else {
                 "Looking up profile..."
             };

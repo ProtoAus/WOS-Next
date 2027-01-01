@@ -18,15 +18,18 @@ A directory connects up to 32 people across all maps. There is no peer-to-peer s
 
 ### Join an Internet directory
 
-Get a trusted **public profile** or your own private invitation from the [relay host](rooms/README.md#internet-directory). The profile folder contains a server address and pinned certificate. Don't download profiles from strangers or share private invitations. Then run:
+**Just launch `./wosnext`** if your distributor included an `online/` public profile. Without one, get a trusted public profile or your own private invitation from the [relay host](rooms/README.md#internet-directory). It pins that host's certificate. Never share a private invitation. Set it once:
 
 ```sh
-./wosnext --check-online "$HOME/surf-public"   # optional, no map or movement
-./wosnext --online "$HOME/surf-public"         # opens Lobbies
-./wosnext surf_anubis --online "$HOME/surf-public"  # or go straight to a map
+./wosnext --set-online "$HOME/surf-public"  # test and save only the folder path
+./wosnext                                  # connects on launch
+./wosnext surf_anubis                      # joins the map automatically
+./wosnext --check-online                   # optional test, no map or movement
+./wosnext --offline                        # skip connections this time
+./wosnext --forget-online                  # forget saved path
 ```
 
-For automatic connection on an ordinary `./wosnext` or `./wosnext MAP` launch, set `export WOS_ONLINE="$HOME/surf-public"` in your launcher environment. `unset WOS_ONLINE` restores offline startup. Explicit switches take precedence. A LAN ticket never enables Internet mode. Keep private LAN rooms off the Internet; don't forward their ports.
+`--online DIR` still joins directly and remembers the path at normal exit if connected. Resolution order: explicit selection, `WOS_ONLINE`, saved `cfg/online.path`, then an operator-bundled `online/` guest folder. `--forget-online` only clears the saved path. No profile means no automatic directory connection. Use the **rooms** desktop for manual builds. Tools, capture, replay, private rooms and LAN never implicitly select an Internet directory. Keep LAN relays off the Internet. To test startup without real Internet traffic: `bash rooms/tools/autojoin.sh`.
 
 ### Chat
 
@@ -102,7 +105,8 @@ For manual loopback games use `--lobby` instead of `--lan-lobby`. Use a separate
 - **Next** is the playable ladder on this PC. Open either tab, pick a mission, then **Play mission** or Enter. As with Maps, play requires an installed course and a connected directory. Left/Right changes chapters, Up/Down or the wheel changes missions, Tab switches between Next and WOS. The Players panel still works.
 - **Story Mode** has three chapters across the six reviewed courses. Bronze is a clean main finish; Silver and Gold require beating the displayed times. Your best medal is worth 1, 2 or 3 trophies, not their sum. Two trophies open Distance and four open Endurance. As in WOS, a finish outside the menu counts even if the chapter isn't open yet.
 - **Events** rotates a main and three bonuses each Monday at 00:00 UTC. The clock uses the finish date, not the date the menu was opened. Earlier weeks never count toward this week. Saved clean times in `runs/` are the record; the browser reads their headers in the background. A live result updates immediately, even before the file is written. Removing those runs removes the corresponding history on next launch. `--factory` is session only.
-- **WOS** (with `--menu-web`) reads the original public Story and Events ladders: chapters, individual goals, dates, medals and standings. Inspect a rider under **Top 100** (**Back** restores your bookmark) or click **View profile** and enter their 12-hex public WOS handle or 8-hex public lobby mark. Never enter a password or link code. **Clear** removes the bookmark; `writeconfig` saves settings. F5 refreshes. Unresolved marks and pending results retry automatically while viewing the page.
+- **WOS (web)** reads the original public Story and Events ladders: chapters, individual goals, dates, medals and standings. The Linux launcher includes the reader when the curl, json-c and JPEG development packages are available. Selecting this tab starts public ladder requests, not automatic map downloads. `--offline` disables it. Manual builds need `--features menu-web`.
+- **Find your previous WOS profile:** select **WOS (web) → Open board**. Find your rider on the original public board, copy the profile URL, then **View profile → Ctrl+V → Enter**. Or enter a 12-hex public WOS handle or 8-hex public lobby mark. The bookmark is saved on normal exit. **Top 100** temporarily visits another rider; **Back** restores your bookmark. **Clear** removes it. F5 refreshes. Unresolved marks and pending results retry automatically while viewing the page. Never paste Steam credentials, a Steam ID or a login/link code.
 - The bookmark is **not authentication**. WOS and Next are separate timelines. **Practice in Next** can open a corresponding installed main (free play on maps without Next timers) or supported bonus, but it cannot award a server medal. Public requests go to `proto.bar/ftesurf/board/api/story` and, for marks only, `play.proto.bar/api/board?story=me`. No player name matching, credentials, recordings or local times are sent by the mission screens.
 
 ## Rider
@@ -124,7 +128,7 @@ Press **F4**, then **L** (or click **Rig lab**). Choose Pulse (a two-handed cosm
 
 ## Optional public leaderboard, portraits and photos
 
-The standard build adds no HTTP dependencies or public network requests. For online records and hosted map downloads install development packages for libcurl (7.85+ with asynchronous DNS), json-c and libjpeg. The optional source launcher selects the feature and passes the explicit runtime flag:
+Plain `cargo build` adds no HTTP dependencies. For the online features install development packages for libcurl (7.85+ with asynchronous DNS), json-c and libjpeg. `./wosnext` detects those dependencies for the WOS (web) tab. Full hosted catalogue, downloads and art still need the explicit runtime switch:
 
 ```sh
 ./wosnext --menu-web                              # browse without a room

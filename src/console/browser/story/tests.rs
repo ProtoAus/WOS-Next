@@ -136,6 +136,42 @@ fn only_installed_open_timed_routes_take_the_normal_room_path() {
 }
 
 #[test]
+fn previous_wos_profile_uses_only_a_public_board_handle() {
+    let mut b = Browser::new(false);
+    b.go(STORY);
+    b.mission_action(Action::Source(true), 1);
+    assert!(!b.story.wos);
+    b.story.allow_public = true;
+    b.mission_action(Action::Source(true), 1);
+    assert!(b.story.wos && !b.web);
+    assert_eq!(
+        b.hit(middle(b.layout.roster)),
+        Hit::Mission(Action::OpenBoard)
+    );
+    b.mission_action(Action::Edit, 1);
+    for bad in [
+        "https://other.invalid/#p=123456789abc",
+        "https://proto.bar/ftesurf/board/link?k=not-a-handle",
+        "https://proto.bar/ftesurf/board/#p=123456789abc&private=1",
+        "76561199999999999",
+    ] {
+        b.mission_text(bad);
+        assert!(b.story.draft.is_empty());
+    }
+    b.mission_text("https://proto.bar/ftesurf/board/#p=ABcd12340000&cm=map&ct=4&cs=wos");
+    assert_eq!(b.story.draft, "abcd12340000");
+    let mut c = Console::new("", false);
+    c.browser = Some(Box::new(b));
+    c.picker.open = true;
+    c.browser_event(&Event::sample(2, 2, "return"), "return");
+    assert_eq!(
+        c.browser.as_ref().unwrap().story.public.profile,
+        "abcd12340000"
+    );
+    assert!(c.dirty);
+}
+
+#[test]
 fn bookmark_uses_only_public_ids_and_resets_both_views() {
     let mut c = Console::new("", false);
     let mut b = Browser::new(true);

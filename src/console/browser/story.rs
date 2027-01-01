@@ -95,6 +95,9 @@ pub struct Story {
     local: [Book; 2],
     pub public: Public,
     pub wos: bool,
+    /// An explicit WOS (web) selection may read the two original ladders
+    /// without opting into catalogue, download, photo, or avatar requests.
+    pub allow_public: bool,
     pub standings: bool,
     pub leader_first: usize,
     pub editing: bool,
@@ -113,6 +116,7 @@ impl Story {
             local: [next::story(), next::events(week_start(at))],
             public: Public::default(),
             wos: false,
+            allow_public: false,
             standings: false,
             leader_first: 0,
             editing: false,
@@ -165,6 +169,7 @@ pub enum Action {
     Level(usize),
     Standings,
     Leader(usize),
+    OpenBoard,
     Edit,
     Apply,
     Clear,
@@ -326,9 +331,11 @@ impl Browser {
             if has(l.play) {
                 return Hit::Mission(Action::Edit);
             }
-            if has(l.roster) && (self.story.editing || !self.story.public.profile.is_empty()) {
+            if has(l.roster) {
                 return Hit::Mission(if self.story.editing {
                     Action::Apply
+                } else if self.story.public.profile.is_empty() {
+                    Action::OpenBoard
                 } else {
                     Action::Clear
                 });
@@ -373,10 +380,29 @@ impl Browser {
     pub(super) fn mission_text(&mut self, s: &str) {
         if self.story.editing {
             let s = s.trim();
-            if s.bytes().all(|b| b.is_ascii_hexdigit()) && self.story.draft.len() + s.len() <= 12 {
+            if let Some(id) = s
+                .strip_prefix("https://proto.bar/ftesurf/board/#p=")
+                .or_else(|| s.strip_prefix("https://proto.bar/ftesurf/board#p="))
+                .and_then(|fragment| {
+                    let mut fields = fragment.split('&');
+                    let id = fields.next()?;
+                    // The board appends its current profile filters. Discard
+                    // them; only the public profile id may leave this function.
+                    fields
+                        .all(|field| matches!(field.split_once('='), Some(("cm" | "ct" | "cs", _))))
+                        .then_some(id)
+                })
+                .filter(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                self.story.draft = id.to_ascii_lowercase();
+                self.note.clear();
+            } else if s.bytes().all(|b| b.is_ascii_hexdigit())
+                && self.story.draft.len() + s.len() <= 12
+            {
                 self.story.draft.push_str(s);
+                self.note.clear();
             } else {
-                self.note = "Use only an 8 or 12 digit public WOS ID".into();
+                self.note = "Use a public WOS profile link or ID. Never paste Steam credentials or link codes.".into();
             }
             self.changed();
         }
@@ -443,9 +469,9 @@ impl Browser {
         let rows = self.layout.rows;
         match action {
             Action::Source(wos) => {
-                if wos && !self.web {
+                if wos && !self.web && !self.story.allow_public {
                     self.note =
-                        "WOS public ladders require --menu-web. Next missions stay local.".into();
+                        "WOS web access is off. Start with --menu-web for public results.".into();
                 } else {
                     self.story.wos = wos;
                     self.story.standings = false;
@@ -483,7 +509,16 @@ impl Browser {
                     self.story.standings = false;
                 }
             }
+            Action::OpenBoard if self.story.wos && (self.web || self.story.allow_public) => {
+                self.note = if crate::video::open_board() {
+                    "Find your original WOS profile. Copy its address, then choose View profile and paste.".into()
+                } else {
+                    "Open https://proto.bar/ftesurf/board/ and copy your public profile link."
+                        .into()
+                };
+            }
             Action::Edit => {
+                self.note.clear();
                 self.story.editing = true;
                 self.story.draft.clear();
             }

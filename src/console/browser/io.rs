@@ -312,7 +312,8 @@ impl Browser {
                 return;
             }
         }
-        if self.web && self.io.net.is_none() {
+        let online = self.web || (self.story.allow_public && self.story.wos && self.missions());
+        if online && self.io.net.is_none() {
             self.io.net = Worker::start(true)
         }
         let replies = [
@@ -474,14 +475,14 @@ impl Browser {
             )));
             self.story.read_history = false;
         }
-        if !self.web || now < self.io.next_web || self.io.net.as_ref().is_none_or(|w| w.busy) {
+        if !online || now < self.io.next_web || self.io.net.as_ref().is_none_or(|w| w.busy) {
             return;
         }
         // One read per second across the origin including portraits; never
         // drain an old scroll queue. No requests while the menu is closed.
         self.io.next_web = now + Duration::from_millis(100);
         #[cfg(feature = "menu-web")]
-        if !self.io.loaded_catalogue {
+        if self.web && !self.io.loaded_catalogue {
             self.io.loaded_catalogue = true;
             self.io.net.as_mut().unwrap().send(Command::Catalogue);
             self.io.next_web = now + Duration::from_secs(1);
@@ -536,6 +537,9 @@ impl Browser {
                     .request(self.page - super::story::STORY, now)
             {
                 return Some(Command::Ladder(req));
+            }
+            if !self.web {
+                return None;
             }
             if let Some(photo) = self.photo_job() {
                 return Some(photo);

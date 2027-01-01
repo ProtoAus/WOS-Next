@@ -199,6 +199,19 @@ mod tests {
         }
     }
     #[test]
+    #[ignore = "reads the original public Story standings and one listed public profile"]
+    fn public_profile_smoke() {
+        let mut p = crate::console::browser::story::Public::default();
+        let request = || std::time::Instant::now();
+        let standings = fetch(&p.request(0, request()).unwrap()).unwrap();
+        let handle = &standings.book.leaders.first().expect("no standings").who;
+        p.set(handle);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let result = fetch(&p.request(0, request()).unwrap()).unwrap();
+        assert!(!result.book.player.is_empty());
+        assert!(!result.book.chapters.is_empty());
+    }
+    #[test]
     fn bounded_atomic_public_story_response() {
         let read = |s: &str| parse(s.as_bytes(), "events", "001122334455".into());
         let snapshot = read(SAMPLE).unwrap();

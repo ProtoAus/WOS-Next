@@ -5,31 +5,36 @@ set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
 build=()
-# A player can opt in once. Explicit flags (offline tools, captures, LAN)
-# always take precedence over the saved launcher preference.
-if [[ -n ${WOS_ONLINE:-} ]] && { (( $# == 0 )) || { (( $# == 1 )) && [[ $1 != -* ]]; }; }; then
-    set -- "$@" --online "$WOS_ONLINE"
+# Select the capable binary. It resolves the profile and decides whether this
+# launch is interactive; never inject networking into tools, recordings or LAN.
+rooms=0
+if [[ -n ${WOS_ONLINE:-} || -f cfg/online.path || -f online/guest ||
+      -f target/release/cfg/online.path || -f target/release/online/guest ]]; then
+    rooms=1
 fi
 # Opt-in physics for cosmetic crashes, never a simulation requirement.
 if [[ ${WOS_BOX3D:-0} == 1 ]]; then build+=(--features box3d); fi
+# Compiling the reader does not authorize a request. Selecting WOS (web)
+# enables the original public ladders, not downloads or a Steam session.
 exe=target/release/wosnext
+if pkg-config --exists libcurl json-c libjpeg 2>/dev/null; then build+=(--features menu-web); fi
 for arg in "$@"; do
     case "$arg" in
         --menu-web) build+=(--features menu-web) ;;
-        --lobby|--lan-lobby|--check-lan-lobby|--online|--check-online)
-            if [[ $exe == target/release/wosnext ]]; then
-                build+=(--manifest-path rooms/desktop/Cargo.toml --target-dir target)
-                exe=target/release/wosnext-rooms
-            fi ;;
+        --lobby|--lan-lobby|--check-lan-lobby|--online|--check-online|--set-online|--forget-online) rooms=1 ;;
     esac
 done
+if (( rooms )); then
+    build+=(--manifest-path rooms/desktop/Cargo.toml --target-dir target)
+    exe=target/release/wosnext-rooms
+fi
 if [[ ${1:-} == --build || ! -x $exe || ${#build[@]} -gt 0 ]]; then
     cargo build --release --offline --locked "${build[@]}"
     if [[ ${1:-} == --build ]]; then exit 0; fi
 fi
 case ${1:-} in
-    --check-lan-lobby|--check-online) exec "$exe" "$@" ;;
-    --help|--maps|--survey|--commands|--inventory|--import|--trace|--drops) exec target/release/wosnext "$@" ;;
+    --check-lan-lobby|--check-online|--set-online|--forget-online) exec "$exe" "$@" ;;
+    --help|--maps|--survey|--commands|--inventory|--import|--trace|--drops) exec "$exe" "$@" ;;
     --demo) shift; set -- --replay .local/qa/pack/r02.rec "$@" ;;
 esac
 if [[ ${1:-} == --wait ]]; then shift; exec ./queue.sh "$exe" "$@"; fi

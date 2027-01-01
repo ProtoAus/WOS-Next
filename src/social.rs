@@ -2,6 +2,7 @@
 //! A room reads a pose, never inputs. No game or console reference leaves
 //! this thread. Classic invitations never gate play; directory admission is
 //! checked independently by the desktop before committing a map transition.
+pub mod auto;
 mod directory;
 use crate::console::browser::Join;
 use crate::{console::Console, play::Game, scene::V};
@@ -42,7 +43,7 @@ pub fn invitation(args: &[String], practice: bool) -> crate::pack::Result<Option
 /// Explicit one-shot connection check. Never open a map or publish a pose.
 pub fn check_invitation(dir: &str, flag: &str) -> crate::pack::Result<()> {
     let directory = flag != "--check-lan-room";
-    let scope = if flag == "--check-online" {
+    let scope = if matches!(flag, "--check-online" | "--set-online") {
         Scope::Internet
     } else {
         Scope::Lan
@@ -60,6 +61,10 @@ pub fn check_invitation(dir: &str, flag: &str) -> crate::pack::Result<()> {
         match client.status() {
             Status::Online => {
                 client.shutdown();
+                if flag == "--set-online" {
+                    auto::remember(dir)?;
+                    println!("Saved server for ordinary launches. Use --offline to skip it.");
+                }
                 let kind = if directory { "lobby" } else { "room" };
                 println!(
                     "{scope:?} {kind} accepted this invitation. Disconnected without sending movement."

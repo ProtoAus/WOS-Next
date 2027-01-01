@@ -154,7 +154,7 @@ impl Ui {
         } else if b.status == Connection::Disconnected {
             "F6  Reconnect     F10  Quit"
         } else if b.missions() && b.story.editing {
-            "Public WOS handle (12 hex) or lobby mark (8 hex)     Enter  View     Esc  Cancel"
+            "Ctrl+V  Public WOS profile link, handle or mark     Enter  Save     Esc  Cancel     No Steam codes"
         } else if b.missions() && b.story.wos {
             "WOS results only     Enter  Practice in Next     Left / Right  Chapter     Tab  Next     F5  Refresh"
         } else if b.missions() {

@@ -40,6 +40,7 @@ pub fn init(args: &mut [String]) -> Result<()> {
                         | "--check-lan-room"
                         | "--check-lan-lobby"
                         | "--check-online"
+                        | "--set-online"
                         | "--online"
                         | "--lobby"
                         | "--lan-lobby"

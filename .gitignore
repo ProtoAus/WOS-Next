@@ -13,6 +13,8 @@
 .env.*
 *.key
 *.pem
+# Optional operator-provided guest profile, not source
+/online/
 # Local practice room invitations, including copied player directories
 *.der
 **/ticket

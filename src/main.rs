@@ -64,7 +64,31 @@ fn stats(timings: &[f64]) -> String {
 fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     paths::init(&mut args)?;
+    #[cfg(feature = "rooms")]
+    let remember = social::auto::configure(&mut args)?;
     let has = |k: &str| args.iter().any(|a| a == k);
+    if has("--offline") {
+        check(
+            !args.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "--online"
+                        | "--lobby"
+                        | "--lan-lobby"
+                        | "--room"
+                        | "--lan-room"
+                        | "--menu-web"
+                        | "--live-session-dir"
+                        | "--shadow-dir"
+                )
+            }),
+            "--offline cannot be combined with network options",
+        )?;
+    }
+    #[cfg(feature = "rooms")]
+    if has("--forget-online") {
+        return social::auto::forget();
+    }
     #[cfg(feature = "rooms")]
     if has("--room-version") {
         // The ordinary room launcher can rebuild this binary without shadow.
@@ -80,15 +104,19 @@ fn run() -> Result<()> {
         return Ok(());
     }
     #[cfg(feature = "rooms")]
-    if has("--check-lan-room") || has("--check-lan-lobby") || has("--check-online") {
+    if has("--check-lan-room")
+        || has("--check-lan-lobby")
+        || has("--check-online")
+        || has("--set-online")
+    {
         check(
             args.len() == 2
                 && matches!(
                     args[0].as_str(),
-                    "--check-lan-room" | "--check-lan-lobby" | "--check-online"
+                    "--check-lan-room" | "--check-lan-lobby" | "--check-online" | "--set-online"
                 )
                 && !args[1].starts_with('-'),
-            "use --check-online, --check-lan-room or --check-lan-lobby INVITATION_DIRECTORY by itself",
+            "use --check-online [DIR], --set-online DIR, --check-lan-room DIR or --check-lan-lobby DIR by itself",
         )?;
         return social::check_invitation(&args[1], &args[0]);
     }
@@ -99,6 +127,8 @@ fn run() -> Result<()> {
             && !has("--check-lan-room")
             && !has("--check-lan-lobby")
             && !has("--check-online")
+            && !has("--set-online")
+            && !has("--forget-online")
             && !has("--online")
             && !has("--room-version")
             && !has("--lobby")
@@ -332,6 +362,9 @@ fn run() -> Result<()> {
     }
     if has("--help") {
         println!(
+            "--offline skips networking; --set-online DIR tests and remembers a server, --check-online [DIR] tests it, --forget-online clears it."
+        );
+        println!(
             "4K map photography: --photo-queue [--menu-web] [--map NAME] [--list]  (see PHOTOS.md)"
         );
         println!(
@@ -519,6 +552,7 @@ fn run() -> Result<()> {
     if (menu || has("--menu-web")) && !has("--classic-menu") {
         let mut browser = console::browser::Browser::new(has("--menu-web"));
         browser.story.storage(!has("--factory"));
+        browser.story.allow_public = cfg!(feature = "menu-web") && !has("--offline");
         if directory {
             browser.status = console::browser::Connection::Connecting;
             if let Some(raw) = selected {
@@ -712,7 +746,10 @@ fn run() -> Result<()> {
     let mut crashes = rider::Crashes::default();
     let mut pace = pace::Pace::default();
     let mut waited = Duration::ZERO;
-    let mut sender = sender::Sender::open(playing && !capture && !has("--factory"), &mut c);
+    let mut sender = sender::Sender::open(
+        playing && !capture && !has("--factory") && !has("--offline"),
+        &mut c,
+    );
     // A run with a time was saved that the sender does not know of.
     let mut kept = false;
     while !g.quit && frames < limit {
@@ -723,7 +760,9 @@ fn run() -> Result<()> {
             let in_room = !level.is_empty() && room.as_ref().is_some_and(|r| r.connected());
             #[cfg(not(feature = "rooms"))]
             let in_room = false;
-            if capture || !playing || recording_requested || g.watching() {
+            if has("--offline") && request == photos::Request::Online {
+                c.log("Online photos disabled by --offline. Use photos local.");
+            } else if capture || !playing || recording_requested || g.watching() {
                 c.log("Finish capture or playback before opening photos.");
             } else if in_room {
                 c.log("Leave the active room before opening photos.");
@@ -1275,6 +1314,13 @@ fn run() -> Result<()> {
     }
     #[cfg(feature = "rooms")]
     if let Some(active) = room {
+        if remember
+            && active.connected()
+            && let Some((dir, surf_rooms::Scope::Internet)) = invitation
+            && social::auto::remember(dir).is_err()
+        {
+            eprintln!("Unable to remember this server. Check cfg/ permissions.");
+        }
         retiring = active.disconnect();
     }
     recording.finish(&mut c);
@@ -1341,6 +1387,7 @@ fn switch(level: &str, args: &[String]) -> Result<()> {
     }
     for flag in [
         "--validate",
+        "--offline",
         "--preview",
         "--practice",
         "--gamepad",
