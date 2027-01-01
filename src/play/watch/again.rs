@@ -22,6 +22,10 @@ const ACROSS: f32 = 10.;
 /// Within this time the second press of the rewind key.
 const SURE: Duration = Duration::from_secs(2);
 
+fn confirm_rewind(running: bool, clean: bool, stage_clean: bool, confirmed: bool) -> bool {
+    running && (clean || stage_clean) && !confirmed
+}
+
 fn rate(held: f32, span: f32) -> f32 {
     let more = (held - QUICKER).max(0.);
     let most = (span / ACROSS).max(RATE[1]);
@@ -81,10 +85,11 @@ impl Game {
             return Ok(None);
         }
         self.close_watch();
-        check(
-            self.course.is_some() && self.surf.is_none() && self.camera.is_none(),
-            "rewind needs a map with a timer",
-        )?;
+        let course = self
+            .course
+            .as_ref()
+            .filter(|_| self.surf.is_none() && self.camera.is_none())
+            .ok_or("rewind needs a map with a timer")?;
         let own = |other| self.record.own(&self.player, other);
         let tries = [own(false), own(true)];
         let tries = tries.into_iter().flatten().collect::<Vec<_>>();
@@ -93,15 +98,18 @@ impl Game {
         } else {
             "rewind needs the recording: run_record 1"
         };
-        let first = tries.first().ok_or(why)?;
-        let a = self.course.as_ref().map(|c| c.attempt());
-        let clean = a.is_some_and(|a| a.running() && a.kinds()[0] == Kind::Clean);
+        check(!tries.is_empty(), why)?;
+        // Even when the previous try is shown first, closing the viewer
+        // will segment the *live* run. Warn before opening either one.
+        let a = course.attempt();
+        let [clean, stage_clean] = a.kinds().map(|k| k == Kind::Clean);
         let sure = self.asked.take().is_some_and(|at| at.elapsed() < SURE);
-        if first.now && clean && !sure {
+        if confirm_rewind(a.running(), clean, stage_clean, sure) {
             self.asked = Some(Instant::now());
-            return Ok(Some(
-                "Rewind makes this run a segmented one. Press again to rewind".into(),
-            ));
+            let what = if clean { "run" } else { "stage" };
+            return Ok(Some(format!(
+                "Rewind makes this {what} a segmented one. Press again to rewind"
+            )));
         }
         self.go_back_in(tries).map(|()| None)
     }

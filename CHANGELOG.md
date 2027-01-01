@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Rewind and recovery**: T asks before interrupting a clean run or stage, even when it would show the previous try first. Practice-only saves stay untimed after reopening. Crash recovery follows a rewind or load and keeps stages completed on the checkpoint tick.
+
 - **[SurfLab](tools/surflab/README.md)**: inspect ramp entries and exits in a stage recording and compare alternative lines with the new optional offline Linux tool.
 
 - **Maps and photos**: install eligible maps from the browser and use the [photo queue](PHOTOS.md) to capture clean 4K takes. The updated menu adds native icons and clearer rider controls.

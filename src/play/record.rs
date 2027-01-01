@@ -61,6 +61,34 @@ const WORTH: f64 = 20.;
 pub const LIVE_FILE: &str = "live.run";
 
 #[derive(Default)]
+enum Checkpoint {
+    #[default]
+    Empty,
+    Written(u64),
+    // Still on disk for cleanup, but not a deadline on the new timeline.
+    Replace,
+}
+
+impl Checkpoint {
+    fn branch(&mut self) {
+        if matches!(self, Self::Written(_)) {
+            *self = Self::Replace;
+        }
+    }
+
+    fn due(&self, tick: u64) -> bool {
+        match *self {
+            Self::Written(previous) => tick.saturating_sub(previous) >= LIVE,
+            Self::Empty | Self::Replace => true,
+        }
+    }
+}
+
+fn recoverable(a: &Attempt) -> bool {
+    a.running() && a.kinds()[0] != Kind::Practice && a.clock().is_some_and(|t| t >= WORTH)
+}
+
+#[derive(Default)]
 pub struct Recorder {
     map: String,
     pub map_bytes: u64,
@@ -77,8 +105,8 @@ pub struct Recorder {
     player: String,
     before: Attempt,
     finished: bool,
-    // When the run so far was last written, if that file is still there.
-    live: Option<u64>,
+    // The file can outlive the branch it was written from.
+    live: Checkpoint,
     // System number and name, asked once per map: a name costs a call.
     known: Vec<(bool, u32, String)>,
     // All input since the last restart.
@@ -442,10 +470,12 @@ impl Recorder {
 
     /// No crash can take anything from here on: the run is over or given up.
     fn settled(&mut self) {
-        if let Some(dir) = self.dir.as_ref().filter(|_| self.live.is_some()) {
+        if let Some(dir) = &self.dir
+            && !matches!(self.live, Checkpoint::Empty)
+        {
             self.writer.send(Job::Live(None, dir.join(LIVE_FILE)));
         }
-        self.live = None;
+        self.live = Checkpoint::Empty;
     }
 
     pub fn mark(&self) -> Option<Mark> {
@@ -465,6 +495,7 @@ impl Recorder {
 
     /// Time went back to that moment. The part after it is gone.
     pub fn rewound(&mut self, mark: Option<Mark>) {
+        self.live.branch();
         self.since.rewound(mark.and_then(|m| m.since));
         let here = |t: &Tape| mark.is_some_and(|m| m.id == t.id);
         let lost = |t: &Tape| !here(t) || mark.is_some_and(|m| m.splits < t.run.splits.len());
@@ -508,6 +539,7 @@ impl Recorder {
 
     /// Go on from a save's copy. `place`: how to get there from its end.
     pub fn resume(&mut self, tape: Option<Tape>, place: Item, p: &Player) {
+        self.live.branch();
         self.leave();
         self.shelve();
         self.old.clear();
@@ -768,12 +800,14 @@ impl Game {
                 r.writer.send(Job::Pack(piece));
             }
         }
-        self.snapshot();
-        let r = &mut self.record;
         let Some(course) = self.course.as_ref().filter(|_| !self.noclip) else {
             return;
         };
         let a = course.attempt();
+        // A warning on an earlier try is not confirmation for a new one.
+        if !a.running() || !r.before.running() || a.leg() != r.before.leg() {
+            self.asked = None;
+        }
         let at = now();
         if let Some(t) = &mut r.tape {
             let [_, kind] = r.before.kinds();
@@ -800,6 +834,9 @@ impl Game {
             }
         }
         let finished = course.finished();
+        // The recoverable position must include the split earned on this tick.
+        self.snapshot();
+        let r = &mut self.record;
         if !finished || std::mem::replace(&mut r.finished, finished) {
             r.finished = finished;
             return;
@@ -872,9 +909,7 @@ impl Game {
             }
         }
         let (tick, r) = (self.ticks, &self.record);
-        let due = r.live.is_none_or(|t| tick.abs_diff(t) >= LIVE);
-        let worth = a.running() && a.kinds()[0] != Kind::Practice;
-        if !due || !worth || a.clock().is_none_or(|t| t < WORTH) {
+        if !r.live.due(tick) || !recoverable(&a) {
             return;
         }
         let Some(dir) = &r.dir else { return };
@@ -885,7 +920,7 @@ impl Game {
         tape.run.snaps.push(Arc::new(tape.snap(&p, local)));
         let r = &mut self.record;
         r.writer.send(Job::Live(Some(tape.run), path));
-        r.live = Some(tick);
+        r.live = Checkpoint::Written(tick);
     }
 
     pub(super) fn record_keep(&mut self) -> Result<String> {
@@ -905,6 +940,12 @@ impl Game {
         self.record.finished = course.finished();
         let a = course.attempt();
         let going = a.running() && a.kinds()[0] != Kind::Practice;
+        // If no replacement can be written, don't resurrect the abandoned run.
+        if matches!(self.record.live, Checkpoint::Replace)
+            && (!recoverable(&a) || self.record.tape.as_ref().is_none_or(|t| t.mute))
+        {
+            self.record.settled();
+        }
         if let Some(t) = &mut self.record.tape {
             t.state.timed = a.clock().map(|_| (t.run.ticks, a));
         }

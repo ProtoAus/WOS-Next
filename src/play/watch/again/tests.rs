@@ -75,7 +75,8 @@ fn begin(dir: &Folder) -> (Game, Console) {
 }
 /// The rewind key, twice where a clean run is under way.
 fn rewind(g: &mut Game, c: &mut Console) {
-    if kind(g) == Kind::Clean && clock(g) >= 5. {
+    let attempt = g.course.as_ref().unwrap().attempt();
+    if attempt.running() && attempt.kinds().contains(&Kind::Clean) {
         act(g, c, "rewind ");
         assert!(!g.watching() && note(g).contains("again"));
     }
@@ -246,6 +247,44 @@ fn practice_the_try_that_just_failed_can_go_on() {
 }
 
 #[test]
+fn rewind_protects_a_clean_stage_on_a_segmented_run() {
+    use super::confirm_rewind;
+    assert!(confirm_rewind(true, false, true, false));
+    assert!(!confirm_rewind(true, false, true, true));
+    assert!(!confirm_rewind(false, true, true, false));
+    assert!(!confirm_rewind(true, false, false, false));
+}
+
+#[test]
+#[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
+fn practice_rewind_protects_a_new_clean_try_even_when_showing_the_previous_one() {
+    let _guard = MOVER.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("again-confirm");
+    let (mut g, mut c) = begin(&dir);
+    let mut hand = Hand::new(0);
+    hand.play(&mut g, &mut c, 4.);
+    act(&mut g, &mut c, "restart ");
+    hand.play(&mut g, &mut c, 1.5);
+    assert!((0.5..5.).contains(&clock(&g)) && kind(&g) == Kind::Clean);
+    // Even within the two-second confirmation window, a restart is a new try.
+    act(&mut g, &mut c, "rewind ");
+    assert!(!g.watching() && note(&g).contains("again"));
+    act(&mut g, &mut c, "restart ");
+    hand.play(&mut g, &mut c, 1.5);
+    let before = (state(&g.player), clock(&g));
+    act(&mut g, &mut c, "rewind ");
+    assert!(!g.watching() && note(&g).contains("again"));
+    assert_eq!((state(&g.player), clock(&g)), before);
+    assert_eq!(kind(&g), Kind::Clean);
+    act(&mut g, &mut c, "rewind ");
+    shown(&mut g, &mut c);
+    assert!(!g.watch.as_ref().unwrap().tries[0].now);
+    key(&mut g, &mut c, 2, "Escape", 41);
+    assert_eq!((state(&g.player), clock(&g)), before);
+    assert_eq!(kind(&g), Kind::Segmented);
+}
+
+#[test]
 #[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
 fn practice_without_a_time_can_be_rewound_too() {
     let _guard = MOVER.lock().unwrap_or_else(|e| e.into_inner());
@@ -343,6 +382,18 @@ fn practice_any_recording_can_be_played_on() {
         assert!((clock(&g) - (time.seconds - 70. * 0.015)).abs() < 1e-6);
         hand.play(&mut g, &mut c, 1.);
         assert_eq!(kind(&g), worth);
+        // Cold load: reconstruct the moment using only the on-disk pair.
+        g.record.writer.finish();
+        g.saves.open_in("surf_anubis", &dir.0.join("saves"));
+        act(&mut g, &mut c, "sl_load");
+        assert!(near(g.player.pos, want.pos));
+        assert_eq!(
+            g.course.as_ref().unwrap().attempt().kinds(),
+            [worth; 2],
+            "{name}: after reopening"
+        );
+        hand.play(&mut g, &mut c, 0.1);
+        assert_eq!(kind(&g), worth);
         if worth == Kind::Segmented {
             assert_eq!(
                 state(want)[..6],
@@ -353,6 +404,10 @@ fn practice_any_recording_can_be_played_on() {
             );
             hand.play(&mut g, &mut c, 0.5);
             sound(&mut g, 2);
+        } else {
+            hand.play(&mut g, &mut c, 1.5);
+            assert_eq!(kind(&g), Kind::Practice);
+            assert!(g.record.last_kept.is_none());
         }
     }
 }

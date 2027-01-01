@@ -20,6 +20,7 @@ use crate::{
 use std::{fs, sync::Arc};
 
 mod overwrite;
+mod recovery;
 
 const ALL: [Item; 24] = [
     Item::Tick,

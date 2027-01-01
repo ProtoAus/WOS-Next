@@ -728,6 +728,14 @@ impl Game {
             if !head.same(&self.player, a) {
                 continue;
             }
+            // The tape knows how the original run was flown, not whether
+            // the viewer was allowed to take a time from it. A cold load
+            // must keep the stricter classification for each clock.
+            if let (Some(saved), Some(course)) = (head.attempt, &mut self.course) {
+                let flown = course.attempt();
+                let kinds = std::array::from_fn(|i| saved.kinds()[i].max(flown.kinds()[i]));
+                course.restore(flown.of(kinds));
+            }
             tape.flown(&r, self);
             let local = Local::from_game(self);
             found = self.capture(local).ok().map(|state| (state, local));
