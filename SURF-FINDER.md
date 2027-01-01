@@ -1,6 +1,6 @@
 # SurfLab
 
-On a supported timed map, press **F6** or type `surflab` in the console.
+On a playable map, press **F6** or type `surflab` in the console.
 `surfline menu` opens the same window. **Tab** is just the leaderboard.
 You can change the SurfLab shortcut in Key bindings.
 
@@ -9,7 +9,15 @@ Choose a camera, then click **Find line** or press **Enter**. Try `surfline 5`
 on Garden for a short example with several ramp transfers. You don't need a
 demo or an online account. Reopen SurfLab to check progress or cancel.
 
-Below **Find line**, SurfLab shows up to three of the fastest public WOS TAS
+On local maps, SurfLab uses the same collision, triggers, moving platforms and
+timer as your rider. It aims for the next required checkpoint or stage, tries
+different approaches and keeps some fast, high or ramp-riding alternatives.
+Without a timer, **Free play** explores from spawn and can only show a partial
+line. If overlapping starts arm the wrong timer on every launch, you get a
+partial practice line from the selected pad, never a finish on the wrong route.
+Viewer-only map previews have no mover and can't run a search.
+
+On supported public courses, SurfLab shows up to three of the fastest WOS TAS
 times for the selected route. **F5** refreshes them. Open **Tab → WOS TAS**
 for the full standings and replays. These times are separate from the line
 being tested; browsing them never posts a run.
@@ -22,8 +30,9 @@ being tested; browsing them never posts a run.
 * Amber before **START** is the approach. **JUMP** is a takeoff and white dots
   are ramp entries. Cyan trails are candidates; red crosses show some of the
   alternatives the search discarded. The overlay is visible through walls.
-* A **green** line reached a finish and replayed from rest. Main and stage
-  finishes are checked with the recording checker. A bonus finish
+* A **green** line reached a finish and replayed from rest. **Local finish**
+  means the local mover and clock reproduced the line, not a certified record.
+  On reviewed courses, Main and stage finishes use the recording checker. A bonus finish
   is replayed against the bonus timer, not certified as a recording. An
   **amber partial** line only got partway. No result is posted automatically.
 
@@ -50,7 +59,8 @@ Changing maps discards the guide and stops its worker.
 
 ## Post a public TAS
 
-After a **Main**, **Stage** or **Bonus** finish, choose **Post to WOS** in the viewer
+Local guides cannot be submitted. After a supported **Main**, **Stage** or
+**Bonus** finish, choose **Post to WOS** in the viewer
 or SurfLab, or enter
 `surfline submit`. Sign in through Steam in the WOS window. If needed, first
 [link your account](https://proto.bar/ftesurf/board/link). The game attaches
@@ -106,10 +116,12 @@ surfline off
 `surfline` by itself tries the current stage or bonus. `back` and `step` pause
 and move one tick. Leave `cl_drawhud` on for labels and lines. The search uses
 a separate local process; the viewer receives drawing samples, not commands to
-apply to your character. A launch permits at most one accepted jump through
+apply to your character. On reviewed courses, a launch permits at most one accepted jump through
 departure, with no landing back on the pad before the timer starts. This doesn't
 change human movement rules. No search guarantees a finish or an optimal time.
 
-Use the original lowercase `<map>.bsp` beside `zones/local/<map>.json` under
+Local searches check the mounted BSP and zone contents again. Reload the map
+if you've changed either file. For reviewed courses, use the original lowercase
+`<map>.bsp` beside `zones/local/<map>.json` under
 `maps/`. If you still have an older desktop executable, run `./wosnext --build`.
 See [search details](tools/surflab/SOLVE.md) and [recording comparison](tools/surflab/FINDER.md).

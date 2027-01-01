@@ -67,6 +67,33 @@ impl Course {
         }
     }
 
+    /// Search hints in timer order for one track. Keep alternate regions together;
+    /// only the actual clock, never reaching a centre, can advance the search.
+    pub fn guide_targets(&self, track: usize) -> Vec<Vec<crate::V>> {
+        let Some(route) = self.tracks.get(track).filter(|r| !r.starts.is_empty()) else {
+            return vec![];
+        };
+        let centers = |regions: &[super::region::Region]| {
+            regions
+                .iter()
+                .map(|r| {
+                    let (ring, z) = r.outline();
+                    let avg =
+                        |axis: usize| ring.iter().map(|p| p[axis]).sum::<f32>() / ring.len() as f32;
+                    [avg(0), avg(1), (z[0] + 32.).min(z[1])]
+                })
+                .collect()
+        };
+        route
+            .starts
+            .iter()
+            .skip(1)
+            .map(|s| centers(&s.regions))
+            .chain(route.checkpoints.iter().map(|c| centers(&c.0)))
+            .chain(std::iter::once(centers(&route.ends)))
+            .collect()
+    }
+
     // Visit the actual collision rings. Alternate checkpoint polygons are
     // distinct volumes of the same gate; neither convexify nor join them.
     pub fn outlines(&self, mut emit: impl FnMut(Zone, bool, &[[f32; 2]], [f32; 2])) {

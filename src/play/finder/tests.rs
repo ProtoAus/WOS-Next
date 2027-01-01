@@ -159,6 +159,10 @@ fn only_live_finishes_can_open_a_public_tas_upload() {
     assert!(g.submit_tas(&mut c).is_err());
     g.tas.allowed = true;
     assert_eq!(g.submission(), Submission::Ready);
+    g.finder.local_guide = true;
+    assert!(!g.finder.can_submit());
+    assert_eq!(g.submission(), Submission::Unavailable);
+    g.finder.local_guide = false;
     g.finder.target = Some(Target::Stage(2));
     g.finder_frame(&mut c, 0.);
     assert!(c.watch.tas && c.watch.open && !g.watching());

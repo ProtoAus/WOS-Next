@@ -29,11 +29,31 @@ impl Job {
             expected.is_file() && playing.canonicalize()? == expected.canonicalize()?,
             "Use the original lowercase BSP beside the course zones for this guide.",
         )?;
-        let mut child = Command::new(std::env::current_exe()?)
-            .current_dir(root)
-            .arg("--surf-worker")
-            .arg(map.name)
-            .arg(target.token())
+        Self::spawn(
+            Command::new(std::env::current_exe()?)
+                .current_dir(root)
+                .arg("--surf-worker")
+                .arg(map.name)
+                .arg(target.token()),
+        )
+    }
+
+    pub(super) fn local(
+        name: &str,
+        target: super::Target,
+        files: super::LocalFiles,
+    ) -> Result<Self> {
+        Self::spawn(
+            Command::new(std::env::current_exe()?)
+                .arg("--surf-local-worker")
+                .arg(name)
+                .arg(target.token())
+                .arg(files.token()),
+        )
+    }
+
+    fn spawn(command: &mut Command) -> Result<Self> {
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()?;

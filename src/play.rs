@@ -79,6 +79,8 @@ pub struct Game {
     /// Lines of runs to fly along.
     pub demolines: demoline::Demolines,
     pub finder: finder::Finder,
+    // Bind a local guide to the mounted BSP and optional timer, even offline.
+    pub(crate) guide_files: Option<finder::LocalFiles>,
     pub tas: tas::Board,
     /// The rewind key was pressed in a clean run: once more, and it is no longer.
     asked: Option<std::time::Instant>,
@@ -215,6 +217,7 @@ impl Game {
             watch: None,
             demolines: Default::default(),
             finder: Default::default(),
+            guide_files: None,
             tas: Default::default(),
             run_line: None,
             asked: None,
@@ -530,7 +533,12 @@ impl Game {
                     }
                 }
                 "guide_practice" => {
-                    if let Some(target) = self.finder.target
+                    if self.course.is_none() && self.surf.is_some() && self.finder.active() {
+                        self.restart();
+                        self.finder.set_camera(finder::Mode::Player);
+                        self.finder.cursor = 0.;
+                        self.finder.paused = false;
+                    } else if let Some(target) = self.finder.target
                         && let Some(course) = self.course.as_mut()
                     {
                         // A retry on the same leg normally preserves a running

@@ -106,6 +106,18 @@ impl Hulls {
     }
 }
 impl Surf {
+    pub(crate) fn guide_gates(&self) -> impl Iterator<Item = (V, V)> + '_ {
+        self.hulls
+            .gates()
+            .filter_map(|(index, center)| match &self.events.get(index)?.event {
+                Event::Teleport {
+                    dest,
+                    landmark: None,
+                    ..
+                } => Some((center, dest.pos)),
+                _ => None,
+            })
+    }
     pub fn moment(&self) -> Result<Moment> {
         let mut body = Body::new()?;
         body.copy(&self.body);

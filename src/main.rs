@@ -78,6 +78,9 @@ fn run() -> Result<()> {
         return labworker::run(std::path::Path::new("."), name, stage);
     }
     paths::init(&mut args)?;
+    if args.first().is_some_and(|s| s == "--surf-local-worker") {
+        return play::finder::local_worker(&args);
+    }
     #[cfg(feature = "rooms")]
     let remember = social::auto::configure(&mut args)?;
     let has = |k: &str| args.iter().any(|a| a == k);
@@ -473,6 +476,7 @@ fn run() -> Result<()> {
     let spawn = setup.stage(bsp)?;
     let zone_id = setup.zone_id;
     let mut g = setup.spawn(spawn, &mut c);
+    g.mount_guide(local_id, zone_id);
     let recording_requested = capture.is_some();
     let mut recording = capture
         .map(|request| capture::Recorder::start(request, &mut g, &mut c))
@@ -1038,6 +1042,7 @@ fn run() -> Result<()> {
                     if sender.available() {
                         g.enable_submissions(&level, prepared.identity, zone_id);
                     }
+                    g.mount_guide(prepared.identity, zone_id);
                     g.tas.allowed = allow_tas;
                     ui.reset_level();
                     telemetry = telemetry::Telemetry::default();

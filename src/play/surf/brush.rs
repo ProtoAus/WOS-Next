@@ -683,6 +683,17 @@ impl Hulls {
             hit
         }
     }
+    /// Search hints only: aim at the doorway in this room, not its far destination.
+    /// Never steer at a broad, flat failure floor just because it also teleports.
+    pub(super) fn gates(&self) -> impl Iterator<Item = (usize, V)> + '_ {
+        self.solids.iter().filter_map(|s| {
+            let id = s.event?;
+            let Bounds { lo, hi } = s.bounds;
+            let [x, y, z] = sub(hi, lo);
+            (z >= 56. && x.min(y) <= 96. && x.max(y) >= 32.)
+                .then_some((id, scale(add(lo, hi), 0.5)))
+        })
+    }
     pub fn events(&self, pos: V, height: f32, indices: &mut Vec<usize>) {
         indices.clear();
         let hull = Bounds::player(height);

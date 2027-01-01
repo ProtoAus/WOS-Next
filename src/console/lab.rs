@@ -58,6 +58,8 @@ pub struct Lab {
     pub hover: Hit,
     pub revision: u64,
     pub map: String,
+    pub local: bool,
+    pub untimed: bool,
     pub error: Option<String>,
 }
 
@@ -205,7 +207,7 @@ impl Lab {
     /// The renderer may show cached times immediately. Only a settled, visible
     /// route can trigger a public read, never the routes scrolled past.
     pub(crate) fn tas_leg(&self) -> Option<(usize, usize)> {
-        if !self.open || self.tas_after.is_some_and(|after| Instant::now() < after) {
+        if self.local || !self.open || self.tas_after.is_some_and(|after| Instant::now() < after) {
             return None;
         }
         self.routes.get(self.selected).map(|route| route.leg())
@@ -272,8 +274,9 @@ impl Console {
         self.hud.close();
         self.picker.open = false;
         self.release();
-        let Some(course) = &g.course else { return };
         let lab = &mut self.lab;
+        lab.local = g.guide_files.is_some();
+        lab.untimed = g.course.is_none();
         if lab.open {
             lab.open = false;
             return;
@@ -290,6 +293,13 @@ impl Console {
             if let Some(c) = lab.map.get_mut(..1) {
                 c.make_ascii_uppercase();
             }
+            let Some(course) = &g.course else {
+                lab.routes.push(Target::Main);
+                lab.camera = Mode::Chase;
+                lab.sync(g);
+                lab.layout(self.windows.menu);
+                return;
+            };
             lab.routes = course
                 .legs()
                 .into_iter()

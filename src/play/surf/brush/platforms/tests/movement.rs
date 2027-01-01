@@ -33,6 +33,66 @@ fn course(tris: &[Tri], extra: &[BoxSpec]) -> Surf {
 }
 
 #[test]
+fn local_guides_replay_main_stage_bonus_and_free_play() {
+    use crate::{
+        console::Console,
+        course::display_tests::fixture,
+        play::{
+            Game, Spawn,
+            finder::{Target, test_line},
+        },
+    };
+    use wosnext::labfeed::Phase;
+    let map = course(&[], &[([500., -500., -16.], [2000., 500., 0.], None)]);
+    let mut g = Game::spawn(Spawn::local(map.spawn));
+    g.begin_surf(Box::new(map));
+    g.mount_guide([1; 32], None);
+    let mut console = Console::new("practice_only", false);
+    console.run("surflab");
+    g.actions(&mut console);
+    assert!(console.lab.open && console.lab.untimed && console.lab.tas_leg().is_none());
+    let free = test_line(&mut g, Target::Main).unwrap();
+    assert_eq!(free.phase, Phase::Partial);
+    assert!(free.lead.len() > 32);
+    g.course = Some(fixture());
+    for x in [0, 200, 400, 1000] {
+        g.points.push((format!("p{x}"), [x as f32, 0., 1.], ZERO));
+    }
+    for target in [
+        Target::Main,
+        Target::Stage(1),
+        Target::Stage(2),
+        Target::Stage(3),
+        Target::Bonus(1),
+    ] {
+        let line = test_line(&mut g, target).unwrap();
+        assert_eq!(line.phase, Phase::Verified, "{target:?}");
+        assert!(line.zero + 1 < line.lead.len());
+        let timer = g.course.as_ref().unwrap();
+        assert!(timer.finished());
+        if matches!(target, Target::Bonus(_)) {
+            assert_eq!(timer.display(0.).gates, 2);
+        }
+    }
+    // Above-pad drop: a transient clock before landing must not be
+    // spliced into the real stage time after the pad arms again.
+    g.points[1].1[2] = 111.;
+    let drop = test_line(&mut g, Target::Stage(2)).unwrap();
+    assert_eq!(drop.phase, Phase::Verified);
+    assert!(drop.zero > 0);
+    // Dropping into Stage 1 arms Main instead. The launch still produces a
+    // practice guide, but may not pass itself off as a timed Stage 1 finish.
+    g.points[0].1[2] = 111.;
+    let first = test_line(&mut g, Target::Stage(1)).unwrap();
+    assert_eq!(first.phase, Phase::Partial);
+    g.points[0].1[2] = 1.;
+    // A misplaced bonus spawn on Main is not a bonus finish.
+    g.points[3].1 = g.points[0].1;
+    let overlap = test_line(&mut g, Target::Bonus(1)).unwrap();
+    assert_eq!(overlap.phase, Phase::Partial);
+}
+
+#[test]
 fn local_start_and_save_keep_times_but_never_produce_uploads() {
     use crate::{
         console::Console,

@@ -26,6 +26,8 @@ impl Ui {
                 let (col, phase) = if b.phase == Phase::Verified {
                     let kind = if f.public_replay {
                         "WOS TAS"
+                    } else if f.local_guide {
+                        "Local finish"
                     } else if matches!(route, Target::Bonus(_)) {
                         "Bonus"
                     } else {

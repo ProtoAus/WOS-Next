@@ -2,6 +2,10 @@
 //! Practice guides. Nothing here injects a command into the player's run.
 mod camera;
 mod job;
+mod local;
+#[cfg(test)]
+pub(super) use local::test_line;
+pub(crate) use local::{LocalFiles, local_worker};
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -69,6 +73,7 @@ impl Target {
 pub struct Finder {
     // Only the live worker can originate a submission, never a WOS download.
     fresh_finish: bool,
+    pub(crate) local_guide: bool,
     pub public_replay: bool,
     pub(super) receipt: Option<super::tas::Submission>,
     job: Option<job::Job>,
@@ -92,6 +97,7 @@ impl Finder {
     }
     pub fn can_submit(&self) -> bool {
         self.fresh_finish
+            && !self.local_guide
             && !self.public_replay
             && self
                 .frame
@@ -150,7 +156,9 @@ impl Finder {
                 let target = self.target.ok_or("missing route")?;
                 let ticks = frame.lead.len() - frame.zero - 1;
                 message = Some(if frame.phase == Phase::Verified {
-                    let kind = if matches!(target, Target::Bonus(_)) {
+                    let kind = if self.local_guide {
+                        "local replay finish"
+                    } else if matches!(target, Target::Bonus(_)) {
                         "replayed bonus finish"
                     } else {
                         "verified finish"
@@ -163,8 +171,9 @@ impl Finder {
                 } else {
                     format!("{}: partial guide only. No finish found.", target.label())
                 });
-                let (mode, free) = (self.camera, self.free);
+                let (mode, free, local) = (self.camera, self.free, self.local_guide);
                 self.show_line(target, frame);
+                self.local_guide = local;
                 self.fresh_finish = true;
                 self.camera = mode;
                 self.free = free;
@@ -192,13 +201,14 @@ impl Game {
             return Ok(());
         }
         check(
-            self.surf.is_none(),
-            "Surf Finder needs a verified course layout.",
+            self.surf.is_none() || self.guide_files.is_some(),
+            "Reload the map before searching.",
         )?;
         if arg == "menu" {
             check(
-                Map::named(&c.level).is_some() && self.course.is_some(),
-                "Surf Finder needs a supported timed map.",
+                self.guide_files.is_some()
+                    || (Map::named(&c.level).is_some() && self.course.is_some()),
+                "Surf Finder needs a playable map.",
             )?;
             c.finder_menu(self);
             return Ok(());
@@ -211,16 +221,20 @@ impl Game {
             c.release();
             return Ok(());
         }
-        let map = Map::named(&c.level).ok_or("Surf Finder needs a supported practice map.")?;
-        let course = self
-            .course
-            .as_ref()
-            .ok_or("Surf Finder needs a timed course.")?;
-        let target = Target::parse(arg, course.staged(), course.attempt().leg())?;
-        check(
-            course.legs().contains(&target.leg()),
-            "No such route on this map.",
-        )?;
+        let target = if let Some(course) = &self.course {
+            let target = Target::parse(arg, course.staged(), course.attempt().leg())?;
+            check(
+                course.legs().contains(&target.leg()),
+                "No such route on this map.",
+            )?;
+            target
+        } else {
+            check(
+                self.guide_files.is_some() && matches!(arg, "" | "main"),
+                "No timed route on this map.",
+            )?;
+            Target::Main
+        };
         if self.finder.target == Some(target) && self.finder.searching() {
             return Ok(());
         }
@@ -233,7 +247,14 @@ impl Game {
         self.finder = Finder {
             target: Some(target),
             camera,
-            job: Some(job::Job::start(map, target)?),
+            local_guide: self.guide_files.is_some(),
+            job: Some(match self.guide_files {
+                Some(files) => job::Job::local(&c.level, target, files)?,
+                None => job::Job::start(
+                    Map::named(&c.level).ok_or("No search for this map.")?,
+                    target,
+                )?,
+            }),
             ..Finder::default()
         };
         c.release();

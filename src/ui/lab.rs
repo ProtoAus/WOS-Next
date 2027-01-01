@@ -31,12 +31,17 @@ impl Ui {
         for (i, route) in l.routes.iter().enumerate().skip(l.first).take(geo.rows) {
             let r = geo.slot(i - l.first);
             self.row(r, i == l.selected, l.hover == Hit::Route(i));
+            let label = if l.untimed {
+                "Free play".into()
+            } else {
+                route.label()
+            };
             self.label(
                 x + 13.,
                 r[1] + r[3] / 2. + 5.,
                 BODY,
                 if i == l.selected { ICE } else { INK },
-                &route.label(),
+                &label,
             );
             if Some(*route) == l.status.target {
                 let col = match l.status.result {
@@ -60,7 +65,9 @@ impl Ui {
         }
         let [x, y, w, h] = geo.content;
         let active = l.current();
-        let label = if target == Target::Main {
+        let label = if l.untimed {
+            "Free play".into()
+        } else if target == Target::Main {
             "Main course".into()
         } else {
             target.label()
@@ -78,6 +85,7 @@ impl Ui {
             ("Searching", ICE)
         } else {
             match l.status.result {
+                Some((Phase::Verified, _)) if l.local => ("Local finish", MINT),
                 Some((Phase::Verified, _)) if matches!(target, Target::Bonus(_)) => {
                     ("Bonus finish", MINT)
                 }
@@ -107,6 +115,7 @@ impl Ui {
             &primary
         } else {
             match target {
+                Target::Main if l.untimed => "Explore from spawn. No timer or finish on this map.",
                 Target::Main => "Search from the first start through the whole course.",
                 Target::Stage(_) => "Find a line from a fresh start on this stage.",
                 Target::Bonus(_) => "Search the bonus track from its own start.",
@@ -136,7 +145,20 @@ impl Ui {
             w,
         );
         let (area, describe_camera) = geo.standings(l);
-        self.lab_times(area, tas, target);
+        if l.local {
+            let [x, y, w, h] = area;
+            if h >= 24. {
+                self.clipped(
+                    [x, y + 18.],
+                    SMALL,
+                    DIM,
+                    "Local practice only. No WOS TAS submission.",
+                    w,
+                );
+            }
+        } else {
+            self.lab_times(area, tas, target);
+        }
         let cam_y = y + h - 33.;
         if describe_camera {
             self.label(x, cam_y - 50., BODY, INK, "Camera");

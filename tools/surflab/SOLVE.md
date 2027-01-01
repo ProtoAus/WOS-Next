@@ -73,6 +73,33 @@ best line. The viewer shows the final replay and only one terminal result.
   ride. A floor, teleport, graze or unresolved endpoint can break the chain.
   Patch numbers are local to the static atlas; a curve can span many patches.
 
+## Desktop local maps
+
+F6 keeps the reviewed solver above for the six pinned courses. On local BSPs
+it uses `src/play/finder/local` in a separate process. That worker checks the
+BSP and optional timer against the playing game, branches the local mover and
+its trigger state, and replays the chosen commands from a fresh placement
+through the game before showing a final line. It exports no commands.
+
+Local search keeps up to 16 different position/velocity cells per 16-tick
+round. A few slots compete on energy and ramp contact, not distance alone.
+The timer chooses the next stage, ordered checkpoint or finish. Nearby
+alternatives are scored separately per rider. Tall, thin teleport triggers
+can stand in for a far-away next stage if their destinations fall in its
+start. These are hints, never evidence of progress. A pad that overlaps
+another track's earlier start can produce a partial only. Free play without
+a clock explores from spawn. The caps are 96 rounds (48 untimed), 22 rounds
+without improvement and a 55-second search budget. A failed route may need
+a longer run, a different approach or a map-specific trigger the mover
+cannot yet model. Local results never enter the public upload pipeline.
+
+For a local coverage check in a disposable desktop checkout with `maps/`,
+run the ignored `play::finder::local::tests::installed` desktop test with
+`WOS_GUIDE_AUDIT=1` under the game lock. It validates the first preview per
+local route, not the finish. Omit that variable and set `WOS_GUIDE_CASES` to
+comma-separated map names plus `WOS_GUIDE_ROUTE=main`, `1` or `b1` for
+full searches. The native CLI and its map list are unchanged.
+
 ## Search limits
 
 The [atlas](ATLAS.md) supplies launch directions, finite slopes, and possible
