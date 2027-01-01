@@ -8,6 +8,8 @@ use std::array::from_fn;
 mod platforms;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "box3d")]
+mod wreck;
 
 const EPS: f32 = 1. / 32.;
 const WORLD: f32 = 1_048_576.;
@@ -94,7 +96,7 @@ struct Node {
     count: usize,
 }
 #[derive(Default)]
-pub(super) struct Hulls {
+pub(crate) struct Hulls {
     nodes: Vec<Node>,
     solids: Vec<Solid>,
     planes: Vec<Plane>,
@@ -431,7 +433,12 @@ impl Hulls {
         }
         self.nodes[i].skip = self.nodes.len();
     }
-    fn query(&self, bounds: Bounds, events: bool, mut visit: impl FnMut(&Solid, &[Plane])) {
+    fn query<'a>(
+        &'a self,
+        bounds: Bounds,
+        events: bool,
+        mut visit: impl FnMut(&'a Solid, &'a [Plane]),
+    ) {
         let (mut i, end) = if events {
             (self.event_root, self.nodes.len())
         } else {
@@ -488,12 +495,28 @@ impl Hulls {
         });
         bits
     }
-    pub fn trace(&self, a: V, b: V, height: f32) -> Hit {
+    /// The chase near plane needs clearance, not just a clear centre ray.
+    pub(crate) fn camera_reach(&self, pivot: V, end: V) -> f32 {
+        let hit = if let Some(gold) = &self.gold {
+            // Legacy hulls are already expanded around a crouched player's
+            // centre; trace converts feet to centre internally.
+            let feet = |p| add(p, [0., 0., -18.]);
+            gold.trace(feet(pivot), feet(end), 36., Default::default())
+        } else {
+            self.sweep(pivot, end, [-4.; 3], [4.; 3], false)
+        };
+        if hit.stuck || hit.all_solid {
+            0.
+        } else {
+            hit.time.clamp(0., 1.)
+        }
+    }
+    pub(super) fn trace(&self, a: V, b: V, height: f32) -> Hit {
         let hull = Bounds::player(height);
         self.sweep(a, b, hull.lo, hull.hi, false)
     }
     // The mover can ask for a full hull, a single foot quadrant, or a point.
-    pub fn sweep(&self, a: V, b: V, lo: V, hi: V, ladder: bool) -> Hit {
+    pub(super) fn sweep(&self, a: V, b: V, lo: V, hi: V, ladder: bool) -> Hit {
         let mut hit = Hit::default();
         if let Some(gold) = &self.gold {
             return gold.trace(a, b, hi[2], hit);

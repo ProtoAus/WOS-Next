@@ -472,6 +472,15 @@ fn nothing_from_a_menu_the_console_or_an_unbound_key_is_recorded() {
     };
     let none = send(&mut g, &mut c, 2, "P", 19); // not bound to anything
     assert_eq!(none, 0);
+    c.run("freecam front");
+    let aim = (g.player.yaw, g.player.pitch);
+    assert_eq!(
+        send(&mut g, &mut c, 5, "", 0),
+        none,
+        "orbit entered the tape"
+    );
+    assert_eq!(aim, (g.player.yaw, g.player.pitch));
+    c.run("firstperson");
     let walk = send(&mut g, &mut c, 2, "W", 26);
     assert!(walk > 0);
     let custom = send(&mut g, &mut c, 2, "H", 11);

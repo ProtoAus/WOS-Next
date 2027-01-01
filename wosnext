@@ -12,8 +12,6 @@ if [[ -n ${WOS_ONLINE:-} || -f cfg/online.path || -f online/guest ||
       -f target/release/cfg/online.path || -f target/release/online/guest ]]; then
     rooms=1
 fi
-# Opt-in physics for cosmetic crashes, never a simulation requirement.
-if [[ ${WOS_BOX3D:-0} == 1 ]]; then build+=(--features box3d); fi
 exe=target/release/wosnext
 for arg in "$@"; do
     case "$arg" in
@@ -25,7 +23,10 @@ if (( rooms )); then
     build+=(--manifest-path rooms/desktop/Cargo.toml --target-dir target)
     exe=target/release/wosnext-rooms
 fi
-if [[ ${1:-} == --build || ! -x $exe || wosnext -nt $exe || ${#build[@]} -gt 0 ]]; then
+# Keep plain launches build-free. An explicit override also rebuilds an
+# existing executable so switching between full and Light is reliable.
+if [[ ${1:-} == --build || ! -x $exe || wosnext -nt $exe || ${#build[@]} -gt 0 || -n ${WOS_BOX3D:-} ]]; then
+    if [[ ${WOS_BOX3D:-1} == 1 ]]; then build+=(--features box3d); fi
     # Compiling the reader does not authorize a request. Selecting WOS (web)
     # enables the original public ladders, not downloads or a Steam session.
     if pkg-config --exists 'libcurl >= 7.85' json-c libjpeg 2>/dev/null; then build+=(--features menu-web); fi

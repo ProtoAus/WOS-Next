@@ -533,7 +533,9 @@ pub fn load_identified(
     if id.eq_ignore_ascii_case("surfcatch_collision") && b.u(0)? == 30 {
         return Ok((gold::load(&b, local)?, vec![]));
     }
-    let (mut f, resolved) = read_source(&b, local, id)?;
+    // Reviewed native courses also need the two brush index lumps for the
+    // chase camera and crash solver. Never promote a map to native movement.
+    let (mut f, resolved) = read_source(&b, local || collision, id)?;
     let bsp = if collision {
         b
     } else {

@@ -211,8 +211,14 @@ fn editions_switch_the_real_load_board_and_route_but_not_the_lobby() {
         [3840., 2160.],
     ] {
         b.resize(screen);
+        let l = b.layout;
+        let inset = (10. * l.scale).round();
+        for button in [l.play, l.roster, l.edition(false), l.edition(true)] {
+            assert_eq!(l.banner[1] + l.banner[3] - button[1] - button[3], inset);
+        }
+        assert_eq!(b.hit(middle(l.play)), Hit::Load);
         for next in [false, true] {
-            let r = b.layout.edition(next);
+            let r = l.edition(next);
             assert!(
                 r[0] >= b.layout.play[0] + b.layout.play[2]
                     && r[0] + r[2] <= b.layout.roster[0]
@@ -345,9 +351,19 @@ fn headers_fit_titles_and_controls_at_every_scale() {
         let margin = y - panel[1];
         assert!(margin >= 4. && (2. * margin + height - l.fitting_header()).abs() < 0.1);
         assert!(l.fitting_header() + 13. * l.scale < panel[3] * 0.138);
-        assert!(l.filters[1] >= l.left[1] + l.header());
-        assert!(l.social_tabs[1] >= l.social[1] + l.header());
-        assert!(l.source[1] + l.source[3] <= l.board[1] + l.header());
+        let inset = (10. * l.scale).round();
+        for (panel, strip) in [
+            (l.left, l.filters),
+            (l.social, l.social_tabs),
+            (l.board, l.routes),
+        ] {
+            assert_eq!(strip[1] - panel[1] - l.header(), inset, "{screen:?}");
+        }
+        let above = l.source[1] - l.board[1];
+        let below = l.header() - above - l.source[3];
+        assert!(above.min(below) >= 4. * l.scale && (above - below).abs() <= 1.);
+        assert!(l.banner[1] + l.banner[3] < l.board[1]);
+        assert_eq!(l.banner[1] + l.banner[3] - l.play[1] - l.play[3], inset);
         let mut b = Browser::new(false);
         b.go(4);
         b.resize(screen);
@@ -355,6 +371,35 @@ fn headers_fit_titles_and_controls_at_every_scale() {
         assert!(inside(card, middle(button)));
         assert_eq!(b.hit(middle(button)), Hit::Back);
         assert_ne!(b.hit(middle(b.layout.play)), Hit::Back);
+    }
+}
+#[test]
+fn map_and_player_controls_move_with_their_hit_areas() {
+    for screen in [[720., 480.], [1280., 720.], [1920., 1080.], [3840., 2160.]] {
+        let mut b = catalogue();
+        b.resize(screen);
+        b.go(1);
+        let l = b.layout;
+        for (button, action) in [
+            (part(l.filters, 4, 12), Hit::Tier(4)),
+            (l.route(0, b.routes_visible()), Hit::Route(0)),
+            (l.source, Hit::Source),
+            (l.play, Hit::Load),
+        ] {
+            let [x, _] = middle(button);
+            assert_eq!(b.hit([x, button[1]]), action);
+            assert_eq!(b.hit([x, button[1] + button[3] - 1.]), action);
+            assert_eq!(b.hit([x, button[1] - 1.]), Hit::None);
+            assert_eq!(b.hit([x, button[1] + button[3]]), Hit::None);
+        }
+        if !b.people_open() {
+            b.act(Hit::Players, 1);
+        }
+        for i in 0..2 {
+            let tab = part(b.layout.social_tabs, i, 2);
+            assert_eq!(b.hit(middle(tab)), Hit::Friends(i == 0));
+            assert_eq!(b.hit([middle(tab)[0], tab[1] - 1.]), Hit::None);
+        }
     }
 }
 #[test]
@@ -586,17 +631,98 @@ fn single_strip_is_stable_and_clickable() {
         assert_eq!(b.layout.board_list, board);
     }
 }
+fn click(c: &mut Console, rect: Rect, clicks: i32) {
+    let mut e = Event::sample(0, 6, "");
+    e.key = 1;
+    e.clicks = clicks;
+    [e.x, e.y] = middle(rect);
+    c.browser_event(&e, "");
+}
 #[test]
-fn online_only_actions_and_no_discovery_command() {
+fn offline_browse_maps_plays_and_resumes_without_a_console_command() {
+    let mut c = Console::new("", false);
+    let mut b = catalogue();
+    b.resize(c.screen());
+    c.picker.open = true;
+    c.picker.launch = true;
+    c.browser = Some(Box::new(b));
+    let enter = Event::sample(0, 2, "return");
+    c.browser_event(&enter, "return");
+    assert_eq!(c.browser.as_ref().unwrap().page, 1);
+    assert!(c.actions.is_empty());
+    c.browser_event(&Event::sample(0, 2, "down"), "down");
+    c.browser_event(&enter, "return");
+    assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_001"));
+    assert!(!c.picker.open);
+    #[cfg(feature = "rooms")]
+    assert!(c.browser.as_ref().unwrap().pending_join.is_none());
+
+    c.enter_level("SURF_001", false);
+    c.picker.open = true;
+    let l = c.browser.as_ref().unwrap().layout;
+    click(&mut c, l.play, 1);
+    assert!(
+        !c.picker.open && c.actions.is_empty(),
+        "resume must not restart"
+    );
+    c.picker.open = true;
+    click(&mut c, part(l.nav, 0, PAGES.len()), 1);
+    let welcome = c.browser.as_ref().unwrap().layout.play;
+    click(&mut c, welcome, 1);
+    assert_eq!(c.browser.as_ref().unwrap().page, 1);
+    click(&mut c, row(l.list, 2, l.rows), 1);
+    assert!(c.picker.open && c.actions.is_empty());
+    click(&mut c, row(l.list, 2, l.rows), 2);
+    assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_002"));
+    assert!(!c.picker.open);
+    c.enter_level("surf_002", false);
+    c.picker.open = true;
+    click(&mut c, row(l.list, 0, l.rows), 1);
+    click(&mut c, l.play, 1);
+    assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_000"));
+}
+#[test]
+fn unavailable_never_falls_back_to_local_for_a_lobby_or_target() {
+    let mut b = catalogue();
+    b.presence(Connection::Online, vec![rider("Mint", "surf_007")]);
+    b.status = Connection::Unavailable;
+    assert!(b.play_access(false).is_err());
+    b.go(1);
+    assert!(b.play_access(false).is_err());
+    b.players.clear();
+    b.target = Some("Mint".into());
+    assert!(b.play_access(false).is_err());
+    b.target = None;
+    assert!(b.play_access(true).is_err());
+    assert!(b.play_access(false).is_ok());
+    #[cfg(feature = "rooms")]
+    {
+        let mut c = Console::new("", false);
+        c.invited = true;
+        c.picker.open = true;
+        c.browser = Some(Box::new(b));
+        c.browser_event(&Event::sample(0, 2, "return"), "return");
+        assert!(c.picker.open && c.actions.is_empty());
+    }
+}
+#[test]
+fn missing_files_and_pending_connections_cannot_start_a_map() {
     let mut c = Console::new("", false);
     let mut b = catalogue();
     b.go(1);
+    b.select(91);
     c.picker.open = true;
     c.picker.launch = true;
     c.browser = Some(Box::new(b));
     let e = Event::sample(1, 2, "return");
     c.browser_event(&e, "return");
     assert!(c.actions.is_empty() && c.picker.open);
+    c.browser.as_mut().unwrap().select(1);
+    for status in [Connection::Connecting, Connection::Disconnected] {
+        c.browser.as_mut().unwrap().status = status;
+        c.browser_event(&e, "return");
+        assert!(c.actions.is_empty() && c.picker.open);
+    }
     let b = c.browser.as_mut().unwrap();
     b.status = Connection::Online;
     b.select(91);
@@ -608,7 +734,7 @@ fn online_only_actions_and_no_discovery_command() {
     assert!(!c.picker.open);
 }
 #[test]
-fn cannot_resume_a_mismatched_peer_or_an_offline_game() {
+fn cannot_resume_a_mismatched_peer_or_a_connecting_lobby() {
     let mut c = Console::new("surf_007", false);
     let mut b = catalogue();
     b.presence(Connection::Online, vec![rider("Mint", "surf_007")]);

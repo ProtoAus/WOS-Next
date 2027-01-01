@@ -77,6 +77,43 @@ fn timeline(fps: u64, hitch: bool, events: impl IntoIterator<Item = Event>) -> V
 }
 
 #[test]
+fn mouse_orbit_sees_the_front_without_steering_or_eating_movement() {
+    use crate::{rider::Crashes, scene::Scene};
+    let (mut c, mut g) = preview();
+    let mut scene = Scene::menu();
+    let mut camera = Crashes::default();
+    c.run("thirdperson; freecam; sensitivity 1; m_yaw 1; m_pitch 1");
+    let mut q = Input::new(0);
+    let mut events = [sample(1, 5, "", 180., 0.), sample(2, 2, "W", 0., 0.)].into_iter();
+    q.poll(|| events.next());
+    let frame = q.frame(15 * MS, &mut c, &mut g, false, |g, c| {
+        g.tick(c);
+        true
+    });
+    assert_eq!(frame.mouse, [0., 0.]);
+    assert_eq!(g.cmd.forward, 450.);
+    assert_eq!(g.player.yaw, 0.);
+    let mut view = g.view(&c, 1., 0.);
+    camera.present(&g, &mut c, &mut view, &mut scene);
+    assert!(view.eye[0] > 100. && view.yaw.abs() == 180.);
+    c.run("freecam 0");
+    assert!(!c.chase.orbiting());
+    let mut e = Some(sample(16, 5, "", 5., 2.));
+    q.poll(|| e.take());
+    q.frame(16 * MS, &mut c, &mut g, false, |_, _| true);
+    assert_eq!((g.player.yaw, g.player.pitch), (-5., 2.));
+    let mut view = g.view(&c, 1., 1.);
+    camera.present(&g, &mut c, &mut view, &mut scene);
+    assert!(view.eye[0] < -90.);
+    c.run("firstperson");
+    for i in 1..20 {
+        view = g.view(&c, 1., 1. + i as f32 / 60.);
+        camera.present(&g, &mut c, &mut view, &mut scene);
+    }
+    assert_eq!(view.eye, g.view(&c, 1., 1.).eye);
+}
+
+#[test]
 fn commands_and_motion_dont_depend_on_render_rate() {
     let reference = run(1000, false);
     assert_eq!(reference.len(), 66);

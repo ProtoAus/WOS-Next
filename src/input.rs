@@ -11,8 +11,53 @@ const TICK: u64 = telemetry::STEP.as_nanos() as u64 * UNITS;
 const LIMIT_NS: u64 = 250_000_000;
 const MAX_EVENTS: usize = 16_384;
 
+// Command ownership is not physical button state: a bind can be absent,
+// remapped, or released by gameplay while the same key is still down.
+#[derive(PartialEq)]
+enum Button {
+    Key(i32),
+    Named(String),
+    Mouse(i32),
+    Pad(i32),
+}
+#[derive(Default)]
+struct Presses {
+    held: Vec<Button>,
+    unfocused: bool,
+}
+impl Presses {
+    fn fresh(&mut self, e: &Event) -> bool {
+        let button = match e.kind {
+            2 if e.clicks != 0 => return false,
+            2 | 3 if e.key == 0 => Button::Named(e.name().to_ascii_lowercase()),
+            2 | 3 => Button::Key(e.key),
+            6 | 7 => Button::Mouse(e.key),
+            12 | 13 if (0..2).contains(&e.key) => Button::Pad(e.key),
+            9 | 10 => {
+                self.unfocused = e.kind == 9;
+                return false;
+            }
+            14 => {
+                self.held.retain(|b| !matches!(b, Button::Pad(_)));
+                return false;
+            }
+            _ => return false,
+        };
+        if matches!(e.kind, 3 | 7 | 13) {
+            self.held.retain(|b| *b != button);
+            return false;
+        }
+        if self.held.contains(&button) {
+            return false;
+        }
+        self.held.push(button);
+        !self.unfocused
+    }
+}
+
 pub struct Input {
     pending: Vec<Event>,
+    presses: Presses,
     cursor: u64,
     // Fixed point retains sub-nanosecond residue across arbitrary render splits.
     partial: u64,
@@ -33,6 +78,7 @@ impl Input {
     pub fn new(now: u64) -> Self {
         Self {
             pending: Vec::with_capacity(128),
+            presses: Presses::default(),
             cursor: now,
             partial: 0,
         }
@@ -97,19 +143,38 @@ impl Input {
                 break;
             }
             if let Some(e) = event {
-                if e.kind != 5 && !c.captured() {
+                // Sample after advancing to this event, not at poll time. The
+                // same press still reaches the recording and the normal bind.
+                let captured = c.captured();
+                let press = self.presses.fresh(&e) && !captured;
+                if e.kind != 5 && !captured {
                     g.record_input(&e, c);
                 }
                 if (9..=14).contains(&e.kind) {
-                    g.gamepad.event(&e, c.captured());
+                    // The controller also tracks focus during level loads,
+                    // when there is no frame scheduler to observe it.
+                    let before = g.gamepad.buttons();
+                    g.gamepad.event(&e, captured);
+                    if press && before != g.gamepad.buttons() {
+                        c.chase.dismiss();
+                    }
                     if e.kind != 9 {
                         continue;
                     }
+                } else if press {
+                    c.chase.dismiss();
                 }
-                if e.kind == 5 && !c.captured() {
+                if e.kind == 5 && !captured {
                     // Keep looking responsive even on frames without a tick.
                     // Apply each sample once, independently of frame grouping.
                     if e.dx.is_finite() && e.dy.is_finite() {
+                        // An orbit is not player look: neither the mover nor
+                        // its recorded mouse stream should receive this sample.
+                        if !g.watching() && c.chase.orbiting() {
+                            let settings = crate::play::look_settings(c);
+                            c.chase.orbit([e.dx, e.dy], settings);
+                            continue;
+                        }
                         g.record_input(&e, c);
                         c.dx = e.dx;
                         c.dy = e.dy;

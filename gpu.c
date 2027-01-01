@@ -2222,8 +2222,6 @@ int gpu_event(Event *out) {
       out->type = 9;
       break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
-      if (!gamepads_enabled)
-        continue;
       out->type = 10;
       break;
     case SDL_EVENT_GAMEPAD_ADDED:

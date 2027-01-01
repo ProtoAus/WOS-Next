@@ -86,42 +86,72 @@ fn switching_builds_or_mode_disarms_launch_and_lobby_hashes_stay_exact() {
 fn only_live_offers_not_peers_or_local_catalogue_can_download() {
     let mut b = Browser::new(true);
     b.presence(Connection::Online, vec![peer(1)]);
-    assert!(b.download_button().is_none());
+    assert!(b.download_button(false).is_none());
     let mut hosted = map("surf_anubis");
     hosted.offer = None;
     b.replace_maps(vec![hosted]);
-    assert!(!b.request_download(false));
+    assert!(!b.request_download(false, false));
     b.replace_maps(vec![map("surf_anubis")]);
-    assert_eq!(b.download_button().as_deref(), Some("Get & play"));
+    assert_eq!(b.download_button(false).as_deref(), Some("Get & play"));
     b.web = false;
-    assert!(!b.request_download(false));
+    assert!(!b.request_download(false, false));
     b.web = true;
     b.go(1);
+    b.presence(Connection::Connecting, vec![]);
+    assert_eq!(b.download_button(false).as_deref(), Some("Get 24 MiB"));
     b.presence(Connection::Unavailable, vec![]);
-    assert_eq!(b.download_button().as_deref(), Some("Get 24 MiB"));
+    assert_eq!(b.download_button(true).as_deref(), Some("Get 24 MiB"));
+    assert!(!b.download_hint(true).unwrap().contains("and play"));
+    assert_eq!(b.download_button(false).as_deref(), Some("Get & play"));
+    assert!(b.download_hint(false).unwrap().contains("and play"));
     b.maps[0].installed = true;
-    assert!(b.download_button().is_none());
+    assert!(b.download_button(false).is_none());
+}
+#[test]
+fn offline_get_and_play_requires_the_same_selection_and_session_after_rescan() {
+    for action in 0..5 {
+        let mut b = Browser::new(true);
+        b.replace_maps(vec![map("surf_anubis"), map("surf_boreas")]);
+        b.go(1);
+        completed(&mut b);
+        match action {
+            0 => (),
+            1 => b.select(1),
+            2 => b.presence(Connection::Online, vec![]),
+            3 => b.presence(Connection::Disconnected, vec![]),
+            4 => b.disarm(),
+            _ => unreachable!(),
+        }
+        b.check_intent();
+        b.select(0);
+        b.presence(Connection::Unavailable, vec![]);
+        b.maps[0].installed = true;
+        b.io.scan = false;
+        b.scanned_download(true);
+        assert_eq!(b.poll_download(&mut None), action == 0, "action {action}");
+        assert!(!b.poll_download(&mut None));
+    }
 }
 #[test]
 fn mission_rules_and_exact_timed_files_apply_before_download() {
     let mut b = active();
     b.go(STORY);
     b.replace_maps(vec![map("surf_demise"), map("surf_garden")]);
-    assert!(b.download_button().is_some());
+    assert!(b.download_button(false).is_some());
     let index = b.maps.iter().position(|m| m.id == "surf_demise").unwrap();
     b.maps[index].installed = true;
-    assert_eq!(b.download_button().as_deref(), Some("Get timer"));
+    assert_eq!(b.download_button(false).as_deref(), Some("Get timer"));
     b.maps[index].timed = vec![(0, 0)];
-    assert!(b.download_button().is_none());
+    assert!(b.download_button(false).is_none());
     b.mission_action(super::super::story::Action::Chapter(true), 1);
-    assert!(b.download_button().is_none());
+    assert!(b.download_button(false).is_none());
     b.go(EVENTS);
     b.mission_action(super::super::story::Action::Level(1), 1);
-    assert!(b.download_button().is_some());
+    assert!(b.download_button(false).is_some());
     completed(&mut b);
     b.story.at += 8 * 86400;
     b.check_intent();
-    assert!(b.download_button().is_none());
+    assert!(b.download_button(false).is_none());
     assert!(!b.download.unwrap().launch);
 }
 #[test]
@@ -232,7 +262,7 @@ fn live_get_and_play() {
                 .position(|&i| b.maps[i].id == "surf_anubis" && b.maps[i].offer.is_some())
         {
             b.select(i);
-            assert_eq!(b.download_button().as_deref(), Some("Get & play"));
+            assert_eq!(b.download_button(false).as_deref(), Some("Get & play"));
             c.browser_event(&Event::sample(0, 2, "return"), "return");
             assert!(c.actions.is_empty());
             pressed = true;
@@ -245,5 +275,5 @@ fn live_get_and_play() {
     assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_anubis"));
     let m = c.browser.as_ref().unwrap().selected().unwrap();
     assert!(m.installed && m.timed.contains(&(0, 0)));
-    assert!(c.browser.as_ref().unwrap().download_button().is_none());
+    assert!(c.browser.as_ref().unwrap().download_button(false).is_none());
 }

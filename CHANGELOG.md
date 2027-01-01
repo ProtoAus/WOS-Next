@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Rider motion**: walking follows distance travelled, feet step through turns and adjust to uneven ground, and jumps ease into a taller surf stance. Duck to brace low. Normal jumps no longer end with a landing thump. Crash playback is interpolated and stays on the wreck through map-triggered resets until a fresh press.
+
+- **Offline play**: pick an installed map with **Browse maps → Play offline**, even with no lobbies. The map, route and player filters have more space around their buttons.
+- **Camera**: `thirdperson` follows your rider, `freecam` lets you orbit and `freecam front` faces the visor. A hard crash pulls back to the wreck until you press a key. Use `firstperson` to reset, or `rider_crashcam 0` to disable automatic changes.
+- **Movement sound** is on by default. Local Steam mounts supply footsteps, impacts, ramp scrape, wind and strafe effects when available. The clips stay in RAM. `--no-sound` skips audio entirely.
+
+- **RagMan crashes**: hard impacts can now break an arm, a leg or the helmet loose. Pieces collide with nearby map surfaces. Short electrical arcs bridge the gaps, oil spreads on the ground and `--sound` adds metallic impacts and electrical snaps. Try **F4 → L → K** in the [Rig Lab](MENU.md#rig-lab). `rider_breakage 0` keeps the joints together.
+
 - **Rewind and recovery**: T asks before interrupting a clean run or stage, even when it would show the previous try first. Practice-only saves stay untimed after reopening. Crash recovery follows a rewind or load and keeps stages completed on the checkpoint tick.
 
 - **[SurfLab](tools/surflab/README.md)**: inspect ramp entries and exits in a stage recording and compare alternative lines with the new optional offline Linux tool.

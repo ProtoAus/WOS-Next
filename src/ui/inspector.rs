@@ -37,10 +37,8 @@ impl Ui {
             }
         }
         let begin = self.verts.len();
-        if p.mode == 0
-            && let Some(skid) = p.sample.skid
-        {
-            skid.emit(p.sample.time, |f| {
+        if p.mode == 0 {
+            let mut draw = |f: crate::rider::Fleck| {
                 let [r, g, b] = f.rgb;
                 let tint = [r, g, b, f.alpha];
                 let a = p.project(f.a);
@@ -75,7 +73,13 @@ impl Ui {
                         );
                     }
                 }
-            });
+            };
+            if let Some(skid) = p.sample.skid {
+                skid.emit(p.sample.time, &mut draw);
+            }
+            if let Some(flash) = p.flash {
+                flash.emit(draw);
+            }
         }
         let center = x + w * 0.5;
         let size = (h / 40.).clamp(12., 17.);

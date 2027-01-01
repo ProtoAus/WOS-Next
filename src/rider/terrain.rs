@@ -8,9 +8,8 @@ use super::rig::{
     contact::{self, Contact, Plane},
 };
 use crate::scene::V;
-#[cfg(feature = "rooms")]
 use crate::{
-    play::surf::Surf,
+    play::surf::Hulls,
     scene::{add, dot, scale},
 };
 
@@ -32,9 +31,10 @@ pub struct Guide {
 
 /// The lab supplies analytic surfaces to the *same* solver. A whole flight,
 /// including touchdown compression, fits in one loop and can be paused.
-pub fn demonstrate(p: &mut Pose, surface: usize, t: f32, carry: bool) -> Guide {
+pub fn demonstrate(p: &mut Pose, surface: usize, t: f32, carry: bool, ducked: bool) -> Guide {
     let mut c = Contact {
         carry,
+        upright: if ducked { 0. } else { 1. },
         ..Default::default()
     };
     let mut lift = 0.;
@@ -96,12 +96,12 @@ pub fn demonstrate(p: &mut Pose, surface: usize, t: f32, carry: bool) -> Guide {
     }
 }
 
-#[cfg(feature = "rooms")]
 #[derive(Default)]
 pub struct Tracker {
     last: Option<f32>,
     next: f32,
     last_root: V,
+    last_facing: (f32, f32),
     planes: [Option<Plane>; 2], // world-space samples, reprojected between probes
     state: Contact,
     airborne: f32,
@@ -109,8 +109,7 @@ pub struct Tracker {
     falling: f32,
 }
 
-#[cfg(feature = "rooms")]
-fn sample_ground(surf: &Surf, pose: &Pose, root: V, s: f32, c: f32) -> [Option<Plane>; 2] {
+fn sample_ground(surf: &Hulls, pose: &Pose, root: V, s: f32, c: f32) -> [Option<Plane>; 2] {
     // Two short boot casts at walking cadence. Standing on an edge can leave
     // one boot unsupported; never snap that one onto a different floor below.
     let mut planes = [3, 6].map(|i| {
@@ -144,15 +143,24 @@ fn sample_ground(surf: &Surf, pose: &Pose, root: V, s: f32, c: f32) -> [Option<P
     planes
 }
 
-#[cfg(feature = "rooms")]
+/// The local mover knows the exact bank and airborne bit. Room riders
+/// infer both from their interpolated position and our map queries.
+pub(super) struct Step {
+    pub feet: V,
+    pub yaw: (f32, f32),
+    pub velocity: V,
+    pub carry: bool,
+    pub ducked: bool,
+    pub grounded: Option<bool>,
+    pub bank: Option<Plane>,
+}
 impl Tracker {
     pub fn conform(
         &mut self,
         pose: &mut Pose,
-        ghost: surf_rooms::Ghost,
-        yaw: (f32, f32),
+        step: Step,
         t: f32,
-        surf: &Surf,
+        surf: Option<&Hulls>,
     ) -> Option<contact::Scrape> {
         let dt = self.last.map_or(0., |last| t - last);
         if !(0.0..0.24).contains(&dt) {
@@ -160,14 +168,22 @@ impl Tracker {
         }
         let first = self.last.is_none();
         self.last = Some(t);
-        let (s, c) = yaw;
-        let feet = ghost.pose.feet;
-        let [x, y, vz] = ghost.velocity;
+        let (s, c) = step.yaw;
+        let feet = step.feet;
+        let [x, y, vz] = step.velocity;
         let speed = x * x + y * y;
         let moved = add(feet, scale(self.last_root, -1.));
-        if first || t >= self.next || dot(moved, moved) > 36. * 36. {
+        if step.bank.is_some() || step.grounded == Some(false) {
+            self.next = t;
+            self.planes = [None; 2];
+        } else if first
+            || t >= self.next
+            || dot(moved, moved) > 36. * 36.
+            || s * self.last_facing.0 + c * self.last_facing.1 < 0.985
+        {
+            self.last_facing = step.yaw;
             self.last_root = feet;
-            self.planes = sample_ground(surf, pose, feet, s, c);
+            self.planes = surf.map_or([None; 2], |h| sample_ground(h, pose, feet, s, c));
             let hz = if speed > 320. * 320. || vz.abs() > 80. {
                 40.
             } else if speed > 1. {
@@ -178,12 +194,15 @@ impl Tracker {
             self.next = t + 1. / hz;
         }
         let local = |[x, y, z]: V| [c * x + s * y, c * y - s * x, z];
-        let samples = self.planes.map(|p| {
+        let mut samples = self.planes.map(|p| {
             p.map(|p| Plane {
                 point: local(add(p.point, scale(feet, -1.))),
                 normal: local(p.normal),
             })
         });
+        if let Some(bank) = step.bank {
+            samples = [Some(bank); 2];
+        }
         let mut ramp = 0f32;
         let mut supported = false;
         for p in samples.iter().flatten() {
@@ -194,9 +213,18 @@ impl Tracker {
             }
             // Ignore the brief overlap on takeoff. A ramp has its own normal
             // speed; ascending along it is not a jump.
-            supported |= dot(local(ghost.velocity), p.normal) < 140.;
+            supported |= dot(local(step.velocity), p.normal) < 140.;
         }
-        self.state.carry = ghost.gear & 1 != 0;
+        if let Some(grounded) = step.grounded {
+            supported = grounded || step.bank.is_some();
+        }
+        self.state.carry = step.carry;
+        let goal = if step.ducked { 0. } else { 1. };
+        self.state.upright +=
+            (goal - self.state.upright) * if first { 1. } else { 1. - (-21. * dt).exp() };
+        if (goal - self.state.upright).abs() < 0.001 {
+            self.state.upright = goal;
+        }
         let marks = self.update(
             pose,
             samples,
@@ -232,7 +260,7 @@ impl Tracker {
         [side, vz]: [f32; 2],
         dt: f32,
     ) -> Option<contact::Scrape> {
-        let mix = if dt == 0. { 1. } else { 1. - (-19. * dt).exp() };
+        let mix = if dt == 0. { 1. } else { 1. - (-16. * dt).exp() };
         let state = &mut self.state;
         if supported {
             if self.airborne > 0.075 && self.falling > 90. {
@@ -304,11 +332,11 @@ mod tests {
         let pose = rig::sample([0.; 3]);
         let mut a = pose;
         let mut b = pose;
-        demonstrate(&mut a, 2, 0., false);
-        demonstrate(&mut b, 3, 0., false);
+        demonstrate(&mut a, 2, 0., false, true);
+        demonstrate(&mut b, 3, 0., false, true);
         assert!(a[3].p[2] > a[6].p[2] && b[6].p[2] > b[3].p[2]);
-        let phases =
-            [0.3, 0.85, 1.4, 1.79].map(|t| demonstrate(&mut pose.clone(), 4, t, false).label);
+        let phases = [0.3, 0.85, 1.4, 1.79]
+            .map(|t| demonstrate(&mut pose.clone(), 4, t, false, false).label);
         assert_eq!(phases, ["Launch", "Apex", "Descent", "Touchdown"]);
     }
     #[cfg(feature = "rooms")]
@@ -349,7 +377,54 @@ mod tests {
             assert_eq!(track.state.air, 1.);
         }
     }
-    #[cfg(feature = "rooms")]
+    #[test]
+    fn local_air_to_bank_eases_before_standing_and_ducking() {
+        let mut track = Tracker::default();
+        let face = Plane {
+            normal: [0., -0.8, 0.6],
+            point: [0., 10., -8.],
+        };
+        let mut last = 0.;
+        for i in 0..=150 {
+            let mut pose = rig::animate([7., 34., 0.], 0., 0., 0., false);
+            track.conform(
+                &mut pose,
+                Step {
+                    feet: [0.; 3],
+                    yaw: (0., 1.),
+                    velocity: [450., 0., 0.],
+                    carry: false,
+                    ducked: i >= 80,
+                    grounded: Some(false),
+                    bank: (i > 0).then_some(face),
+                },
+                i as f32 / 120.,
+                None,
+            );
+            if i == 0 {
+                assert_eq!(track.state.air, 1.);
+            }
+            if i == 1 {
+                assert!(track.state.air > 0.8 && track.state.ramp > 0. && track.state.ramp < 0.2);
+            }
+            if i == 79 {
+                assert!(track.state.ramp > 0.99 && track.state.upright > 0.99);
+            }
+            if i == 80 {
+                assert!(track.state.upright > 0.8 && track.state.upright < 1.);
+            }
+            if i > 0 {
+                assert!(
+                    (pose[10].p[2] - last).abs() < 5.,
+                    "abrupt head change at {i}: {last} to {}",
+                    pose[10].p[2]
+                );
+            }
+            last = pose[10].p[2];
+        }
+        assert!(track.state.upright < 0.001);
+    }
+
     #[test]
     fn no_launch_at_a_seam_and_one_compression_per_landing() {
         let mut track = Tracker::default();

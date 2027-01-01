@@ -35,7 +35,7 @@ fn remaining(at: u64, from: u64, to: u64) -> String {
     }
 }
 impl Ui {
-    pub(super) fn mission_page(&mut self, b: &Browser, look: Look) {
+    pub(super) fn mission_page(&mut self, b: &Browser, look: Look, invited: bool) {
         let l = &b.layout;
         let s = l.scale;
         let story = &b.story;
@@ -51,7 +51,13 @@ impl Ui {
         } else {
             format!("{} trophies", book.trophies)
         };
-        self.align_right(x + w - 14. * s, y + 27. * s, 14. * s, GOLD, &summary);
+        self.align_right(
+            x + w - 14. * s,
+            y + l.header() * 0.5 + 6. * s,
+            14. * s,
+            GOLD,
+            &summary,
+        );
         for (i, label) in ["Next", "WOS (web)"].into_iter().enumerate() {
             self.menu_chip(
                 b,
@@ -265,10 +271,10 @@ impl Ui {
                 );
             }
         }
-        self.mission_detail(b);
+        self.mission_detail(b, invited);
     }
 
-    fn mission_detail(&mut self, b: &Browser) {
+    fn mission_detail(&mut self, b: &Browser, invited: bool) {
         let l = &b.layout;
         let s = l.scale;
         let story = &b.story;
@@ -284,8 +290,14 @@ impl Ui {
             Some(m) if m.map.is_empty() => "Coming soon",
             Some(m) => &m.map,
         };
-        self.clipped([left, y + 29. * s], 21. * s, INK, name, width);
-        if l.play[1] - y > 62. * s
+        self.clipped(
+            [left, y + l.header() * 0.5 + 8. * s],
+            21. * s,
+            INK,
+            name,
+            width,
+        );
+        if l.play[1] - y > l.header() + 24. * s
             && let Some(m) = m
         {
             let mut line = format!("{:02}    /    {}", m.number, route(m));
@@ -383,13 +395,13 @@ impl Ui {
                     );
                 }
             }
-            let play = b.mission_map();
+            let play = b.mission_map(invited);
             let hit = if b.status == Connection::Disconnected {
                 Hit::Retry
             } else {
                 Hit::Load
             };
-            let download = b.download_button();
+            let download = b.download_button(invited);
             self.menu_chip(
                 b,
                 hit,
@@ -506,14 +518,14 @@ impl Ui {
             "WOS results are separate from Next.".into()
         };
         let inset = if story.wos {
-            let play = b.mission_map();
+            let play = b.mission_map(invited);
             let button = b.practice_button();
             let hit = if b.status == Connection::Disconnected {
                 Hit::Retry
             } else {
                 Hit::Load
             };
-            let download = b.download_button();
+            let download = b.download_button(invited);
             self.menu_chip(
                 b,
                 hit,

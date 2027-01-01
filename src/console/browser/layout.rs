@@ -2,6 +2,7 @@
 //! Pixel geometry shared by native rendering and hit testing. Never grow the
 //! header when changing route; all scrolling is local to the active pane.
 use super::{Mode, Rect};
+const HEADER: f32 = 46.;
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
     pub screen: [f32; 2],
@@ -10,6 +11,7 @@ pub struct Layout {
     pub gap: f32,
     pub left: Rect,
     pub detail: Rect,
+    pub banner: Rect,
     pub board: Rect,
     pub social: Rect,
     pub list: Rect,
@@ -109,14 +111,17 @@ impl Layout {
         let dx = pad + lw + gap;
         let detail = [dx, top, dw, height];
         let social = [right - social_width, top, social_width, height];
-        let banner = (height * 0.29)
+        let split = (height * 0.29)
+            .round()
             .clamp(s(106.), s(234.))
             .min(height - s(205.));
-        let board = [dx, top + banner, dw, height - banner];
-        let title = s(43.);
+        let board = [dx, top + split, dw, height - split];
+        let banner = [dx, top, dw, split - (gap * 0.5).round()];
+        let header = s(HEADER);
         let inset = s(10.);
         let button = s(34.);
-        let filters = [pad + inset, top + title, lw - 2. * inset, button];
+        let controls = header + inset;
+        let filters = [pad + inset, top + controls, lw - 2. * inset, button];
         let find = [
             pad + inset,
             filters[1] + button + 6.,
@@ -127,7 +132,7 @@ impl Layout {
         let y = if maps {
             find[1] + button + 6.
         } else {
-            top + title
+            top + controls
         };
         let list = [pad + 6., y, lw - 16., top + height - y - 6.];
         let rows = (list[3]
@@ -142,7 +147,7 @@ impl Layout {
         .max(1.) as usize;
         let social_tabs = [
             social[0] + inset,
-            top + title,
+            top + controls,
             social_width - 2. * inset,
             button,
         ];
@@ -155,7 +160,7 @@ impl Layout {
             top + height - py - 6.,
         ];
         let people_rows = (people[3] / s(57.)).floor().max(1.) as usize;
-        let routes = [dx + inset, board[1] + title, dw - 2. * inset, button];
+        let routes = [dx + inset, board[1] + controls, dw - 2. * inset, button];
         let live = [routes[0], routes[1] + button, routes[2], s(33.)];
         let route_count = (routes[2] / s(34.)).floor().max(1.) as usize;
         let by = if roster {
@@ -167,9 +172,19 @@ impl Layout {
         let board_rows = (board_list[3] / s(if roster { 52. } else { 40. }))
             .floor()
             .max(1.) as usize;
-        let play = [dx + 6., board[1] - s(51.), s(150.).min(dw * 0.5), s(40.)];
-        let roster = [dx + dw - s(133.), play[1], s(127.), play[3]];
-        let source = [dx + dw - inset - s(146.), board[1] + 4., s(146.), button];
+        let play = [
+            dx + inset,
+            top + banner[3] - inset - s(40.),
+            s(150.).min(dw * 0.5),
+            s(40.),
+        ];
+        let roster = [dx + dw - inset - s(127.), play[1], s(127.), play[3]];
+        let source = [
+            dx + dw - inset - s(146.),
+            board[1] + ((header - button) * 0.5).round(),
+            s(146.),
+            button,
+        ];
         let close = [right - s(38.), (top - s(36.)) / 2., s(38.), s(36.)];
         let toggle = [close[0] - s(10.) - s(99.), close[1], s(99.), close[3]];
         let start = pad + if w >= s(1140.) { s(223.) } else { 0. };
@@ -186,6 +201,7 @@ impl Layout {
             gap,
             left,
             detail,
+            banner,
             board,
             social,
             list,
@@ -266,7 +282,7 @@ impl Layout {
     }
     /// Header, including the title and any actions, in physical pixels.
     pub fn header(&self) -> f32 {
-        (42. * self.scale).round()
+        (HEADER * self.scale).round()
     }
     pub fn fitting_header(&self) -> f32 {
         (self.fitting()[1][3] * 0.105).round()

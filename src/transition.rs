@@ -51,6 +51,7 @@ pub struct Start {
     pub practice: bool,
     camera: Option<(V, V)>,
     surf: Option<Box<Surf>>,
+    crash_map: Option<Box<crate::play::surf::Hulls>>,
     points: Vec<(String, V, V)>,
     course: Option<Course>,
     warning: Option<String>,
@@ -61,6 +62,7 @@ impl Start {
             return Ok(Self {
                 practice: false,
                 surf: None,
+                crash_map: None,
                 camera: Some(([0.; 3], [0.; 3])),
                 points: vec![],
                 course: None,
@@ -124,6 +126,13 @@ impl Start {
             practice,
             camera,
             surf,
+            crash_map: if mode.native() {
+                Surf::scenery(files)
+                    .map_err(|e| eprintln!("No crash scenery: {e}"))
+                    .ok()
+            } else {
+                None
+            },
             points,
             course,
             warning,
@@ -140,6 +149,7 @@ impl Start {
         if let Some(world) = self.surf {
             g.begin_surf(world);
         }
+        g.crash_map = self.crash_map;
         g.points = self.points;
         if let Some(mut course) = self.course {
             if self.practice {

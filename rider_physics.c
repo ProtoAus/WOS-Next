@@ -14,6 +14,7 @@ enum Part {
 typedef struct {
     b3WorldId world;
     b3BodyId body[PartCount];
+    b3MeshData *mesh; // The world borrows this until b3DestroyWorld.
 } Doll;
 
 // The helmet follows Neck, not Head. Capsules include the boots and gloves.
@@ -53,6 +54,32 @@ static bool slab(b3WorldId world, b3Vec3 normal, float distance) {
     shape.filter.categoryBits = Scenery;
     b3BoxHull box = b3MakeBoxHull(2048, 2048, 64);
     return B3_IS_NON_NULL(b3CreateHullShape(id, &shape, &box.base));
+}
+
+// One static shape with a triangle BVH. b3CreateMesh copies its inputs.
+static bool scenery(Doll *doll, const float *points, int count) {
+    if (!points || count < 1 || count > 2048) return false;
+    b3MeshDef mesh = {.triangleCount = count, .vertexCount = count * 3,
+                      .useMedianSplit = true, .identifyEdges = true,
+                      .weldVertices = true, .weldTolerance = 0.015625f};
+    mesh.vertices = malloc(mesh.vertexCount * sizeof(*mesh.vertices));
+    mesh.indices = malloc(mesh.vertexCount * sizeof(*mesh.indices));
+    if (mesh.vertices && mesh.indices) {
+        for (int i = 0; i < mesh.vertexCount; i++) {
+            mesh.vertices[i] = vec(points + 3 * i);
+            mesh.indices[i] = i;
+        }
+        doll->mesh = b3CreateMesh(&mesh, NULL, 0);
+    }
+    free(mesh.vertices);
+    free(mesh.indices);
+    if (!doll->mesh) return false;
+    b3BodyDef body = b3DefaultBodyDef();
+    b3BodyId id = b3CreateBody(doll->world, &body);
+    if (B3_IS_NULL(id)) return false;
+    b3ShapeDef shape = b3DefaultShapeDef();
+    shape.filter.categoryBits = Scenery;
+    return B3_IS_NON_NULL(b3CreateMeshShape(id, &shape, doll->mesh, b3Vec3_one));
 }
 
 static bool shape_part(b3BodyId id, enum Part part) {
@@ -112,26 +139,30 @@ static bool connect(Doll *doll, enum Part part) {
 
 void rider_doll_drop(Doll *doll) {
     if (B3_IS_NON_NULL(doll->world)) b3DestroyWorld(doll->world);
+    if (doll->mesh) b3DestroyMesh(doll->mesh);
     free(doll);
 }
 
 Doll *rider_doll_new(const Joint pose[17], const float velocity[3], float floor_distance,
-                     const float *wall) {
+                     const float *wall, const float *points, int triangles, unsigned broken) {
     // Doll holds the exclusive Rust guard across creation, stepping and teardown.
     static bool initialized;
     if (!initialized) {
         b3SetLengthUnitsPerMeter(40);
         initialized = true;
     }
-    Doll *doll = malloc(sizeof(*doll));
+    Doll *doll = calloc(1, sizeof(*doll));
     if (!doll) return NULL;
     b3WorldDef world = b3DefaultWorldDef();
     world.workerCount = 1;
     world.gravity = (b3Vec3){0, 0, -800};
     world.maximumLinearSpeed = 900;
     doll->world = b3CreateWorld(&world);
-    if (B3_IS_NULL(doll->world) || !slab(doll->world, b3Vec3_axisZ, floor_distance) ||
-        (wall && !slab(doll->world, vec(wall), wall[3]))) goto fail;
+    if (B3_IS_NULL(doll->world)) goto fail;
+    if (triangles) {
+        if (!scenery(doll, points, triangles)) goto fail;
+    } else if (!slab(doll->world, b3Vec3_axisZ, floor_distance) ||
+               (wall && !slab(doll->world, vec(wall), wall[3]))) goto fail;
 
     for (enum Part i = Pelvis; i < PartCount; i++) {
         const Joint *j = &pose[parts[i].bone];
@@ -145,7 +176,14 @@ Doll *rider_doll_new(const Joint pose[17], const float velocity[3], float floor_
         body.sleepThreshold = 8;
         doll->body[i] = b3CreateBody(doll->world, &body);
         if (B3_IS_NULL(doll->body[i]) || !shape_part(doll->body[i], i)) goto fail;
-        if (i != Pelvis && !connect(doll, i)) goto fail;
+        // The crash has already happened. Start with the failed mount open;
+        // keep all joints below it, including the elbow or knee, working.
+        if (broken & (1u << parts[i].bone)) {
+            float side = i == ArmL || i == ThighL || i == ForearmL || i == ShinL ? 1 : -1;
+            b3Vec3 kick = {-85, 115 * side, i == Helmet ? 155 : 75};
+            b3Body_ApplyLinearImpulseToCenter(doll->body[i], b3MulSV(parts[i].mass, kick), true);
+            b3Body_SetAngularVelocity(doll->body[i], (b3Vec3){side * 9, -8, 4});
+        } else if (i != Pelvis && !connect(doll, i)) goto fail;
     }
     // One kick to break up rigid translation; velocity is already speed-limited.
     b3Vec3 impulse = b3MulSV(0.2f * parts[Chest].mass, vec(velocity));

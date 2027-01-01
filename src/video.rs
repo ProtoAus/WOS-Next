@@ -566,7 +566,7 @@ impl Video {
         v: &View,
         ui: &[Quad],
         shot: Option<&str>,
-        terrain: Option<&crate::play::surf::Surf>,
+        terrain: Option<&crate::play::surf::Hulls>,
     ) -> Result<bool> {
         self.render_to(files, s, v, ui, shot, terrain, None)
     }
@@ -578,7 +578,7 @@ impl Video {
         v: &View,
         ui: &[Quad],
         shot: Option<&str>,
-        terrain: Option<&crate::play::surf::Surf>,
+        terrain: Option<&crate::play::surf::Hulls>,
         photo: Option<&mut Photo>,
     ) -> Result<bool> {
         let (sp, cp) = v.pitch.to_radians().sin_cos();

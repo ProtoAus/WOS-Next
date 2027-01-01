@@ -368,7 +368,7 @@ fn run() -> Result<()> {
             "4K map photography: --photo-queue [--menu-web] [--map NAME] [--list]  (see PHOTOS.md)"
         );
         println!(
-            "Run without a map for Lobbies / Maps. See MENU.md for [MAP] --online DIR, [MAP] --lobby DIR, [MAP] --lan-lobby DIR, --menu-web and --classic-menu. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --export-run RUN.run NEW.wosc [--stage N] | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--light-cache-mib 0..256] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
+            "Run without a map for Lobbies / Maps. See MENU.md for [MAP] --online DIR, [MAP] --lobby DIR, [MAP] --lan-lobby DIR, --menu-web and --classic-menu. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --export-run RUN.run NEW.wosc [--stage N] | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound | --no-sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--light-cache-mib 0..256] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
         );
         #[cfg(feature = "shadow")]
         println!(
@@ -548,7 +548,7 @@ fn run() -> Result<()> {
         return Err("--menu-web requires a build with --features menu-web".into());
     }
     // Direct-map and scripted launches keep their working local switcher.
-    // The full-screen browser never offers a local Play action.
+    // Standalone UI launches local maps. Directory clients still need admission.
     if (menu || has("--menu-web")) && !has("--classic-menu") {
         let mut browser = console::browser::Browser::new(has("--menu-web"));
         browser.story.storage(!has("--factory"));
@@ -707,7 +707,12 @@ fn run() -> Result<()> {
         );
     }
     // Device construction is optional, after all headless early returns.
-    let mut sound = if has("--sound") {
+    // Ordinary interactive play has audio. Keep scripted benchmarks and
+    // one-shot captures silent unless explicitly requested.
+    let mut sound = if !has("--no-sound")
+        && (has("--sound")
+            || (!has("--frames") && !still && !capture && poses.is_empty() && replay.is_none()))
+    {
         audio::Audio::open()
     } else {
         None
@@ -826,6 +831,7 @@ fn run() -> Result<()> {
                 return true;
             }
             let progress = g.course.as_ref().map(course::Course::progress);
+            let mut impact = None;
             if let Some(r) = &replay {
                 if ri == r.inputs.len() {
                     return false;
@@ -834,10 +840,16 @@ fn run() -> Result<()> {
                 ri += 1;
             } else {
                 recording.tick(g, c);
-                crashes.observe(g, c, t);
+                impact = crashes.observe(g, c, t);
+                if impact.is_some() {
+                    crashes.impact_camera(c);
+                }
             }
             if let Some(audio) = &mut sound {
                 audio.tick(g, progress);
+                if let Some(broken) = impact {
+                    audio.crash(broken);
+                }
             }
             true
         });
@@ -876,9 +888,6 @@ fn run() -> Result<()> {
         if c.board.open {
             c.board.sync(&g);
         }
-        if let Some(audio) = &mut sound {
-            audio.submit(&c);
-        }
         if g.quit {
             // Keep scripted captures/replays on their original one-shot path.
             if capture || still || !poses.is_empty() {
@@ -914,12 +923,20 @@ fn run() -> Result<()> {
                 None,
                 None,
             )?;
+            // Ordinary Anubis loads use the hallway. A timed offline mission
+            // needs Practice just like a directory start, or its pending
+            // main/bonus would be discarded by enter_level.
+            let mission = c
+                .browser
+                .as_ref()
+                .and_then(|b| b.story.pending.as_ref())
+                .is_some_and(|(map, _)| map.eq_ignore_ascii_case(&next));
             match transition::prepare(
                 &mut gpu,
                 &mut g.gamepad,
                 &next,
                 has("--preview"),
-                has("--practice") || (directory && maps::compat::course(&next)),
+                has("--practice") || ((directory || mission) && maps::compat::course(&next)),
                 directory,
                 #[cfg(feature = "rooms")]
                 |build| {
@@ -1037,7 +1054,16 @@ fn run() -> Result<()> {
         gpu.fitting = gpu
             .studio
             .show(c.front_browser().and_then(|b| b.fitting(&c, t)));
-        scene.debris(crashes.frame(t, &g, &c, view.eye));
+        if let Some(audio) = &mut sound {
+            let audition = gpu.fitting.as_ref().filter(|p| p.lab && p.crash.is_some());
+            if let Some(broken) = audition.and_then(|p| p.cue) {
+                audio.crash(broken);
+            }
+            audio.submit(&c, audition.is_some());
+        }
+        if poses.is_empty() && replay.is_none() {
+            crashes.present(&g, &mut c, &mut view, &mut scene);
+        }
         let browser_only = c.front_browser().is_some()
             && (!gpu.blur || gpu.fitting.is_some())
             && !still
@@ -1081,8 +1107,7 @@ fn run() -> Result<()> {
                     let (s, co) = view.yaw.to_radians().sin_cos();
                     let (sp, cp) = view.pitch.to_radians().sin_cos();
                     let end = scene::add(view.eye, scene::scale([co * cp, s * cp, -sp], 4096.));
-                    g.surf
-                        .as_ref()
+                    g.scenery()
                         .and_then(|map| map.visual_contact(view.eye, end))
                         .map_or(4096., |(point, _)| {
                             let v = scene::add(point, scene::scale(view.eye, -1.));
@@ -1138,7 +1163,7 @@ fn run() -> Result<()> {
                 &view,
                 &ui.verts,
                 filename.as_deref(),
-                g.surf.as_deref(),
+                g.scenery(),
             )?
         };
         if !presented {
@@ -1399,6 +1424,7 @@ fn switch(level: &str, args: &[String]) -> Result<()> {
         "--profile-frames",
         "--load-profile",
         "--sound",
+        "--no-sound",
     ] {
         if args.iter().any(|x| x == flag) {
             cmd.arg(flag);

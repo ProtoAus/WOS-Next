@@ -16,6 +16,9 @@ unsafe extern "C" {
         velocity: *const f32,
         floor_distance: f32,
         wall: *const f32,
+        points: *const f32,
+        triangles: i32,
+        broken: u32,
     ) -> *mut c_void;
     fn rider_doll_step(world: *mut c_void, pose: *mut Joint) -> bool;
     fn rider_doll_drop(world: *mut c_void);
@@ -47,13 +50,35 @@ fn valid(joint: &Joint) -> bool {
 }
 
 impl Doll {
-    pub fn new(
+    #[cfg(test)]
+    fn new(
         pose: &Pose,
         velocity: [f32; 3],
         floor_z: f32,
         wall: Option<([f32; 3], [f32; 3])>,
     ) -> Option<Self> {
+        Self::launch(pose, velocity, floor_z, wall, &mut [], 0)
+    }
+    pub fn launch(
+        pose: &Pose,
+        velocity: [f32; 3],
+        floor_z: f32,
+        wall: Option<([f32; 3], [f32; 3])>,
+        mesh: &mut [[[f32; 3]; 3]],
+        broken: u32,
+    ) -> Option<Self> {
         let origin = pose[0].pos();
+        if mesh.len() > 2048 {
+            return None;
+        }
+        for v in mesh.iter_mut().flatten() {
+            for (x, o) in v.iter_mut().zip(origin) {
+                *x -= o;
+                if !(x.abs() < 4096.) {
+                    return None;
+                }
+            }
+        }
         let floor_distance = origin[2] - floor_z;
         if !pose.iter().all(valid) || !(0. ..=4096.).contains(&floor_distance) {
             return None;
@@ -90,13 +115,16 @@ impl Doll {
         let velocity = velocity.map(|v| v * (600. / speed.max(600.)));
         let slot = ACTIVE.try_lock().ok()?;
         // SAFETY: exclusive slot; C copies the 17 validated transforms, the
-        // velocity triple and (if present) the four plane components on entry.
+        // velocity triple, optional plane, and 9 finite floats per triangle.
         let world = NonNull::new(unsafe {
             rider_doll_new(
                 local.as_ptr(),
                 velocity.as_ptr(),
                 floor_distance,
                 plane.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
+                mesh.as_ptr().cast(),
+                mesh.len() as i32,
+                broken,
             )
         })?;
         Some(Self {
@@ -149,6 +177,7 @@ mod tests {
     #[test]
     #[ignore = "release-only cosmetic solver cost, run in isolation"]
     fn step_cost() {
+        let _serial = crate::rider::SOLVER_TEST.lock().unwrap();
         let mut steps = Vec::with_capacity(1200);
         let mut startup = Vec::new();
         for run in 0..20 {
@@ -190,7 +219,59 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release cost with pinned map; run in isolation"]
+    fn mapped_crash_cost() -> crate::pack::Result<()> {
+        use crate::{maps, play::surf::Surf};
+        use std::time::Instant;
+        let _serial = crate::rider::SOLVER_TEST.lock().unwrap();
+        let (files, _) = maps::load_level("surf_anubis", true, false)?;
+        let scenery = Surf::scenery(&files)?;
+        let origin = Surf::read(&files)?.spawn.pos;
+        let mut begin = Vec::new();
+        let mut steps = Vec::new();
+        let mut triangles = 0;
+        for _ in 0..32 {
+            let mut pose = sample([0.; 3]);
+            let start = Instant::now();
+            let mut mesh = scenery.wreck_mesh(origin);
+            triangles = mesh.len();
+            assert!(triangles > 0 && triangles <= 2048);
+            let mut doll = Doll::launch(
+                &pose,
+                [168., 0., 0.],
+                0.,
+                None,
+                &mut mesh,
+                (1 << 11) | (1 << 4),
+            )
+            .unwrap();
+            begin.push(start.elapsed().as_nanos());
+            for _ in 0..120 {
+                let tick = Instant::now();
+                pose = doll.step();
+                steps.push(tick.elapsed().as_nanos());
+                if !doll.awake {
+                    break;
+                }
+            }
+            assert!(pose.iter().all(valid));
+        }
+        begin.sort_unstable();
+        steps.sort_unstable();
+        assert!(steps.len() >= 32 * 15);
+        eprintln!(
+            "{triangles} triangles; extraction + launch us p50/p95 {}/{}; active tick us p50/p95 {}/{}",
+            begin[16] / 1000,
+            begin[30] / 1000,
+            steps[steps.len() / 2] / 1000,
+            steps[steps.len() * 95 / 100] / 1000
+        );
+        Ok(())
+    }
+
+    #[test]
     fn one_wreck_falls_hits_a_wall_and_preserves_attachments() {
+        let _serial = crate::rider::SOLVER_TEST.lock().unwrap();
         let mut pose = sample([0.; 3]);
         for joint in &mut pose {
             joint.p[0] += 8192.;

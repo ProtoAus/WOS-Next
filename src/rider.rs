@@ -2,14 +2,22 @@
 //! Two rigid meshes, one pose for rendering, inspection, sockets and FX.
 //! No gameplay state or network-controlled resource lookups live here.
 use crate::console::Console;
+mod breakup;
+mod camera;
 mod crash;
+pub use camera::{Controls as Chase, Local};
+mod oil;
+pub use skid::Fleck;
 #[cfg(feature = "box3d")]
 mod doll;
+#[cfg(all(test, feature = "box3d"))]
+pub(crate) static SOLVER_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub mod gear;
 pub mod hit;
 mod playback;
 mod rig;
 mod skid;
+mod stride;
 mod terrain;
 pub use crash::{Crashes, Debris};
 pub use playback::Studio;
@@ -89,6 +97,7 @@ pub struct Request {
     pub controls: Controls,
     pub now: f32,
     pub physics: bool,
+    pub breakage: bool,
     pub particles: bool,
 }
 pub struct Preview {
@@ -100,6 +109,8 @@ pub struct Preview {
     pub mode: usize,
     pub lab: bool,
     pub crash: Option<&'static str>,
+    pub flash: Option<breakup::Flash>,
+    pub cue: Option<bool>,
     pub sample: terrain::Guide,
     pub unit: f32,
     pub marks: u32,
@@ -239,29 +250,44 @@ impl Instance {
     #[cfg(feature = "rooms")]
     pub fn world(g: surf_rooms::Ghost) -> Self {
         let p = g.pose;
-        let [dx, dy, dz] = g.velocity;
-        let speed2 = dx * dx + dy * dy;
-        let (s, c) = p.yaw.to_radians().sin_cos();
-        let forward = c * dx + s * dy;
-        let side = c * dy - s * dx;
-        let frames = if !p.ducked && (speed2 > 345. * 345. || dz.abs() > 105.) {
-            [7., 34., (dz.abs() / 900.).min(1.)]
-        } else if speed2 < 8. * 8. {
-            let idle = if p.ducked { 9. } else { 0. };
-            [idle, idle, 0.]
+        let facing = p.yaw.to_radians().sin_cos();
+        Self::new(
+            p.feet,
+            facing,
+            gait(g.velocity, facing, p.ducked, g.phase),
+            g.paint,
+            g.alpha,
+        )
+    }
+}
+
+// The same animation keys for a room rider and the local chase model.
+fn gait([dx, dy, dz]: V, (s, c): (f32, f32), ducked: bool, phase: f32) -> V {
+    let speed2 = dx * dx + dy * dy;
+    let forward = c * dx + s * dy;
+    let side = c * dy - s * dx;
+    if speed2 > 345. * 345. || dz.abs() > 105. {
+        // Don't cycle the sneak animation at surf speed. The contact solver
+        // supplies the low body and hand brace separately on a ducked bank.
+        if ducked {
+            [9., 9., 0.]
         } else {
-            let lateral = side.abs() > forward.abs();
-            let start = match (p.ducked, lateral) {
-                (true, true) => 22,
-                (true, false) => 10,
-                (false, true) => 16,
-                _ if speed2 < 145. * 145. => 28,
-                _ => 1,
-            };
-            let direction = if lateral { side } else { forward };
-            cycle(start, g.phase * direction.signum())
+            [7., 34., (dz.abs() / 900.).min(1.)]
+        }
+    } else if speed2 < 8. * 8. {
+        let idle = if ducked { 9. } else { 0. };
+        [idle, idle, 0.]
+    } else {
+        let lateral = side.abs() > forward.abs();
+        let start = match (ducked, lateral) {
+            (true, true) => 22,
+            (true, false) => 10,
+            (false, true) => 16,
+            _ if speed2 < 145. * 145. => 28,
+            _ => 1,
         };
-        Self::new(p.feet, (s, c), frames, g.paint, g.alpha)
+        let direction = if lateral { side } else { forward };
+        cycle(start, phase * direction.signum())
     }
 }
 
@@ -341,6 +367,7 @@ mod tests {
                 gear: 3,
                 yaw,
                 physics: false,
+                breakage: false,
                 particles: true,
             };
             for crash in [0, 1] {
@@ -394,6 +421,7 @@ mod tests {
                                 yaw: 157. + tick as f32 * 45.,
                                 paint: [0; 2],
                                 physics: false,
+                                breakage: false,
                                 particles: true,
                                 controls: Controls {
                                     surface,
@@ -421,7 +449,7 @@ mod tests {
                 .fitting()[0];
             let [x, y, w, h] = rect;
             for surface in [2, 3] {
-                for gear in [0, 3] {
+                for (gear, stance) in [(0, 1), (0, 3), (3, 1)] {
                     let mut studio = Studio::default();
                     for tick in 0..24 {
                         let req = Request {
@@ -430,9 +458,10 @@ mod tests {
                             now: tick as f32 * 0.1,
                             yaw: 157. + 30. * tick as f32,
                             paint: [0; 2],
-                            stance: 1,
+                            stance,
                             gear,
                             physics: false,
+                            breakage: false,
                             particles: true,
                             controls: Controls {
                                 surface,
@@ -462,7 +491,7 @@ mod tests {
                                 glows += 1;
                             }
                         });
-                        assert_eq!(glows, if gear & 1 == 0 { 2 } else { 1 });
+                        assert_eq!(glows, if stance == 3 && gear & 1 == 0 { 2 } else { 1 });
                     }
                 }
             }

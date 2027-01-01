@@ -268,15 +268,34 @@ impl Browser {
             gear: c.num("rider_gear") as u8,
             controls: self.controls,
             physics: cfg!(feature = "box3d"),
+            breakage: c.on("rider_breakage"),
             particles: c.on("r_drawparticles"),
         })
     }
+    /// No directory is different from a lost connection. A classic single-map
+    /// invitation also has no directory, but isn't a standalone session.
+    pub fn play_access(&self, invited: bool) -> Result<(), &'static str> {
+        match self.status {
+            Connection::Online => Ok(()),
+            Connection::Unavailable
+                if !invited
+                    && (self.page == 1 || self.missions())
+                    && self.target.is_none()
+                    && self.players.is_empty() =>
+            {
+                Ok(())
+            }
+            Connection::Unavailable => Err("Room required"),
+            Connection::Connecting => Err("Connecting..."),
+            Connection::Disconnected => Err("Reconnect  F6"),
+        }
+    }
     #[cfg(not(feature = "menu-web"))]
-    pub fn download_button(&self) -> Option<String> {
+    pub fn download_button(&self, _invited: bool) -> Option<String> {
         None
     }
     #[cfg(not(feature = "menu-web"))]
-    pub fn download_hint(&self) -> Option<String> {
+    pub fn download_hint(&self, _invited: bool) -> Option<String> {
         None
     }
     pub fn loaded(&self) -> bool {
@@ -1162,6 +1181,16 @@ impl Browser {
     }
 }
 impl Console {
+    pub fn invited(&self) -> bool {
+        #[cfg(feature = "rooms")]
+        {
+            self.invited
+        }
+        #[cfg(not(feature = "rooms"))]
+        {
+            false
+        }
+    }
     #[cfg(feature = "rooms")]
     pub fn show_browser(&mut self) {
         self.release();
@@ -1262,19 +1291,22 @@ impl Console {
         if (5..=7).contains(&e.kind) {
             self.mouse = [e.x, e.y]
         }
+        #[cfg(feature = "menu-web")]
+        let invited = self.invited();
         let b = self.browser.as_mut().unwrap();
         b.resize(screen);
         let hit = b.input(e, key, self.mouse);
         #[cfg(feature = "menu-web")]
         {
             b.check_intent();
-            if hit == Hit::Load && b.request_download(e.kind == 6 && e.clicks == 1) {
+            if hit == Hit::Load && b.request_download(e.kind == 6 && e.clicks == 1, invited) {
                 return;
             }
         }
         self.browser_action(hit);
     }
     fn browser_action(&mut self, hit: Hit) {
+        let invited = self.invited();
         let b = self.browser.as_mut().unwrap();
         match hit {
             action @ (Hit::Paint(..) | Hit::Model | Hit::Gear(_)) => {
@@ -1303,7 +1335,7 @@ impl Console {
                 }
             }
             Hit::Load if b.missions() => {
-                let (map, timed) = match b.mission_map() {
+                let (map, timed) = match b.mission_map(invited) {
                     Ok(m) => (m.name.clone(), !m.timed.is_empty()),
                     Err(reason) => {
                         b.note = reason.into();
@@ -1344,8 +1376,8 @@ impl Console {
                     .and_then(|name| b.playing(m).find(|p| &p.name == name));
                 if !m.installed {
                     b.note = "Not installed. Add the trusted BSP to maps/ and press F5.".into()
-                } else if b.status != Connection::Online {
-                    b.note = "Online play needs a connected lobby invitation. See MENU.md.".into()
+                } else if let Err(reason) = b.play_access(invited) {
+                    b.note = reason.into()
                 } else if b.target.is_some() && target.is_none() {
                     b.note = "Player moved. Select their current lobby.".into();
                     b.target = None;

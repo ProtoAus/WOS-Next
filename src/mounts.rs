@@ -4,6 +4,7 @@
 mod archive_tests;
 mod discovery;
 mod preload;
+pub(crate) mod sounds;
 #[cfg(test)]
 use preload::preload;
 #[cfg(test)]
@@ -117,6 +118,16 @@ impl Index {
         Ok(())
     }
     fn vpk(&mut self, root: PathBuf, game: usize, needed: Option<&BTreeSet<String>>) -> Result<()> {
+        self.vpk_selected(root, game, |name| {
+            wanted(name) && needed.is_none_or(|set| set.contains(name))
+        })
+    }
+    fn vpk_selected(
+        &mut self,
+        root: PathBuf,
+        game: usize,
+        selected: impl Fn(&str) -> bool,
+    ) -> Result<()> {
         let path = archive_path(&root, 0x7fff)?;
         check(path.symlink_metadata()?.is_file(), "not a regular VPK")?;
         let mut file = File::open(path)?;
@@ -172,10 +183,7 @@ impl Index {
                     let prefix = tree.span(p, pre)?;
                     p += pre;
                     let name = archive_key(&mut scratch, folder, file, ext);
-                    if !wanted(name)
-                        || name.len() > 512
-                        || needed.is_some_and(|set| !set.contains(name))
-                    {
+                    if name.len() > 512 || !selected(name) {
                         continue;
                     }
                     check(

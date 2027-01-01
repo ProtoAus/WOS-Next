@@ -13,7 +13,8 @@ pub(crate) mod logic;
 mod spawn;
 mod triggers;
 use body::Body;
-use brush::{Builder, Hulls};
+use brush::Builder;
+pub(crate) use brush::Hulls;
 pub(crate) use logic::Logic;
 use triggers::{Door, Event, Trigger};
 
@@ -70,24 +71,31 @@ pub(crate) struct Moment {
     ramp_normal: V,
     logic: logic::State,
 }
-impl Surf {
+impl Hulls {
     /// Read-only presentation probe. Never feeds contacts into the mover.
     pub(crate) fn visual_contact(&self, a: V, b: V) -> Option<(V, V)> {
-        let hit = self.hulls.sweep(a, b, ZERO, ZERO, false);
+        let hit = self.sweep(a, b, ZERO, ZERO, false);
         if hit.stuck || hit.all_solid {
             return Some((a, ZERO));
         }
         (hit.time < 1.).then(|| (add(a, scale(sub(b, a), hit.time)), hit.normal))
     }
-    #[cfg(feature = "rooms")]
+}
+impl super::Game {
+    pub(crate) fn scenery(&self) -> Option<&Hulls> {
+        if let Some(map) = &self.surf {
+            return Some(&map.hulls);
+        }
+        self.crash_map.as_deref()
+    }
+}
+impl Hulls {
     pub(crate) fn rider_support(&self, at: V) -> Option<(V, V)> {
         // Fallback at edges, on very steep faces and pre-expanded GoldSrc
         // hulls. Use just a foot slab instead of a full standing clearance.
         let a = add(at, [0., 0., 4.]);
         let b = add(at, [0., 0., -5.]);
-        let h = self
-            .hulls
-            .sweep(a, b, [-16., -16., 0.], [16., 16., 2.], false);
+        let h = self.sweep(a, b, [-16., -16., 0.], [16., 16., 2.], false);
         if h.stuck || h.time >= 1. || h.normal[2] < 0.12 {
             return None;
         }
@@ -95,6 +103,8 @@ impl Surf {
         let d = 16. * (n[0].abs() + n[1].abs());
         Some((add(add(a, scale(sub(b, a), h.time)), scale(n, -d)), n))
     }
+}
+impl Surf {
     pub fn moment(&self) -> Result<Moment> {
         let mut body = Body::new()?;
         body.copy(&self.body);
@@ -121,22 +131,27 @@ impl Surf {
         self.restart();
         self.body.pose(p);
     }
-    pub fn read(files: &Files) -> Result<Self> {
-        let ents = entities(files)?;
+    // Native practice still uses the pinned native mover. Only the cosmetic
+    // query tree is retained from this independent read of the same snapshot.
+    pub(crate) fn scenery(files: &Files) -> Result<Box<Hulls>> {
+        let (hulls, ..) = Self::geometry(files, &entities(files)?)?;
+        Ok(Box::new(hulls))
+    }
+    fn geometry(files: &Files, ents: &[Entity]) -> Result<(Hulls, Logic, Vec<Trigger>, Vec<Door>)> {
         let legacy = crate::maps::version(files) == 30;
-        let (logic, mut deeds) = Logic::read(&ents);
+        let (logic, mut deeds) = Logic::read(ents);
         let (mut hulls, events, doors) = if legacy {
             (
-                Hulls::from_gold(gold::Clip::read(files, &ents)?),
+                Hulls::from_gold(gold::Clip::read(files, ents)?),
                 vec![],
                 vec![],
             )
         } else {
             let mut builder = Builder::new(files)?;
             builder.model(0, ZERO, None)?;
-            let riders = logic.riders(&ents);
+            let riders = logic.riders(ents);
             let moving: Vec<_> = riders.iter().map(|r| r.0).collect();
-            let (events, doors) = triggers::read(&ents, &mut builder, &mut deeds, &moving)?;
+            let (events, doors) = triggers::read(ents, &mut builder, &mut deeds, &moving)?;
             builder.props();
             let mut hulls = builder.finish()?;
             for (at, train) in riders {
@@ -146,9 +161,14 @@ impl Surf {
             (hulls, events, doors)
         };
         if !legacy {
-            hulls.add_platforms(files, spawn::needs_platforms(&hulls, &ents, &events))?;
+            hulls.add_platforms(files, spawn::needs_platforms(&hulls, ents, &events))?;
         }
-        let spawn = spawn::choose(&hulls, &ents, &events, legacy)?;
+        Ok((hulls, logic, events, doors))
+    }
+    pub fn read(files: &Files) -> Result<Self> {
+        let ents = entities(files)?;
+        let (hulls, logic, events, doors) = Self::geometry(files, &ents)?;
+        let spawn = spawn::choose(&hulls, &ents, &events, crate::maps::version(files) == 30)?;
         eprintln!(
             "local surf: {} trigger models, {} linked doors",
             events.len(),

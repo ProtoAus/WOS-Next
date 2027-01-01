@@ -106,17 +106,22 @@ fn only_installed_open_timed_routes_take_the_normal_room_path() {
     b.go(EVENTS);
     b.mission_action(Action::Level(1), 1);
     let track = b.book().mission().unwrap().track;
-    assert!(b.mission_map().is_err());
+    assert!(b.mission_map(false).is_err());
     let mut m = Map::new("surf_garden");
     m.installed = true;
     b.replace_maps(vec![m]);
-    assert_eq!(b.mission_map().err(), Some("Timer unavailable"));
+    assert_eq!(b.mission_map(false).err(), Some("Timer unavailable"));
     b.maps[0].timed = vec![(0, 0), (track, 0)];
-    assert_eq!(b.mission_map().err(), Some("Room required"));
+    assert_eq!(b.mission_map(false).unwrap().id, "surf_garden");
+    assert_eq!(b.mission_map(true).err(), Some("Room required"));
+    b.status = Connection::Connecting;
+    assert_eq!(b.mission_map(false).err(), Some("Connecting..."));
+    b.status = Connection::Disconnected;
+    assert_eq!(b.mission_map(false).err(), Some("Reconnect  F6"));
     b.status = Connection::Online;
     b.go(STORY);
     b.mission_action(Action::Chapter(true), 1);
-    assert_eq!(b.mission_map().err(), Some("Chapter locked"));
+    assert_eq!(b.mission_map(false).err(), Some("Chapter locked"));
     b.go(EVENTS);
     c.browser = Some(Box::new(b));
     c.picker.open = true;
@@ -169,6 +174,32 @@ fn previous_wos_profile_uses_only_a_public_board_handle() {
         "abcd12340000"
     );
     assert!(c.dirty);
+}
+
+#[test]
+fn offline_missions_recheck_the_window_and_start_the_selected_track() {
+    let mut c = Console::new("", false);
+    let mut b = Browser::new(false);
+    b.go(EVENTS);
+    b.mission_action(Action::Level(1), 1);
+    let track = b.book().mission().unwrap().track;
+    let mut m = Map::new("surf_garden");
+    m.installed = true;
+    m.timed = vec![(0, 0), (track, 0)];
+    b.replace_maps(vec![m]);
+    let now = b.story.at;
+    b.story.at += WEEK;
+    c.browser = Some(Box::new(b));
+    c.picker.open = true;
+    let enter = Event::sample(0, 2, "return");
+    c.browser_event(&enter, "return");
+    assert!(c.actions.is_empty() && c.picker.open);
+    c.browser.as_mut().unwrap().story.at = now;
+    c.browser_event(&enter, "return");
+    assert_eq!(c.actions.pop_front().unwrap(), "map surf_garden");
+    assert!(!c.picker.open);
+    c.enter_level("surf_garden", true);
+    assert_eq!(c.actions.pop_front().unwrap(), format!("bonus {track}"));
 }
 
 #[test]

@@ -208,7 +208,17 @@ impl<'a> Place<'a> {
     }
     pub fn spot(&self, part: Part) -> Spot {
         let shape = self.shape(part);
-        let v = self.value(part);
+        let mut v = self.value(part);
+        // Preserve any hand-placed HUD. Only move the centred factory
+        // instruments out of the rider silhouette in third person.
+        if self.c.chase.following()
+            && !self.c.hud.open
+            && !self.c.watch.open
+            && matches!(part, Speed | Strafe)
+            && part.vars().into_iter().all(|k| self.c.standard(k))
+        {
+            v[1] = if part == Speed { 0.84 } else { 0.26 };
+        }
         let at = match part {
             Keys if v[0] == 0. => self.keys_auto(),
             Mouse => self.mouse(shape),

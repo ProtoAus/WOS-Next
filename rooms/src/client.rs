@@ -143,7 +143,10 @@ impl Member {
             if !elapsed.is_zero() {
                 let delta: [f32; 3] = std::array::from_fn(|i| sample.pose.feet[i] - last.feet[i]);
                 next.velocity = delta.map(|x| x / elapsed.as_secs_f32());
-                next.step = delta[0].hypot(delta[1]) / 13.;
+                // Same walk cycle as the local rider: three keys every 80
+                // units, bounded at 3.5 footfalls per second.
+                next.step =
+                    (delta[0].hypot(delta[1]) * (3. / 80.)).min(elapsed.as_secs_f32() * 10.5);
                 next.phase = (previous.phase + next.step).rem_euclid(6.);
             }
         }
@@ -1009,10 +1012,12 @@ mod tests {
         p.accept(item(t + ms(50), 6, 13., 0));
         p.accept(item(t + ms(100), 9, 13., 0));
         let moving = p.ghost(t + ms(125)).unwrap();
-        assert_eq!((moving.pose.feet[0], moving.phase), (6.5, 0.5));
+        assert_eq!(moving.pose.feet[0], 6.5);
+        assert!((moving.phase - 6.5 * 3. / 80.).abs() < 0.0001);
         assert!((moving.velocity[0] - 13. / 0.075).abs() < 0.001);
         let stopped = p.ghost(t + ms(175)).unwrap();
-        assert_eq!((stopped.velocity, stopped.phase), ([0.; 3], 1.));
+        assert_eq!(stopped.velocity, [0.; 3]);
+        assert!((stopped.phase - 13. * 3. / 80.).abs() < 0.0001);
         p.accept(item(t + ms(200), 10, 300., 1));
         let cut = p.ghost(t + ms(205)).unwrap();
         assert_eq!((cut.velocity, cut.phase), ([0.; 3], 0.));

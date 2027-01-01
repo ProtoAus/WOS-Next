@@ -124,14 +124,21 @@ impl Studio {
             },
             input.gear,
         );
-        let mut sample = super::terrain::demonstrate(&mut pose, surface, t, input.gear & 1 != 0);
+        let mut sample = super::terrain::demonstrate(
+            &mut pose,
+            surface,
+            t,
+            input.gear & 1 != 0,
+            matches!(input.stance, 3 | 6),
+        );
         if !input.particles {
             sample.skid = None;
         }
         let mut light = aperture(t, 0);
+        let mut cue = None;
         if controls.crash != self.replay {
             self.replay = controls.crash;
-            self.crash.start(&pose, t, input.physics);
+            cue = Some(self.crash.start(&pose, t, input.physics, input.breakage));
         }
         if !controls.lab {
             self.crash = Default::default();
@@ -198,6 +205,12 @@ impl Studio {
             mode: controls.mode,
             lab: controls.lab,
             crash: self.crash.label(),
+            flash: if input.particles {
+                self.crash.flash(&pose, t)
+            } else {
+                None
+            },
+            cue,
             sample,
             unit,
             marks: 0,
@@ -214,6 +227,7 @@ pub struct PlayerMotion {
     gear: u8,
     final_pose: Pose,
     terrain: super::terrain::Tracker,
+    turn: super::stride::Turn,
     pub scrape: Option<rig::contact::Scrape>,
 }
 #[cfg(feature = "rooms")]
@@ -223,13 +237,14 @@ impl PlayerMotion {
         ghost: surf_rooms::Ghost,
         instance: Instance,
         t: f32,
-        surf: Option<&crate::play::surf::Surf>,
+        surf: Option<&crate::play::surf::Hulls>,
     ) -> Pose {
         let key = Some((ghost.id, ghost.segment));
         if self.identity != key {
             self.identity = key;
             self.motion.last = None;
             self.terrain = Default::default();
+            self.turn = Default::default();
         } else if self.gear == ghost.gear && (0.0..1. / 144.).contains(&(t - self.sampled)) {
             return self.final_pose;
         }
@@ -244,13 +259,26 @@ impl PlayerMotion {
             lean.clamp(-1., 1.),
             ghost.gear,
         );
+        self.turn.step(
+            &mut self.final_pose,
+            ghost.pose.yaw,
+            ghost.velocity[0].hypot(ghost.velocity[1]) < 8. && ghost.velocity[2].abs() < 12.,
+            t,
+        );
         self.scrape = surf.and_then(|surf| {
             self.terrain.conform(
                 &mut self.final_pose,
-                ghost,
-                (s, instance.origin[3]),
+                super::terrain::Step {
+                    feet: ghost.pose.feet,
+                    velocity: ghost.velocity,
+                    yaw: (s, instance.origin[3]),
+                    ducked: ghost.pose.ducked,
+                    carry: ghost.gear & 1 != 0,
+                    grounded: None,
+                    bank: None,
+                },
                 t,
-                surf,
+                Some(surf),
             )
         });
         self.final_pose

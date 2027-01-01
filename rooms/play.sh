@@ -47,7 +47,7 @@ if [[ $web == true || ($1 == demo-lobbies && ${2:-} == --menu-web) ]]; then
     features=(--features menu-web)
     options=(--menu-web)
 fi
-if [[ ${WOS_BOX3D:-0} == 1 ]]; then features+=(--features box3d); fi
+if [[ ${WOS_BOX3D:-1} == 1 ]]; then features+=(--features box3d); fi
 cargo build --release --locked --manifest-path rooms/desktop/Cargo.toml --target-dir target "${features[@]}"
 if [[ $1 == join-lobbies ]]; then
     exec "$game" --lan-lobby "$player" "${map[@]}" "${options[@]}"

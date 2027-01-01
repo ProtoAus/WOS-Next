@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! A local camera boom. Simulation, room poses and run recordings always
+//! see the player's own eyes, even when the renderer is facing their visor.
+use super::{Batch, Crashes, Instance, gait, paint, playback, rig};
+use crate::{
+    console::Console,
+    pack::Result,
+    play::Game,
+    scene::{Scene, V, add, scale},
+    video::View,
+};
+
+#[derive(Clone, Copy)]
+struct Angles {
+    yaw: f32,
+    pitch: f32,
+}
+#[derive(Default)]
+pub struct Controls {
+    third: bool,
+    orbit: Option<Angles>,
+    wreck: Option<Angles>,
+}
+impl Controls {
+    pub fn command(&mut self, word: &str, arg: &str) -> Result<&'static str> {
+        match (word, arg) {
+            ("firstperson", "") | ("thirdperson", "0") => {
+                self.third = false;
+                self.orbit = None;
+            }
+            ("thirdperson", "" | "1") => {
+                self.third = true;
+                self.orbit = None;
+            }
+            ("freecam", "0") => self.orbit = None,
+            ("freecam", "") if self.orbit.is_some() => self.orbit = None,
+            ("freecam", "" | "1" | "front") => {
+                self.orbit = Some(Angles {
+                    yaw: if arg == "front" { 180. } else { 0. },
+                    pitch: 9.,
+                });
+            }
+            _ => return Err("Use firstperson, thirdperson [0|1] or freecam [0|1|front]".into()),
+        }
+        self.dismiss();
+        Ok(if self.orbit.is_some() {
+            "Freecam: mouse to orbit, freecam to return"
+        } else if self.third {
+            "Third person"
+        } else {
+            "First person"
+        })
+    }
+    pub fn dismiss(&mut self) {
+        self.wreck = None;
+    }
+    pub fn crashed(&self) -> bool {
+        self.wreck.is_some()
+    }
+    pub fn following(&self) -> bool {
+        self.third && !self.orbiting()
+    }
+    pub fn orbiting(&self) -> bool {
+        self.crashed() || self.orbit.is_some()
+    }
+    pub fn orbit(&mut self, [x, y]: [f32; 2], [sensitivity, yaw, pitch]: [f32; 3]) {
+        if let Some(a) = self.wreck.as_mut().or(self.orbit.as_mut()) {
+            let next = [
+                (a.yaw - x * sensitivity * yaw) % 360.,
+                a.pitch + y * sensitivity * pitch,
+            ];
+            if next.iter().all(|v| v.is_finite()) {
+                a.yaw = next[0];
+                a.pitch = next[1].clamp(-75., 80.);
+            }
+        }
+    }
+}
+
+pub struct Local {
+    instance: Instance,
+    pose: rig::Pose,
+    gear: u8,
+}
+impl Local {
+    pub fn draw(&self, riders: &mut Batch) {
+        riders.push(self.instance, self.pose, self.gear);
+    }
+}
+
+type Cut = (u64, i32);
+fn live_cut(g: &Game) -> Cut {
+    (g.strafe_epoch, g.player.teleports)
+}
+
+// Capture on the impact tick: another tick in this very frame may already
+// have teleported the player. Only the presentation uses this viewpoint.
+#[derive(Clone, Copy)]
+pub(super) struct ImpactView {
+    eye: V,
+    angles: Angles,
+    cut: Cut,
+}
+impl ImpactView {
+    pub(super) fn new(g: &Game) -> Self {
+        let p = g.player;
+        Self {
+            eye: add(p.pos, [0., 0., p.eye]),
+            angles: Angles {
+                yaw: p.yaw,
+                pitch: p.pitch,
+            },
+            cut: live_cut(g),
+        }
+    }
+    pub(super) fn current(self, g: &Game) -> bool {
+        self.cut == live_cut(g)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Boom {
+    last: Option<(f32, Cut)>,
+    mix: f32,
+    reach: f32,
+    pivot: V,
+    last_centre: V,
+    wreck: bool,
+    settle: f32,
+    yaw: f32,
+    pitch: f32,
+    motion: playback::Motion,
+    phase: f32,
+    terrain: super::terrain::Tracker,
+    turn: super::stride::Turn,
+    previous: Option<V>,
+}
+fn blend(a: V, b: V, f: f32) -> V {
+    add(scale(a, 1. - f), scale(b, f))
+}
+fn turn(a: f32, b: f32, f: f32) -> f32 {
+    a + ((b - a + 180.).rem_euclid(360.) - 180.) * f
+}
+
+impl Crashes {
+    /// Start in the tick that emitted the impact. A key later in the same
+    /// input batch can still dismiss it before the next presentation.
+    pub fn impact_camera(&mut self, c: &mut Console) {
+        if !c.captured() && c.on("rider_crashcam") {
+            c.chase.wreck = Some(Angles {
+                yaw: 19.,
+                pitch: 20.,
+            });
+        }
+    }
+    pub fn present(&mut self, g: &Game, c: &mut Console, view: &mut View, scene: &mut Scene) {
+        if !c.on("rider_crashcam") {
+            c.chase.dismiss();
+        }
+        if g.watching() || c.level.is_empty() {
+            c.chase.dismiss();
+            *self = Self::default();
+            scene.local_rider(None);
+            scene.debris(None);
+            return;
+        }
+        let mut debris = self.frame(view.t, g, c, view.eye);
+        if debris.is_none() {
+            c.chase.dismiss();
+        }
+        let wreck = debris.as_ref().filter(|_| c.chase.crashed());
+        let local = self.boom.place(g, c, view, wreck);
+        // A released camera shows the living rider, never a second local
+        // model on top of the wreck. Keep the one-shot wall FX playing.
+        if let Some(d) = &mut debris {
+            if c.chase.crashed() {
+                d.opacity(view.eye, true);
+            } else if local.is_some() {
+                d.instance.light(0., 0.);
+            }
+        }
+        scene.local_rider(local);
+        scene.debris(debris);
+    }
+}
+
+impl Boom {
+    fn place(
+        &mut self,
+        g: &Game,
+        c: &Console,
+        v: &mut View,
+        wreck: Option<&super::Debris>,
+    ) -> Option<Local> {
+        let active = c.chase.third || c.chase.orbiting();
+        if !active && self.mix == 0. {
+            self.last = None;
+            return None;
+        }
+        // A warp cuts the live boom only. Keep both ends of the pullback
+        // at the wreck, and cut straight to the new location on dismissal.
+        let cut = if let Some(w) = wreck {
+            v.eye = w.view.eye;
+            v.yaw = w.view.angles.yaw;
+            v.pitch = w.view.angles.pitch;
+            w.view.cut
+        } else {
+            live_cut(g)
+        };
+        let before = self.last.filter(|&(_, previous)| previous == cut);
+        let limit = if wreck.is_some() { 0.25 } else { 0.12 };
+        let dt = before.map_or(0., |(last, _)| (v.t - last).clamp(0., limit));
+        let first = before.is_none();
+        self.last = Some((v.t, cut));
+        let eye = v.eye;
+        let body_yaw = v.yaw;
+        let was_wreck = self.wreck;
+        self.wreck = wreck.is_some();
+        let target = if let (Some(w), Some(a)) = (wreck, c.chase.wreck) {
+            let centre = add(w.centre, [0., 0., 8.]);
+            if first {
+                self.pivot = centre;
+            } else if dt > 0. {
+                // Exact exponential follow of a linearly moving target. A long
+                // frame mustn't give its final sample the whole frame's weight.
+                let from = if was_wreck { self.last_centre } else { centre };
+                let k = 18. * dt;
+                let weight = -(-k).exp_m1();
+                for i in 0..3 {
+                    self.pivot[i] += (from[i] - self.pivot[i]) * weight
+                        + (centre[i] - from[i]) * (1. - weight / k);
+                }
+            }
+            self.last_centre = centre;
+            Angles {
+                yaw: (-w.normal[1]).atan2(-w.normal[0]).to_degrees() + a.yaw,
+                pitch: a.pitch,
+            }
+        } else {
+            if let Some(a) = c.chase.orbit {
+                Angles {
+                    yaw: body_yaw + a.yaw,
+                    pitch: a.pitch,
+                }
+            } else {
+                Angles {
+                    yaw: body_yaw,
+                    pitch: (9. + v.pitch * 0.74).clamp(-65., 79.),
+                }
+            }
+        };
+        // Third-person players are already pulled back. Ease their switch of
+        // target and direction too, without adding look lag during normal play.
+        if was_wreck != self.wreck && !first {
+            self.settle = 0.20;
+        }
+        if first {
+            self.settle = 0.;
+            self.mix = if active && !self.wreck { 1. } else { 0. };
+            self.reach = c.num("cam_idealdist");
+            self.phase = 0.;
+            self.terrain = Default::default();
+            self.turn = Default::default();
+            self.previous = None;
+            self.motion = Default::default();
+        }
+        let catch_up = if self.settle > 0. {
+            (dt / self.settle).min(1.)
+        } else {
+            1.
+        };
+        self.settle = (self.settle - dt).max(0.);
+        if !self.wreck {
+            let rider = blend(g.feet(g.render_alpha), eye, 0.57);
+            self.pivot = blend(self.pivot, rider, catch_up);
+        }
+        if active {
+            self.yaw = turn(self.yaw, target.yaw, catch_up);
+            self.pitch += (target.pitch - self.pitch) * catch_up;
+            self.mix = (self.mix + dt / 0.19).min(1.);
+        } else {
+            self.mix = (self.mix - dt / 0.15).max(0.);
+        }
+        if self.mix == 0. {
+            return None;
+        }
+        let u = self.mix * self.mix * (3. - 2. * self.mix);
+        let pivot = blend(eye, self.pivot, u);
+        v.yaw = turn(v.yaw, self.yaw, u);
+        v.pitch += (self.pitch - v.pitch) * u;
+        let (sp, cp) = v.pitch.to_radians().sin_cos();
+        let (s, co) = v.yaw.to_radians().sin_cos();
+        let back = [-cp * co, -cp * s, sp];
+        let ideal = c.num("cam_idealdist");
+        let end = add(pivot, scale(back, ideal));
+        let clear = g.scenery().map_or(1., |map| map.camera_reach(pivot, end)) * ideal;
+        // Never ease through geometry. Ease only when pulling back out of it.
+        self.reach = if first || clear < self.reach {
+            clear
+        } else {
+            self.reach + (clear - self.reach) * (1. - (-13. * dt).exp())
+        };
+        let radius = self.reach.min(ideal * u);
+        v.eye = add(pivot, scale(back, radius));
+        if self.wreck || radius <= 18. {
+            return None;
+        }
+        let fade = ((radius - 18.) / 22.).min(1.);
+        Some(self.animate(g, c, v.t, dt, body_yaw, fade))
+    }
+    fn animate(
+        &mut self,
+        g: &Game,
+        c: &Console,
+        time: f32,
+        dt: f32,
+        body_yaw: f32,
+        fade: f32,
+    ) -> Local {
+        let feet = g.feet(g.render_alpha);
+        let p = g.player;
+        let facing = body_yaw.to_radians().sin_cos();
+        let (s, co) = facing;
+        let gear = c.num("rider_gear") as u8;
+        // Advance the six keys by actual interpolated ground travel, never by
+        // render time spent trying to push through a wall or flying in air.
+        if let Some(prev) = self.previous.replace(feet)
+            && p.grounded != 0
+            && p.boarding == 0
+            && !g.noclip
+        {
+            let dist = (feet[0] - prev[0]).hypot(feet[1] - prev[1]);
+            self.phase = (self.phase + super::stride::advance(dist, dt)).rem_euclid(6.);
+        }
+        let keys = gait(p.vel, facing, p.ducked != 0, self.phase);
+        let lean = ((co * p.vel[1] - s * p.vel[0]) / 550.).clamp(-1., 1.);
+        let mut pose = self.motion.evaluate(keys, time, p.pitch, lean, gear);
+        if !g.noclip {
+            let grounded = p.grounded != 0;
+            let carry = gear & 1 != 0;
+            self.turn.step(
+                &mut pose,
+                body_yaw,
+                grounded && p.speed() < 8. && p.boarding == 0,
+                time,
+            );
+            let bank = super::skid::support(g, facing, carry).and_then(|c| c.feet[0]);
+            self.terrain.conform(
+                &mut pose,
+                super::terrain::Step {
+                    feet,
+                    yaw: facing,
+                    velocity: p.vel,
+                    ducked: p.ducked != 0,
+                    carry,
+                    grounded: Some(grounded),
+                    bank,
+                },
+                time,
+                g.scenery(),
+            );
+        }
+        let mut instance = Instance::new(feet, facing, keys, paint(c), fade);
+        instance.light(fade, playback::aperture(time, 0));
+        Local {
+            instance,
+            pose,
+            gear,
+        }
+    }
+}

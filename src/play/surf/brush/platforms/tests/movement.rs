@@ -225,7 +225,7 @@ fn contacts_from_real_sweeps_emit_only_for_visible_sliding_riders() {
                 g.segment = (t * 100.) as u64;
                 ghosts.push((ZERO, g));
             }
-            scene.draw_trails(camera(eye), t, Some(&map));
+            scene.draw_trails(camera(eye), t, Some(&map.hulls));
             t += 0.1;
             assert!(
                 scene
@@ -236,7 +236,15 @@ fn contacts_from_real_sweeps_emit_only_for_visible_sliding_riders() {
             scene.effects.len() / 6
         };
         let sparks = draw(ghost, -240., 1);
-        assert!((13..=16).contains(&sparks), "{sparks} quads on side {side}");
+        assert!(
+            (6..=9).contains(&sparks),
+            "standing heel: {sparks} quads on side {side}"
+        );
+        ghost.pose.ducked = true;
+        assert!(
+            (13..=16).contains(&draw(ghost, -240., 1)),
+            "ducked heel and hand: {side}"
+        );
         assert!(draw(ghost, -240., 31) <= 8 * 16);
         assert_eq!(draw(ghost, 200., 1), 0);
         assert_eq!(draw(ghost, -1500., 1), 0);

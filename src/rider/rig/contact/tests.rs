@@ -280,6 +280,46 @@ fn carve_locks_the_stride_and_mirrors_the_trailing_hand_and_heel() {
 }
 
 #[test]
+fn standing_carve_extends_the_legs_and_keeps_both_soles_on_the_face() {
+    let normal = |v: V| scale(v, 1. / dot(v, v).sqrt());
+    for n in [
+        [0., 0.8, 0.6],
+        [0., -0.8, 0.6],
+        normal([0.28, -0.94, 0.3]),
+        normal([-0.18, 0.96, 0.25]),
+    ] {
+        let c = ramp(n);
+        let plane = c.feet[0].unwrap();
+        let mut low = animate([7., 34., 0.], 0., 0., 0., false);
+        apply(&mut low, &c).unwrap();
+        for carry in [false, true] {
+            let mut tall = animate([7., 34., 0.], 0., 0., 0., carry);
+            let marks = apply(
+                &mut tall,
+                &Contact {
+                    upright: 1.,
+                    carry,
+                    ..c
+                },
+            )
+            .unwrap();
+            check(&tall, carry);
+            assert!(marks.hand.is_none());
+            assert!(dot(sub(tall[0].pos(), low[0].pos()), n) > 8., "{n:?}");
+            assert!(
+                tall[10].p[2] > low[10].p[2] + 3.,
+                "head {n:?} high {:?} low {:?}",
+                tall[10].pos(),
+                low[10].pos()
+            );
+            for i in [3, 6] {
+                assert!(clearance(tall[i], plane).abs() < 0.001, "sole {i} {n:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn scrape_uses_rendered_vertices_and_releases_the_hand_for_carry() {
     for z in [0.69f32, 0.6, 0.35, 0.12] {
         for y in [-0.55, 0.55, (1. - z * z).sqrt(), -(1. - z * z).sqrt()] {

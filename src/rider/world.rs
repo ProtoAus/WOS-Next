@@ -30,7 +30,7 @@ impl Actors {
         ghost: Ghost,
         near: bool,
         t: f32,
-        surf: Option<&crate::play::surf::Surf>,
+        surf: Option<&crate::play::surf::Hulls>,
     ) -> Option<super::Skid> {
         let mut instance = Instance::world(ghost);
         instance.light(ghost.alpha, playback::aperture(t, ghost.id));

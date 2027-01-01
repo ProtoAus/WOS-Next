@@ -112,11 +112,11 @@ impl Ui {
         let s = l.scale;
         self.masthead(b);
         if b.missions() {
-            self.mission_page(b, look);
+            self.mission_page(b, look, c.invited());
         } else if b.page == rider::PAGE {
             self.rider_page(b, c, look);
         } else if b.page == 0 && b.selected().is_none() {
-            self.welcome(b);
+            self.welcome(b, c.invited());
         } else if b.page < 2 {
             self.menu_list(b, look);
             if b.selected().is_some() {
@@ -147,7 +147,7 @@ impl Ui {
             .as_deref()
             .filter(|_| !c.picker.launch || b.note.is_empty())
             .unwrap_or(&b.note);
-        let download = b.download_hint();
+        let download = b.download_hint(c.invited());
         let text = if !warn.is_empty() {
             warn
         } else if let Some(hint) = download.as_deref() {
@@ -428,7 +428,13 @@ impl Ui {
                 b.players.iter().filter(|p| !p.map.is_empty()).count()
             )
         };
-        self.align_right(x + w - 15. * s, y + 27. * s, 14. * s, DIM, &summary);
+        self.align_right(
+            x + w - 15. * s,
+            y + l.header() * 0.5 + 6. * s,
+            14. * s,
+            DIM,
+            &summary,
+        );
         if catalog {
             for (i, title) in TIERS.iter().enumerate() {
                 self.menu_chip(b, Hit::Tier(i), part(l.filters, i, 12), title, b.tier == i)
@@ -617,9 +623,8 @@ impl Ui {
         let l = &b.layout;
         let s = l.scale;
         let m = b.selected().unwrap();
-        let [x, y, w, _] = l.detail;
+        let [x, y, w, banner_height] = l.banner;
         let n = b.playing(m).count();
-        let banner_height = l.board[1] - y - l.gap * 0.5;
         // Crop the resident thumbnail in the header only when the map does
         // not already fill the screen with a high resolution photograph.
         if let Some(slot) = b.tile(m)
@@ -627,7 +632,7 @@ impl Ui {
         {
             let v = (banner_height / w * 160. / 96.).min(90. / 96.);
             self.quad(
-                [x, y, w, banner_height],
+                l.banner,
                 [0., (90. / 96. - v) * 0.5, 1., v],
                 [1.; 4],
                 [4., slot as f32, 11. * s, 1.],
@@ -670,22 +675,21 @@ impl Ui {
             name = &name[input_range(name, name.len(), size, room)];
         }
         self.clipped([x + 12. * s, l.play[1] - 15. * s], size, INK, name, room);
-        let can_play = m.installed && b.status == Connection::Online;
+        let access = b.play_access(c.invited());
+        let can_play = m.installed && access.is_ok();
         let mismatched = b
             .playing(m)
             .any(|p| b.target.as_ref() == Some(&p.name) && b.incompatible(&c.level, p));
-        let title = if b.status == Connection::Disconnected {
-            "Reconnect  F6".into()
-        } else if b.status == Connection::Connecting {
-            "Connecting...".into()
+        let title = if let Err(reason) = access {
+            reason.into()
         } else if mismatched {
             "Different BSP".into()
         } else if can_play && m.id.eq_ignore_ascii_case(&c.level) {
             "Resume".into()
         } else if !m.installed {
             "Not installed".into()
-        } else if !can_play {
-            "Room required".into()
+        } else if b.status == Connection::Unavailable {
+            "Play offline".into()
         } else if let Some(p) = &b.target {
             format!("Join {p}")
         } else if n > 0 {
@@ -695,7 +699,7 @@ impl Ui {
         };
         if b.status == Connection::Disconnected {
             self.menu_chip(b, Hit::Retry, l.play, &title, true);
-        } else if let Some(download) = b.download_button() {
+        } else if let Some(download) = b.download_button(c.invited()) {
             self.menu_chip(b, Hit::Load, l.play, &download, true);
         } else {
             self.menu_chip(b, Hit::Load, l.play, &title, can_play && !mismatched);
@@ -982,7 +986,13 @@ impl Ui {
             Connection::Connecting => "Connecting".into(),
             _ => "Not connected".into(),
         };
-        self.align_right(x + w - 14. * s, y + 27. * s, 14. * s, DIM, &status);
+        self.align_right(
+            x + w - 14. * s,
+            y + l.header() * 0.5 + 6. * s,
+            14. * s,
+            DIM,
+            &status,
+        );
         for (i, title) in ["Friends", "All Players"].iter().enumerate() {
             self.menu_chip(
                 b,

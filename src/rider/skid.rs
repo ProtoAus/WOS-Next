@@ -29,6 +29,21 @@ pub struct Fleck {
     pub alpha: f32,
 }
 
+pub(super) fn support(game: &Game, (s, c): (f32, f32), carry: bool) -> Option<Contact> {
+    let n = game.ramp_normal()?;
+    if !(0.12..0.70).contains(&n[2]) {
+        return None;
+    }
+    let normal = [c * n[0] + s * n[1], c * n[1] - s * n[0], n[2]];
+    let point = scale(normal, -16. * (n[0].abs() + n[1].abs()));
+    Some(Contact {
+        feet: [Some(Plane { normal, point }); 2],
+        ramp: 1.,
+        upright: if game.player.ducked == 0 { 1. } else { 0. },
+        carry,
+        ..Default::default()
+    })
+}
 impl Skid {
     pub fn new(marks: Scrape, velocity: V, alpha: f32, id: u32) -> Option<Self> {
         let n = marks.normal;
@@ -74,19 +89,8 @@ impl Skid {
         {
             return None;
         }
-        let n = game.ramp_normal()?;
-        if !(0.12..0.70).contains(&n[2]) {
-            return None;
-        }
         let (s, c) = p.yaw.to_radians().sin_cos();
-        let normal = [c * n[0] + s * n[1], c * n[1] - s * n[0], n[2]];
-        let point = scale(normal, -16. * (n[0].abs() + n[1].abs()));
-        let support = Contact {
-            feet: [Some(Plane { normal, point }); 2],
-            ramp: 1.,
-            carry,
-            ..Default::default()
-        };
+        let support = support(game, (s, c), carry)?;
         let mut pose = rig::sample([0.; 3]);
         let marks = contact::apply(&mut pose, &support)?;
         Self::world(marks, game.feet(game.render_alpha), (s, c), p.vel, 0.8, 0)

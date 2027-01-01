@@ -27,6 +27,8 @@ pub struct Contact {
     pub feet: [Option<Plane>; 2],
     pub ground: f32,
     pub ramp: f32,
+    /// 0: low hand brace, 1: high extended carve. Blended on duck changes.
+    pub upright: f32,
     pub air: f32,
     pub vertical: f32,
     pub side: f32,
@@ -72,9 +74,11 @@ fn pivot(chain: &mut [Joint], q: Q, at: V) {
 }
 
 pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
-    if ![c.ground, c.ramp, c.air, c.vertical, c.side, c.landing]
-        .into_iter()
-        .all(f32::is_finite)
+    if ![
+        c.ground, c.ramp, c.upright, c.air, c.vertical, c.side, c.landing,
+    ]
+    .into_iter()
+    .all(f32::is_finite)
     {
         return None;
     }
@@ -114,10 +118,14 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
             // dividing the full stride by a near-horizontal normal's Z.
             // Bias the stance a little uphill as the face approaches vertical.
             let uphill = sub(Z, scale(n, n[2]));
-            let ramp = Joint::new(tilt, add(scale(n, d), scale(uphill, 8.)));
+            let ramp = Joint::new(tilt, add(scale(n, d), scale(uphill, 8. + 4. * c.upright)));
             let mut pos = add(flat.pos(), scale(Z, walk * dz));
             if edge > 0. {
-                let stance = [-11. * side * uphill_side, side * 8., 4.];
+                let stance = [
+                    -(11. - 4. * c.upright) * side * uphill_side,
+                    side * (8. - c.upright),
+                    4.,
+                ];
                 let slide = sub(ramp.transform(stance), flat.pos());
                 pos = add(pos, scale(slide, edge));
                 let yaw = turn(Z, 0.24 * side + 0.3 * uphill_side);
@@ -161,7 +169,13 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
         p[i] = local.concat(p[i]);
     }
     p[0].p[2] -= 5. * c.landing;
-    let seat = [-3., 3. * uphill_side, SEAT_HEIGHT];
+    // A longer standing leg requires a narrower stance. Both variants
+    // plant the boot shells first, then solve the pelvis inside leg reach.
+    let seat = [
+        -3. + 2. * c.upright,
+        (3. - 3. * c.upright) * uphill_side,
+        SEAT_HEIGHT + 9.5 * c.upright,
+    ];
     p[0] = Joint::new(
         towards(p[0].q, turn(Z, 0.32 * uphill_side), weight),
         add(p[0].pos(), scale(sub(seat, p[0].pos()), weight)),
@@ -185,6 +199,23 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
         brace::upper(p, frame, uphill_side, weight, c);
     }
     brace::scrape(p, c, feet, uphill_side)
+}
+
+/// Rotate around the rider origin rather than spinning boots in place.
+/// The same leg solve used for terrain preserves knee length during a pivot.
+pub(in crate::rider) fn turn_feet(p: &mut Pose, yaw: [f32; 2], lift: [f32; 2]) {
+    if yaw == [0.; 2] && lift == [0.; 2] {
+        return;
+    }
+    for (j, i) in [3, 6].into_iter().enumerate() {
+        p[i] = Joint::new(turn(Z, yaw[j]), scale(Z, lift[j])).concat(p[i]);
+    }
+    let hip = p[0].pos();
+    legs(p, 0.);
+    let shift = sub(p[0].pos(), hip);
+    for j in &mut p[7..] {
+        *j = Joint::new(j.q, add(j.pos(), shift));
+    }
 }
 
 fn legs(p: &mut Pose, weight: f32) {

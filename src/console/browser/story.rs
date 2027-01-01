@@ -219,7 +219,7 @@ impl Browser {
         // the local catalogue. Free play can preview a WOS main, not a bonus.
         self.course_map(m).ok_or("Not installed")
     }
-    pub fn mission_map(&self) -> Result<&Map, &'static str> {
+    pub fn mission_map(&self, invited: bool) -> Result<&Map, &'static str> {
         let map = self.mission_target()?;
         if !map.installed {
             return Err("Not installed");
@@ -228,12 +228,8 @@ impl Browser {
         if !(map.timed.contains(&(m.track, 0)) || self.story.wos && m.track == 0) {
             return Err("Timer unavailable");
         }
-        match self.status {
-            Connection::Online => Ok(map),
-            Connection::Connecting => Err("Connecting..."),
-            Connection::Disconnected => Err("Reconnect  F6"),
-            Connection::Unavailable => Err("Room required"),
-        }
+        self.play_access(invited)?;
+        Ok(map)
     }
     pub fn mission_finish(&mut self, map: &str, time: Time) -> Option<String> {
         if time.leg.1 != 0 || time.kind != crate::course::Kind::Clean {

@@ -419,15 +419,38 @@ impl Ui {
         }
         let p = g.player;
         if hud && c.on("cl_drawhud") {
-            if c.on("crosshair") && c.on("hud_crosshair") {
+            if c.chase.crashed() && !c.captured() {
+                self.text(
+                    self.screen[0] * 0.5,
+                    self.screen[1] - 34.,
+                    17.,
+                    ICE,
+                    "Mouse to orbit     Press a key to return",
+                    false,
+                    true,
+                );
+            } else if ((!c.chase.following() && !c.chase.orbiting()) || g.watching())
+                && c.on("crosshair")
+                && c.on("hud_crosshair")
+            {
                 let [x, y] = self.screen.map(|s| s * 0.5);
                 self.rect(x - 4., y - 4., 8., 8., 4., WELL);
                 self.rect(x - 2.5, y - 2.5, 5., 5., 2.5, INK);
             }
-            self.tick_hud(c, g);
-            self.strafe(c, g);
-            // Never quantize key highlights, mouse trails or camera angles.
-            self.keys(c, g, t);
+            // Leave a clear view of the model during orbit or a crash.
+            // Keep the actual run timer visible: the simulation hasn't paused.
+            if c.chase.orbiting() && !g.watching() && !c.hud.open {
+                if let Some(course) = &g.course
+                    && !g.noclip
+                    && c.on("hud_timer")
+                {
+                    self.timer(c, course);
+                }
+            } else {
+                self.tick_hud(c, g);
+                self.strafe(c, g);
+                self.keys(c, g, t);
+            }
             if g.noclip {
                 // The level is fixed for the lifetime of this UI.
                 self.cached(

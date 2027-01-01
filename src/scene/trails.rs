@@ -276,6 +276,7 @@ pub(super) struct Trails {
     probe: u8,
     #[cfg(feature = "rooms")]
     probe_limit: f32,
+    local: Option<crate::rider::Local>,
     debris: Option<Box<crate::rider::Debris>>,
     local_skid: Option<crate::rider::Skid>,
     #[cfg(feature = "rooms")]
@@ -394,6 +395,9 @@ impl Scene {
     pub(crate) fn riders(&self) -> &crate::rider::Batch {
         &self.trails.riders
     }
+    pub(crate) fn local_rider(&mut self, rider: Option<crate::rider::Local>) {
+        self.trails.local = rider;
+    }
     pub(crate) fn debris(&mut self, debris: Option<crate::rider::Debris>) {
         if let Some(d) = debris {
             **self.trails.debris.get_or_insert_with(|| Box::new(d)) = d;
@@ -405,7 +409,7 @@ impl Scene {
         &mut self,
         camera: Frustum,
         now: f32,
-        terrain: Option<&crate::play::surf::Surf>,
+        terrain: Option<&crate::play::surf::Hulls>,
     ) {
         let t = &mut self.trails;
         t.riders.clear();
@@ -456,8 +460,17 @@ impl Scene {
         }
         #[cfg(not(feature = "rooms"))]
         let _ = (now, terrain);
+        // Don't let the room crosshair probe hit our own model.
+        if let Some(local) = &t.local {
+            local.draw(&mut t.riders);
+        }
         if let Some(d) = t.debris.as_deref() {
-            emit_wreck(&mut self.effects, &mut t.riders, camera, d);
+            if d.instance.visible() {
+                t.riders.push(d.instance, d.pose, 0);
+            }
+            if self.layers.particles {
+                emit_wreck(&mut self.effects, camera, d);
+            }
         }
         let pen = Lines::new(camera, 3.);
         for &edge in &t.body {
@@ -505,7 +518,7 @@ pub(crate) fn queue_rider(
     camera: Frustum,
     g: surf_rooms::Ghost,
     t: f32,
-    terrain: Option<&crate::play::surf::Surf>,
+    terrain: Option<&crate::play::surf::Hulls>,
 ) -> Option<(f32, crate::rider::Skid)> {
     let centre = add(g.pose.feet, [0., 0., 34.]);
     let b = Bound {
@@ -520,14 +533,14 @@ pub(crate) fn queue_rider(
     (size >= 76.).then_some((size, skid))
 }
 
-fn emit_wreck(
-    out: &mut Vec<Vertex>,
-    batch: &mut crate::rider::Batch,
-    camera: Frustum,
-    d: &crate::rider::Debris,
-) {
-    if d.instance.visible() {
-        batch.push(d.instance, d.pose, 0);
+fn emit_wreck(out: &mut Vec<Vertex>, camera: Frustum, d: &crate::rider::Debris) {
+    if let Some(spill) = d.spill {
+        spill.draw(d.age, camera.axes().0, out, super::zones::FULL, |out, f| {
+            super::skid::fleck(out, camera, f)
+        });
+    }
+    if let Some(flash) = d.flash {
+        flash.emit(|f| super::skid::fleck(out, camera, f));
     }
     if d.age >= 0.32 {
         return;

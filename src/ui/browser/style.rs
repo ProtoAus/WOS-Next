@@ -68,7 +68,7 @@ impl Ui {
                 if active
                     && matches!(
                         label,
-                        "Play online" | "Play mission" | "Join players" | "Resume"
+                        "Play online" | "Play offline" | "Play mission" | "Join players" | "Resume"
                     ) =>
             {
                 Some(Mark::Play)
@@ -128,16 +128,21 @@ impl Ui {
         self.menu_chip(b, Hit::Close, l.close, "Close", false);
     }
 
-    pub(super) fn welcome(&mut self, b: &Browser) {
+    pub(super) fn welcome(&mut self, b: &Browser, invited: bool) {
         let l = &b.layout;
         let s = l.scale;
         let [x, y, w, h] = l.welcome();
         let [tx, ty, _, _] = l.play;
         let (tag, title, description) = match b.status {
+            Connection::Unavailable if !invited => (
+                "OFFLINE",
+                "Play without a lobby",
+                "Choose a map and press Enter to play offline.",
+            ),
             Connection::Unavailable => (
                 "OFFLINE",
                 "Explore the maps",
-                "Open a room invitation to join other riders.",
+                "This invitation is for a single map.",
             ),
             Connection::Connecting => (
                 "CONNECTING",
@@ -210,7 +215,13 @@ impl Ui {
     pub(super) fn section(&mut self, rect: Rect, height: f32, s: f32, icon: Mark, title: &str) {
         let [x, y, _, _] = rect;
         self.mark(icon, [x + 24. * s, y + height * 0.5], 20. * s, SEA);
-        self.title([x + 43. * s, y + 28. * s], 17. * s, INK, title, false);
+        self.title(
+            [x + 43. * s, y + height * 0.5 + 7. * s],
+            17. * s,
+            INK,
+            title,
+            false,
+        );
     }
 
     /// A key is a keycap, not part of the action label. Fallback to the

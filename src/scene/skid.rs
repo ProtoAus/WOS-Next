@@ -35,40 +35,42 @@ impl Nearby {
 }
 
 pub(super) fn draw(out: &mut Vec<Vertex>, camera: Frustum, now: f32, skid: Skid) {
+    skid.emit(now, |f| fleck(out, camera, f));
+}
+
+pub(super) fn fleck(out: &mut Vec<Vertex>, camera: Frustum, f: crate::rider::Fleck) {
     let (eye, forward, right, up, _) = camera.axes();
-    skid.emit(now, |f| {
-        if out.len() + 6 > FULL || f.alpha < 0.01 {
-            return;
-        }
-        let depth = dot(add(f.a, scale(eye, -1.)), forward);
-        if depth <= 2. {
-            return;
-        }
-        let pixel = camera.grain() * depth;
-        let v = Vertex {
-            light: [f.alpha, 1.],
-            colour: f.rgb,
-            ..Default::default()
+    if out.len() + 6 > FULL || f.alpha < 0.01 {
+        return;
+    }
+    let depth = dot(add(f.a, scale(eye, -1.)), forward);
+    if depth <= 2. {
+        return;
+    }
+    let pixel = camera.grain() * depth;
+    let v = Vertex {
+        light: [f.alpha, 1.],
+        colour: f.rgb,
+        ..Default::default()
+    };
+    if f.a != f.b {
+        let pen = Lines::new(camera, (2. * f.radius / pixel).clamp(1.25, 4.));
+        pen.emit([f.a, f.b], v, out);
+    } else {
+        // Soft, camera-facing discs; keep them small even when the
+        // observer passes through a contact. World.frag kind 5 fades UVs.
+        let r = f.radius.min(pixel * 42.);
+        let corner = |x, y| Vertex {
+            pos: add(f.a, add(scale(right, r * x), scale(up, r * y))),
+            uv: [x, y],
+            ..v
         };
-        if f.a != f.b {
-            let pen = Lines::new(camera, (2. * f.radius / pixel).clamp(1.25, 4.));
-            pen.emit([f.a, f.b], v, out);
-        } else {
-            // Soft, camera-facing discs; keep them small even when the
-            // observer passes through a contact. World.frag kind 5 fades UVs.
-            let r = f.radius.min(pixel * 42.);
-            let corner = |x, y| Vertex {
-                pos: add(f.a, add(scale(right, r * x), scale(up, r * y))),
-                uv: [x, y],
-                ..v
-            };
-            let (a, b, c, d) = (
-                corner(-1., -1.),
-                corner(1., -1.),
-                corner(1., 1.),
-                corner(-1., 1.),
-            );
-            out.extend_from_slice(&[a, b, c, a, c, d]);
-        }
-    });
+        let (a, b, c, d) = (
+            corner(-1., -1.),
+            corner(1., -1.),
+            corner(1., 1.),
+            corner(-1., 1.),
+        );
+        out.extend_from_slice(&[a, b, c, a, c, d]);
+    }
 }

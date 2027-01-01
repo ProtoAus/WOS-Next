@@ -99,7 +99,7 @@ fn frame(index: usize) -> Pose {
         }
     })
 }
-fn mix(a: &Pose, b: &Pose, f: f32) -> Pose {
+pub(super) fn mix(a: &Pose, b: &Pose, f: f32) -> Pose {
     from_fn(|i| {
         let (a, b) = (a[i], b[i]);
         let d = (0..4).map(|k| a.q[k] * b.q[k]).sum::<f32>();

@@ -22,7 +22,17 @@ pub(super) fn upper(p: &mut Pose, frame: Joint, side: f32, weight: f32, c: &Cont
         ),
         [0.; 3],
     );
-    let chest = towards(p[7].q, product(frame.q, torso.q), weight);
+    // The low carve folds over the ramp to brace a hand. In the standing
+    // carve the spine stays mostly vertical and the arms counterbalance.
+    let tall = product(
+        towards(Joint::default().q, frame.q, 0.38),
+        product(turn(Y, 0.14), turn(Z, 0.26 * side)),
+    );
+    let chest = towards(
+        p[7].q,
+        towards(product(frame.q, torso.q), tall, c.upright),
+        weight,
+    );
     let delta = product(chest, p[7].inverse().q);
     let at = p[7].pos();
     let end = if c.carry { p.len() } else { 9 };
@@ -43,11 +53,17 @@ pub(super) fn upper(p: &mut Pose, frame: Joint, side: f32, weight: f32, c: &Cont
         // Keep a little daylight as the hand releases. These three wrist
         // offsets (brace, neutral, balance) are all inside the 22-unit reach.
         let lower = (drop - 3. * (1. - brace)).min(13.);
-        let reach = [
+        let low = [
             5. - 20.5 * brace + 8. * balance,
             sign * (14. - 7. * brace + balance),
             -lower + 15. * balance,
         ];
+        let high = [
+            8. - 17. * brace,
+            sign * (14. + 2. * balance),
+            -10. + 6. * balance,
+        ];
+        let reach = add(low, scale(sub(high, low), c.upright));
         // Solve in the support frame, then blend rotations and reconnect
         // along each link. Neither hand teleports when the loaded side swaps.
         let animated = [p[root].q, p[root + 1].q, p[root + 2].q];
@@ -102,7 +118,8 @@ pub(super) fn scrape(
     let boot = p[ankle].transform(mirror(HEEL));
     let knuckle = p[wrist].transform(mirror(KNUCKLE));
     planted(boot).then_some(Scrape {
-        hand: (!c.carry && n[1].abs() >= BRACE_SIDE && planted(knuckle)).then_some(knuckle),
+        hand: (!c.carry && c.upright < 0.001 && n[1].abs() >= BRACE_SIDE && planted(knuckle))
+            .then_some(knuckle),
         boot,
         normal: n,
     })

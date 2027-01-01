@@ -19,6 +19,7 @@ struct MissionKey {
 }
 #[derive(PartialEq, Eq)]
 struct Intent {
+    status: Connection,
     page: usize,
     id: String,
     offer: Offer,
@@ -73,7 +74,8 @@ impl Browser {
             if self.selected().is_some_and(|m| m.installed) {
                 self.start_map = Some(id);
             } else {
-                self.request_download(false);
+                // Direct requests are admitted only through an online invitation.
+                self.request_download(false, true);
             }
         }
         self.changed();
@@ -139,6 +141,7 @@ impl Browser {
             None
         };
         Some(Intent {
+            status: self.status,
             page: self.page,
             id: m.id.clone(),
             offer: m.offer.clone()?,
@@ -147,7 +150,7 @@ impl Browser {
             mission,
         })
     }
-    pub fn download_button(&self) -> Option<String> {
+    pub fn download_button(&self, invited: bool) -> Option<String> {
         let (map, offer) = self.downloadable()?;
         if let Some(t) = &self.download {
             return Some(if t.intent.id != map.id {
@@ -160,13 +163,13 @@ impl Browser {
         }
         Some(if map.installed {
             "Get timer".into()
-        } else if self.status == Connection::Online {
+        } else if self.play_access(invited).is_ok() {
             "Get & play".into()
         } else {
             format!("Get {} MiB", offer.mib())
         })
     }
-    pub fn download_hint(&self) -> Option<String> {
+    pub fn download_hint(&self, invited: bool) -> Option<String> {
         if let Some(t) = &self.download {
             return Some(format!(
                 "{}   {}   /   {} MiB     F8  Cancel{}",
@@ -184,7 +187,7 @@ impl Browser {
         };
         Some(format!(
             "Enter   Download {size} from World of Surf{}",
-            if self.status == Connection::Online {
+            if self.play_access(invited).is_ok() {
                 " and play"
             } else {
                 ""
@@ -195,7 +198,7 @@ impl Browser {
         let t = self.download.as_ref()?;
         (t.intent.id == self.downloadable()?.0.id).then(|| t.job.as_ref().map_or(1., Job::fraction))
     }
-    pub(super) fn request_download(&mut self, click: bool) -> bool {
+    pub(super) fn request_download(&mut self, click: bool, invited: bool) -> bool {
         let Some((map, _)) = self.downloadable() else {
             return false;
         };
@@ -215,7 +218,7 @@ impl Browser {
                 self.note.clear();
                 self.download = Some(Transfer {
                     intent,
-                    launch: self.status == Connection::Online,
+                    launch: self.play_access(invited).is_ok(),
                     job: Some(job),
                     label: "Starting".into(),
                     scanned: false,
@@ -238,7 +241,7 @@ impl Browser {
     pub(super) fn check_intent(&mut self) {
         if let Some(t) = self.download.as_ref()
             && t.launch
-            && (self.status != Connection::Online || self.intent().as_ref() != Some(&t.intent))
+            && self.intent().as_ref() != Some(&t.intent)
         {
             self.disarm();
         }

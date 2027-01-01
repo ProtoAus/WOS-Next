@@ -821,7 +821,7 @@ mod tests {
                     frustum,
                     ghost,
                     (now - begin).as_secs_f32(),
-                    game.surf.as_deref(),
+                    game.scenery(),
                 );
             });
             std::hint::black_box((&ui.verts, &instances));

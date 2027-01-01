@@ -15,8 +15,8 @@ use std::{
     path::Path,
 };
 use suggestions::Suggestions;
-const COMMANDS: &str = "kill exit unbindall key_listboundkeys alias differences host_writeconfig mounts mapmenu photos keybinds hud_edit bindslot maps map spots spot stage bonus main course restart noclip quit toggleconsole clear echo help find cvarlist cmdlist bind unbind bindlist exec writeconfig toggle incrementvar set seta screenshot getpos setpos setang viewpos savepos loadpos rewind save_menu sl_save sl_load sl_goto sl_next sl_prev sl_first sl_last sl_del sl_delall run_keep perf +showscores +sl_hold +forward +back +moveleft +moveright +jump +duck +speed +left +right +moveup +movedown";
-const VARS: &str = "rider_shell 4806251 rider_trim 3201519 rider_model 1 rider_gear 0 rider_crash 1 rider_probe 0 developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 vid_vsync 0 r_lowlatency 1 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 r_cubeparallax 1 r_waterreflect 1 r_waterrate 144 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0 hud_timer_split 4 save_line 1 run_record 1 run_send 1 run_line 1 name Player zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_fps_x 0 hud_fps_y 0 hud_net_x 0 hud_net_y 1 hud_frametime_x 1 hud_frametime_y 0 hud_budget_x -1 hud_budget_y -1 hud_pipeline_x -1 hud_pipeline_y -1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0";
+const COMMANDS: &str = "kill exit unbindall key_listboundkeys alias differences host_writeconfig mounts mapmenu photos keybinds hud_edit bindslot maps map spots spot stage bonus main course restart noclip thirdperson firstperson freecam quit toggleconsole clear echo help find cvarlist cmdlist bind unbind bindlist exec writeconfig toggle incrementvar set seta screenshot getpos setpos setang viewpos savepos loadpos rewind save_menu sl_save sl_load sl_goto sl_next sl_prev sl_first sl_last sl_del sl_delall run_keep perf +showscores +sl_hold +forward +back +moveleft +moveright +jump +duck +speed +left +right +moveup +movedown";
+const VARS: &str = "rider_shell 4806251 rider_trim 3201519 rider_model 1 rider_gear 0 rider_crash 2 rider_breakage 1 rider_crashcam 1 cam_idealdist 128 rider_probe 0 developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 vid_vsync 0 r_lowlatency 1 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 r_cubeparallax 1 r_waterreflect 1 r_waterrate 144 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0 hud_timer_split 4 save_line 1 run_record 1 run_send 1 run_line 1 name Player zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_fps_x 0 hud_fps_y 0 hud_net_x 0 hud_net_y 1 hud_frametime_x 1 hud_frametime_y 0 hud_budget_x -1 hud_budget_y -1 hud_pipeline_x -1 hud_pipeline_y -1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0";
 const BINDS: &str = "w +forward s +back a +moveleft d +moveright space +jump ctrl +duck shift +speed q +left e +right mouse1 +left mouse2 +right mwheelup +jump mwheeldown +jump v noclip r restart t rewind tab +showscores z save_menu 1 sl_save 2 +sl_hold 4 sl_del f9 screenshot f10 quit ` toggleconsole";
 const SOURCE: &[(&str, &str)] = &[
     ("cl_maxfps", "fps_max"),
@@ -73,9 +73,15 @@ fn description(k: &str) -> &'static str {
         "rider_shell" | "rider_trim" => {
             "Rider paint: #RRGGBB or decimal RGB (0..16777215). See Rider to pick a colour."
         }
+        "thirdperson" => "Follow your rider. Use firstperson to return or freecam to orbit.",
+        "firstperson" => "Return to the player’s eyes.",
+        "freecam" => "Toggle mouse orbit without steering. freecam front faces your rider.",
+        "rider_crashcam" => "Follow a wreck until the next key or button press.",
+        "cam_idealdist" => "Preferred chase and orbit distance in map units.",
         "rider_model" => "Draw animated riders (1) or minimal outlines (0).",
         "rider_gear" => "Rider loadout: 0 bare, 1 pulse tool, 2 pack, 3 both. Cosmetic only.",
-        "rider_crash" => "Crash effects: 0 off, 1 light, 2 full (requires Box3D build).",
+        "rider_crash" => "Crash effects: 0 off, 1 light, 2 full (light without Box3D).",
+        "rider_breakage" => "Allow hard impacts to release mechanical mounts in Box3D.",
         "rider_probe" => {
             "Visible riders under crosshair: 0 off, 1 fast volumes, 2 exact surface. No damage."
         }
@@ -90,7 +96,7 @@ fn description(k: &str) -> &'static str {
         "keybinds" => "Edit keyboard and mouse bindings. Enter to change, Ctrl+Enter to apply.",
         "hud_edit" => "Turn HUD parts on or off, drag them, right-click to put one back.",
         "bindslot" => "Set display column for a bound key: bindslot <key> <1-3>.",
-        "volume" => "Master effects level from 0 to 1 (launch with --sound).",
+        "volume" => "Master effects level from 0 to 1. Use --no-sound for a silent launch.",
         "scr_conalpha" => "Console panel opacity.",
         "con_radius" => "Console corner radius in pixels.",
         "con_textsize" => "Text height in pixels, also Ctrl+wheel.",
@@ -123,7 +129,9 @@ fn description(k: &str) -> &'static str {
         "r_lockpvs" => "Keep the current set of visible clusters.",
         "r_drawworld" => "Draw world and brush models.",
         "r_drawentities" => "Draw imported model props.",
-        "r_drawparticles" => "Draw ramp sparks and dust, smoke, fire and baked map particles.",
+        "r_drawparticles" => {
+            "Draw ramp and crash sparks, oil, dust, smoke, fire and baked map particles."
+        }
         "noclip" => "Toggle free flight. Hold jump to bypass teleports.",
         "restart" | "kill" => "Return to spawn without reloading the level.",
         "mounts" => {
@@ -257,6 +265,7 @@ fn held_action(word: &str) -> Option<&'static str> {
 }
 #[derive(Default)]
 pub struct Console {
+    pub chase: crate::rider::Chase,
     pub level: String,
     vars: BTreeMap<String, Value>,
     log: Option<log::Log>,
@@ -450,6 +459,7 @@ impl Console {
         }
         c.visible = false;
         c.photos = None;
+        c.chase.dismiss();
         c.bindings = bindings::Bindings::default();
         c.board.leave_level();
         c.watch = watch::Bar::default();
@@ -600,6 +610,8 @@ impl Console {
         };
         let limits = match k {
             "fov" => " [40..150]",
+            "cam_idealdist" => " [48..320]",
+            "rider_crashcam" => " [0,1]",
             "cl_maxfps" => " [0..2000]",
             "showfps" | "r_pipelinehud" | "save_line" | "run_line" | "r_lowlatency" => " [0,1,2]",
             "name" => " [1..24 letters]",
@@ -726,6 +738,7 @@ impl Console {
                 "con_x" | "con_y" => (0., 8192.),
                 "con_textsize" => (12., 38.),
                 "fov" => (40., 150.),
+                "cam_idealdist" => (48., 320.),
                 "hud_scale" => (0.4, 2.5),
                 "hud_update" => (-1., 32000.),
                 "rider_crash" | "rider_probe" | "hud_strafe_best" | "hud_seq_units" => {
@@ -741,6 +754,8 @@ impl Console {
                 }
                 "cl_idrive"
                 | "rider_model"
+                | "rider_breakage"
+                | "rider_crashcam"
                 | "run_prestrafe"
                 | "hud_board_words"
                 | "hud_timer"
@@ -948,6 +963,7 @@ impl Console {
                 }
                 "help" if arg.is_empty() => {
                     self.log("maps [filter] | map <name> | restart | noclip | quit | getpos | setpos x y z | setang pitch yaw");
+                    self.log("thirdperson | firstperson | freecam [front] | cam_idealdist 128 | rider_crashcam 1");
                     self.log("photos [local | online | drafts]  Open the 4K map checklist");
                     self.log("Practice: course | main | stage <n> | bonus <n> | !r | !m | !s <n> | !b <n>");
                     self.log("Saves: save_menu | sl_save | sl_load | sl_next | sl_prev | sl_del | rewind");
@@ -1059,6 +1075,11 @@ impl Console {
                 "writeconfig" | "host_writeconfig" => {
                     self.save(if arg.is_empty() { "config" } else { arg })?;
                     self.log("Wrote local config.");
+                }
+                "firstperson" | "thirdperson" | "freecam" => {
+                    let status = self.chase.command(&word, arg)?;
+                    self.hud_revision = self.hud_revision.wrapping_add(1);
+                    self.log(status);
                 }
                 "toggleconsole" => self.toggle(),
                 "mapmenu" => self.toggle_picker(),

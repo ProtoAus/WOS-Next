@@ -6,6 +6,8 @@ use crate::play::surf::{Event, spawn};
 use crate::scene::V;
 
 mod movement;
+#[cfg(feature = "box3d")]
+mod wreck;
 
 type Tri = [V; 3];
 type BoxSpec = (V, V, Option<usize>);
