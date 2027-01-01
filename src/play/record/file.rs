@@ -858,9 +858,13 @@ pub fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     disk::step(path)?;
     let tmp = path.with_added_extension("tmp");
     // On the disk before it gets the name: the whole computer may crash.
-    let done = fs::File::create(&tmp)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| fs::rename(&tmp, path));
+    #[cfg(windows)]
+    let mut file = crate::paths::recording_temp(&tmp)?;
+    #[cfg(unix)]
+    let mut file = fs::File::create(&tmp)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let done = written.and_then(|()| crate::paths::publish(&tmp, path));
     if done.is_err() && disk::step(path).is_ok() {
         let _ = fs::remove_file(&tmp);
     }
@@ -869,8 +873,11 @@ pub fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Names are on the disk as well after this, not only what is in the files.
 pub fn settle(dir: &Path) -> std::io::Result<()> {
     disk::step(dir)?;
-    if cfg!(unix) {
-        fs::File::open(dir)?.sync_all()?;
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(windows)]
+    if !crate::paths::directory(&dir.symlink_metadata()?) {
+        return Err(std::io::Error::other("expected recording directory"));
     }
     Ok(())
 }
@@ -917,7 +924,11 @@ fn store(piece: &Piece, size: usize, path: &Path) -> Result<()> {
         fs::create_dir_all(dir)?;
         if fs::hard_link(home, path).is_ok() && there() {
             // As new for a sweep, until something in this folder names it.
-            return Ok(fs::File::open(path)?.set_modified(SystemTime::now())?);
+            return Ok(fs::File::options()
+                .read(true)
+                .write(cfg!(windows))
+                .open(path)?
+                .set_modified(SystemTime::now())?);
         }
     }
     put(path, &piece.pack()?)?;
@@ -965,6 +976,7 @@ pub fn name(run: &Run, at: u64) -> String {
 /// a game. Never the serial number (uniq), and no other devices.
 fn connected_mice() -> Vec<String> {
     let mut out = vec![];
+    #[cfg(target_os = "linux")]
     for e in fs::read_dir("/sys/class/input")
         .into_iter()
         .flatten()

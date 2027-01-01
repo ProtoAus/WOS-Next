@@ -82,7 +82,11 @@ impl Memory {
     }
 
     fn read() -> Option<Self> {
-        Self::sample(|path| fs::read_to_string(path))
+        if cfg!(target_os = "linux") {
+            Self::sample(|path| fs::read_to_string(path))
+        } else {
+            None
+        }
     }
 
     fn tier(self) -> usize {

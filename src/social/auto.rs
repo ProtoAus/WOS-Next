@@ -2,7 +2,7 @@
 //! Select a trusted profile before parsing a normal game launch. Never read a
 //! network destination out of a map, config script, or a server packet.
 use crate::pack::{Result, check};
-use std::{env, fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{env, fs, io::Write, path::Path};
 
 const SAVED: &str = "cfg/online.path";
 
@@ -15,15 +15,18 @@ fn interactive(args: &[String]) -> bool {
             "--menu-web" | "--gamepad" | "--sound" | "--no-sound" | "--history" | "--no-log"
             | "--no-hud" => (),
             "--map" if !map => {
-                if it
-                    .next()
-                    .is_none_or(|(_, m)| m.is_empty() || m.starts_with('-') || m.contains('/'))
-                {
+                if it.next().is_none_or(|(_, m)| {
+                    m.is_empty() || m.starts_with('-') || crate::paths::is_path(m)
+                }) {
                     return false;
                 }
                 map = true;
             }
-            name if i == 0 && !name.is_empty() && !name.starts_with('-') && !name.contains('/') => {
+            name if i == 0
+                && !name.is_empty()
+                && !name.starts_with('-')
+                && !crate::paths::is_path(name) =>
+            {
                 map = true
             }
             _ => return false,
@@ -72,15 +75,21 @@ pub fn remember(dir: &str) -> Result<()> {
         .ok_or("Invalid profile path")?;
     fs::create_dir_all("cfg")?;
     let temp = format!("{SAVED}.{}.tmp", std::process::id());
-    let mut out = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)?;
+    check(
+        crate::paths::directory(&fs::symlink_metadata("cfg")?),
+        "Invalid config directory",
+    )?;
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut out = options.write(true).create_new(true).open(&temp)?;
     let result = out
         .write_all(text.as_bytes())
         .and_then(|_| out.sync_all())
-        .and_then(|_| fs::rename(&temp, SAVED));
+        .and_then(|_| {
+            drop(out);
+            fs::rename(&temp, SAVED)
+        });
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
@@ -207,8 +216,15 @@ mod tests {
         ] {
             assert!(!launch(args), "{args}");
         }
+        #[cfg(windows)]
+        for args in [r"--map maps\surf_a.bsp", r"C:\maps\surf_a.bsp", "C:surf_a"] {
+            assert!(!launch(args), "{args}");
+        }
         assert!(!valid("../borrowed"));
         assert!(!valid("/a\n--exec"));
+        #[cfg(unix)]
         assert!(valid("/trusted server/public"));
+        #[cfg(windows)]
+        assert!(valid(r"C:\trusted server\public"));
     }
 }

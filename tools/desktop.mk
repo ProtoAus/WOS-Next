@@ -21,7 +21,12 @@ endif
 # Map units to output paths only after splitting the lists (OUT_DIR can contain spaces).
 objects = $(addprefix $(D)/,$(notdir $(1:.c=.o)))
 archive = $(AR) rcs "$@.$$$$" $(foreach f,$(notdir $(1:.c=.o)),"$(OUT_DIR)/$(f)") && mv "$@.$$$$" "$@"
-$(call objects,$(PLATFORM)): FLAGS := -I/usr/include/freetype2 -O2 -Wall -Wextra -g -ffp-contract=off
+ifeq ($(WOS_OBJECT_FORMAT),coff)
+PLATFORM_INCLUDES := -I"$(WOS_WINDOWS_SDK)/include" -I"$(WOS_WINDOWS_SDK)/include/freetype2" -DLZMA_API_STATIC -DJSON_C_STATIC_LIB
+else
+PLATFORM_INCLUDES := -I/usr/include/freetype2
+endif
+$(call objects,$(PLATFORM)): FLAGS := $(PLATFORM_INCLUDES) -O2 -Wall -Wextra -g -ffp-contract=off
 $(D)/libplatform.a: $(call objects,$(PLATFORM)) $(CONFIG)
 	$(call archive,$(PLATFORM))
 

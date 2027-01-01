@@ -10,12 +10,12 @@
 //! Leaving with 75 asks to be started again later. It has to lower its own
 //! priority, and should go on when the game ends.
 use crate::{console::Console, play::saves::Saves};
+#[cfg(unix)]
+use std::{env, os::unix::process::CommandExt, process::Command};
 use std::{
-    env,
     io::{self, BufRead, BufReader, Read},
-    os::unix::process::CommandExt,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::mpsc::{Receiver, Sender as To, channel},
     time::{Duration, Instant},
 };
@@ -55,6 +55,15 @@ pub struct Sender {
     trouble: String,
 }
 
+#[cfg(windows)]
+fn start(_: &Path, _: Stdio) -> io::Result<Child> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "sender requires Unix",
+    ))
+}
+
+#[cfg(unix)]
 fn start(program: &Path, out: Stdio) -> io::Result<Child> {
     // Nothing here may make the standard library copy the whole game first:
     // no working directory, no code between.
@@ -104,7 +113,7 @@ impl Sender {
     /// Only for a player at the keys: not for a test or a picture.
     pub fn open(playing: bool, c: &mut Console) -> Self {
         let program = Path::new(".").join(FILE);
-        if !playing || !program.is_file() {
+        if !cfg!(unix) || !playing || !program.is_file() {
             return Self::default();
         }
         c.log(if c.on("run_send") {
@@ -185,5 +194,5 @@ impl Sender {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

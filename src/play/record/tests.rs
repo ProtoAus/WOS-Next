@@ -280,7 +280,10 @@ fn long_recordings_share_their_pieces_and_leave_none_behind() {
     w.send(to_save(other.clone(), &more, 1, false));
     w.finish();
     let there = fs::read_dir(more.join("parts")).unwrap().flatten();
+    #[cfg(unix)]
     let names = there.map(|e| std::os::unix::fs::MetadataExt::nlink(&e.metadata().unwrap()));
+    #[cfg(windows)]
+    let names = there.map(|e| crate::paths::links(&fs::File::open(e.path()).unwrap()).unwrap());
     assert_eq!(names.collect::<Vec<_>>(), [2; 7]);
     assert_eq!(Run::parts(&more.join("0001.run")).unwrap().len(), 7);
     fs::remove_dir_all(more).unwrap();
@@ -395,7 +398,11 @@ fn a_save_is_whole_or_not_there_whenever_the_power_goes() {
     assert!(orphan.exists(), "it may be written right now");
     for e in fs::read_dir(&dir.0).unwrap().flatten() {
         let then = std::time::SystemTime::now() - std::time::Duration::from_secs(9000);
-        let file = fs::File::open(e.path()).unwrap();
+        let file = fs::File::options()
+            .read(true)
+            .write(cfg!(windows))
+            .open(e.path())
+            .unwrap();
         file.set_modified(then).unwrap();
     }
     sweep(&mut w);

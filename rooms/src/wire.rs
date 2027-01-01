@@ -36,7 +36,15 @@ pub fn course_id(text: &str) -> Result<[u8; 16]> {
 }
 
 pub fn invite_file(path: &Path, max: u64, private: bool) -> Result<Vec<u8>> {
+    #[cfg(windows)]
+    if private {
+        return Err("private room tickets and keys require ACL validation, unavailable on Windows; use a public guest profile".into());
+    }
     let meta = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+        return Err("room file is a reparse point".into());
+    }
     if !meta.is_file() || meta.len() > max {
         return Err("invalid room file".into());
     }

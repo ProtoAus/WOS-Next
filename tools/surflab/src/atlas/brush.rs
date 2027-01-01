@@ -3,7 +3,7 @@
 mod gates;
 use super::{Face, Plane, dot, mul, unit};
 pub(super) use gates::Gate;
-use std::{fs::File, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{fs::File, io::Read, path::Path};
 use wosnext::{Result, check, commands::Map, hash};
 const MAX: usize = 16 << 20;
 const BLOCK: u32 = 0x1000b; // motion/vbsp.c: solid, window, grate→player clip, player clip
@@ -105,7 +105,10 @@ fn world(head: i32, nodes: &[u8], leaves: &[u8], refs: &[u8], count: usize) -> R
 
 pub(super) fn load(maps: &Path, map: &'static Map) -> Result<(Vec<Face>, Vec<Gate>)> {
     let path = maps.join(format!("{}.bsp", map.name));
-    let file = File::options().read(true).custom_flags(0o4000).open(path)?;
+    let mut options = File::options();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, 0o4000);
+    let file = options.read(true).open(path)?;
     check(file.metadata()?.is_file(), "expected regular BSP")?;
     let mut b = Vec::new();
     file.take((128 << 20) + 1).read_to_end(&mut b)?;

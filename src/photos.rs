@@ -672,7 +672,7 @@ impl Session {
         }
         storage::directory(Path::new(paths::screenshots()))?;
         storage::directory(&root)?;
-        let lock = fs::File::open(&root)?;
+        let lock = paths::lock_file(&root)?;
         lock.try_lock()
             .map_err(|_| "This photo queue is already open")?;
         let index = storage::index(&root)?;

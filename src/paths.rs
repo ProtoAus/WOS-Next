@@ -54,7 +54,7 @@ pub fn init(args: &mut [String]) -> Result<()> {
                     && !args[i].starts_with('-')
                     && !args[i].is_empty())
                 || (args[i - 1] == "--import"
-                    && (args[i].contains('/')
+                    && (is_path(&args[i])
                         || (args[i].to_ascii_lowercase().ends_with(".bsp")
                             && Path::new(&args[i]).is_file())))
             {
@@ -130,10 +130,91 @@ pub fn prepare() -> Result<()> {
             fs::create_dir_all(folder)
                 .map_err(|e| format!("cannot create {folder}/ next to wosnext: {e}"))?;
             check(
-                fs::symlink_metadata(folder)?.is_dir(),
+                directory(&fs::symlink_metadata(folder)?),
                 &format!("expected a local {folder}/ directory, not a symlink"),
             )?;
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+pub use fs::rename as publish;
+#[cfg(windows)]
+pub use windows::{directory, links, lock_file, no_follow, publish, recording_temp, version};
+
+#[cfg(unix)]
+pub fn lock_file(dir: &Path) -> std::io::Result<fs::File> {
+    fs::File::open(dir)
+}
+
+#[cfg(unix)]
+pub fn directory(meta: &fs::Metadata) -> bool {
+    meta.is_dir()
+}
+
+// Include change time in case the filesystem reused a deleted file's ID.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Version {
+    pub id: (u64, u64),
+    changed: (i64, i64),
+}
+
+#[cfg(unix)]
+fn from_meta(m: fs::Metadata) -> Version {
+    use std::os::unix::fs::MetadataExt;
+    Version {
+        id: (m.dev(), m.ino()),
+        changed: (m.ctime(), m.ctime_nsec()),
+    }
+}
+
+#[cfg(unix)]
+pub fn version(file: &fs::File) -> std::io::Result<Version> {
+    Ok(from_meta(file.metadata()?))
+}
+
+pub fn path_version(path: &Path) -> std::io::Result<Version> {
+    #[cfg(unix)]
+    {
+        Ok(from_meta(path.symlink_metadata()?))
+    }
+    #[cfg(windows)]
+    {
+        let mut options = fs::File::options();
+        no_follow(&mut options);
+        version(&options.read(true).open(path)?)
+    }
+}
+
+pub fn is_path(text: &str) -> bool {
+    text.contains('/') || (cfg!(windows) && text.contains(['\\', ':']))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_identity_tracks_hard_links_and_same_size_replacements() {
+        let dir = env::temp_dir().join(format!("wos-file-id-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let old = dir.join("save");
+        let alias = dir.join("alias");
+        let new = dir.join("new");
+        fs::write(&old, b"one").unwrap();
+        fs::hard_link(&old, &alias).unwrap();
+        let original = version(&fs::File::open(&old).unwrap()).unwrap();
+        assert_eq!(path_version(&alias).unwrap(), original);
+        #[cfg(windows)]
+        assert!(recording_temp(&alias).is_err());
+        fs::write(&new, b"two").unwrap();
+        publish(&new, &old).unwrap();
+        assert_ne!(original.id, path_version(&old).unwrap().id);
+        assert_eq!(fs::read(&alias).unwrap(), b"one");
+        assert_eq!(fs::read(&old).unwrap(), b"two");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -220,7 +220,7 @@ impl Account {
         self.unlinked && self.linked.is_none() && !self.busy()
     }
     fn start(&mut self, action: Action) {
-        if self.busy() || !self.enabled {
+        if !cfg!(unix) || self.busy() || !self.enabled {
             return;
         }
         let (tx, rx) = mpsc::sync_channel(128);

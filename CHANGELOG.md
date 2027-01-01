@@ -1,13 +1,17 @@
 # World of Surf Next — patch notes
 
-## Unreleased
+## v0.1.0-alpha.3 — Windows and Linux preview
+
+- **Windows x64**: first portable cross-build with map browsing, protected file creation, Vulkan rendering and pinned multiplayer guests. No native Steam account, competitive submission or public TAS helper support in this Windows preview. See [RELEASE.md](RELEASE.md).
+- **Rooms**: retain QUIC and the pinned certificate on Windows network providers without optional UDP control messages.
+- **Linux x64**: prebuilt desktop and bundled SDL, JPEG and ZIP runtimes; no compiler required.
 
 - **Steam-linked multiplayer**: on supported Linux installations the lobby uses your linked account automatically. F11 shows your room identity and can retry with Refresh. Hosts can enable the local account resolver without changing WSR6 or replacing existing guest profiles.
 
 - **Automatic submissions**: with a configured sender, timed local layouts can now submit clean and segmented bests for separate Next replay checks. Only exact builds enabled by the server are sent. No change to native course pins, original WOS rankings or TAS consent.
 
 - **Maps and times**: ordinary launches open the public catalogue when web support is built. Solo starts in Maps. Get & play supports Surf, Bhop and their editions, including local timers on zoned maps beyond the six verified courses. Tab preloads the original WOS ranked board, separate from your local times. `--offline` skips the network.
-- **Rooms**: `--no-sound` no longer skips a configured Internet relay. Operators can run the authenticated relay behind IPv4 port forwarding. Public profiles are still supplied separately.
+- **Rooms**: `--no-sound` no longer skips a configured Internet relay. Operators can run the authenticated relay behind IPv4 port forwarding. The portable archives include a public guest profile; source builds require a separately supplied trusted profile.
 
 - **Surface sounds**: footsteps, jumps and hard landings now follow the floor material and water depth. Walls and ramps have distinct wood, metal and concrete sounds. Clips are preloaded and contact checks use the collision tree, not a scan of the map.
 

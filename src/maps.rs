@@ -61,6 +61,21 @@ pub fn find(s: &str) -> Result<(String, PathBuf)> {
         .ok_or_else(|| format!("unknown map {raw}; see --maps or add a .bsp to maps/").into())
 }
 fn valid(id: &str) -> bool {
+    // Windows also interprets these names as devices with a .bsp extension.
+    #[cfg(windows)]
+    if id.len() <= 4
+        && matches!(
+            id.to_ascii_uppercase().as_bytes(),
+            b"CON"
+                | b"PRN"
+                | b"AUX"
+                | b"NUL"
+                | [b'C', b'O', b'M', b'0'..=b'9']
+                | [b'L', b'P', b'T', b'0'..=b'9']
+        )
+    {
+        return false;
+    }
     (1..=128).contains(&id.len())
         && id
             .bytes()

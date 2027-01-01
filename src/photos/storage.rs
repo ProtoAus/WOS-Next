@@ -19,7 +19,7 @@ pub(super) fn directory(dir: &Path) -> Result<()> {
         return Err(e.into());
     }
     check(
-        dir.symlink_metadata()?.is_dir(),
+        crate::paths::directory(&dir.symlink_metadata()?),
         "Photo output must be a real directory",
     )
 }
@@ -177,7 +177,7 @@ pub(super) fn save(
         tile.to_str().ok_or("Output path is not UTF-8")?,
     )?;
     let size = |path: &Path| -> Result<u64> {
-        let f = File::open(path)?;
+        let f = File::options().read(true).write(cfg!(windows)).open(path)?;
         f.sync_all()?;
         Ok(f.metadata()?.len())
     };
@@ -192,8 +192,10 @@ pub(super) fn save(
     );
     write(&staging.0.join("camera.txt"), &meta)?;
     let saved = Take::read(&staging.0, n).ok_or("Incomplete 4K take")?;
+    #[cfg(unix)]
     File::open(&staging.0)?.sync_all()?;
-    fs::rename(&staging.0, dir.join(format!("take-{n:04}")))?;
+    crate::paths::publish(&staging.0, &dir.join(format!("take-{n:04}")))?;
+    #[cfg(unix)]
     File::open(dir)?.sync_all()?;
     Ok(saved)
 }

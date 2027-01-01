@@ -1,6 +1,8 @@
 # World of Surf Next
 
-A standalone surf game for Linux. Run `./wosnext` and choose **Maps**. Search Surf or Bhop and press Enter to download an enabled build and its available timer. **Tab** opens the leaderboard. `./wosnext --offline` keeps play local.
+**Portable preview — [Windows and Linux downloads](https://github.com/ProtoAus/WOS-Next/releases/tag/v0.1.0-alpha.3).** Extract the full archive into its own writable folder. On Windows run `WOS-Next.exe`; on Linux run `./wosnext`. Select **Maps**, pick a map and press Enter. Use `--offline` to avoid connecting. See [RELEASE.md](RELEASE.md) for platform limits and build instructions.
+
+A standalone surf game for Linux and Windows x64. On a Linux source checkout, run `./wosnext` and choose **Maps**. Search Surf or Bhop and press Enter to download an enabled build and its available timer. **Tab** opens the leaderboard. `./wosnext --offline` keeps play local.
 
 The launcher enables the public catalogue, leaderboards and map art for ordinary play when libcurl (7.85+), json-c and libjpeg development packages are installed. Manual Cargo builds need `--features menu-web`. You can also install your own trusted `.bsp` files.
 
