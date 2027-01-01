@@ -59,7 +59,7 @@ fn editions(mom: bool, css: bool) -> Vec<Map> {
     entries.into_values().collect()
 }
 
-fn click(b: &mut Browser, r: Rect) {
+fn click_filter(b: &mut Browser, r: Rect) {
     let mut event = Event::sample(0, 6, "");
     event.key = 1;
     event.clicks = 1;
@@ -107,7 +107,7 @@ fn maps_mode_buttons_and_f1_never_leave_a_hidden_selection() {
             assert!(l.mode(mode)[2] >= 40.);
         }
         b.change_route(2);
-        click(&mut b, l.mode(Mode::Bhop));
+        click_filter(&mut b, l.mode(Mode::Bhop));
         assert_eq!(b.visible, [0]);
         assert_eq!(b.key.as_ref().unwrap().map, "bhop_under");
         assert_eq!(b.route, (0, 0));
@@ -167,7 +167,7 @@ fn multi_build_search_and_controls_visit_each_exact_eligible_id() {
         assert_eq!(b.selected().unwrap().id, id);
         assert_eq!(b.key.as_ref().unwrap().map, id);
         let next = b.layout.edition(true);
-        click(&mut b, next);
+        click_filter(&mut b, next);
     }
     assert_eq!(b.selected().unwrap().id, "surf_base");
     b.text("SURF_PORT", false, false);

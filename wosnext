@@ -14,10 +14,7 @@ if [[ -n ${WOS_ONLINE:-} || -f cfg/online.path || -f online/guest ||
 fi
 # Opt-in physics for cosmetic crashes, never a simulation requirement.
 if [[ ${WOS_BOX3D:-0} == 1 ]]; then build+=(--features box3d); fi
-# Compiling the reader does not authorize a request. Selecting WOS (web)
-# enables the original public ladders, not downloads or a Steam session.
 exe=target/release/wosnext
-if pkg-config --exists libcurl json-c libjpeg 2>/dev/null; then build+=(--features menu-web); fi
 for arg in "$@"; do
     case "$arg" in
         --menu-web) build+=(--features menu-web) ;;
@@ -28,7 +25,10 @@ if (( rooms )); then
     build+=(--manifest-path rooms/desktop/Cargo.toml --target-dir target)
     exe=target/release/wosnext-rooms
 fi
-if [[ ${1:-} == --build || ! -x $exe || ${#build[@]} -gt 0 ]]; then
+if [[ ${1:-} == --build || ! -x $exe || wosnext -nt $exe || ${#build[@]} -gt 0 ]]; then
+    # Compiling the reader does not authorize a request. Selecting WOS (web)
+    # enables the original public ladders, not downloads or a Steam session.
+    if pkg-config --exists 'libcurl >= 7.85' json-c libjpeg 2>/dev/null; then build+=(--features menu-web); fi
     cargo build --release --offline --locked "${build[@]}"
     if [[ ${1:-} == --build ]]; then exit 0; fi
 fi
