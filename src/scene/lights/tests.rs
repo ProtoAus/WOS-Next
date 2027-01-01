@@ -71,6 +71,44 @@ fn every_lamp_that_reaches_a_place_is_listed_there() {
 }
 
 #[test]
+fn loose_mask_uses_current_camera_and_sphere_not_just_centre() {
+    let view = |sign| {
+        Frustum::new(
+            [0.; 3],
+            [sign, 0., 0.],
+            [0., -sign, 0.],
+            [0., 0., 1.],
+            1.,
+            1.,
+            1024.,
+        )
+    };
+    let lit = Lamp {
+        pos: [100., 0., 0.],
+        range: 20.,
+        ..Default::default()
+    };
+    let mut lights = Lights {
+        lamps: vec![lit; 1 + LOOSE],
+        ..Default::default()
+    };
+    lights.sort_into_cells(1).unwrap();
+    // The grid is already on the device. The static prefix isn't in the mask.
+    lights.grid.clear();
+    lights.lamps[0].range = 0.;
+    lights.lamps[1].range = 0.;
+    lights.lamps[2].pos = [100., 120., 0.]; // part of its sphere still reaches the right edge
+    lights.lamps[17].pos = [100., 150., 0.];
+    lights.lamps[32].pos = [-100., 0., 0.];
+    assert_eq!(lights.excluded(&view(1.)), 0x8001_0001);
+    assert_eq!(lights.excluded(&view(-1.)), 0x7fff_ffff);
+    assert!(lights.changed.is_empty());
+    lights.set(32, lit);
+    assert_eq!(lights.excluded(&view(1.)), 0x0001_0001);
+    assert_eq!(lights.changed, 32..33);
+}
+
+#[test]
 fn only_changed_lamps_are_sent_again() {
     let mut lights = Lights {
         lamps: vec![Lamp::default(); 5],

@@ -4,7 +4,7 @@
 //! A map can hold a thousand of them, but only a few reach any one place. The
 //! space of the map is cut into cells, and each cell lists its lamps, so a
 //! pixel looks at those only. The cells are worked out once, while the map
-//! loads. Lamps that move are not in them: every pixel tests those few.
+//! loads. The small moving tail instead gets a per-view visibility mask.
 use super::*;
 use std::array::from_fn;
 #[cfg(test)]
@@ -63,6 +63,8 @@ pub struct Lights {
     pub lists: Vec<u32>,
     /// Lamps to send again, by their place in the list.
     pub changed: std::ops::Range<usize>,
+    /// First loose lamp; retain this after the GPU upload consumes the grid.
+    loose: usize,
     /// Colours before anything switched them, and their strength at full white.
     built: Vec<(V, f32)>,
     ranges: Vec<f32>,
@@ -216,7 +218,26 @@ impl Lights {
             self.set(i, next);
         }
     }
+    /// Reject only lights whose whole sphere misses the camera, not just
+    /// those with an offscreen centre. Evaluate the current positions even
+    /// on frames reusing geometry, without changing lamp IDs or upload ranges.
+    pub(crate) fn excluded(&self, view: &Frustum) -> u32 {
+        let mut skip = 0;
+        for (i, lamp) in self.lamps[self.loose..].iter().enumerate() {
+            if lamp.range == 0.
+                || !view.shows(&frustum::Bound {
+                    centre: lamp.pos,
+                    radius: lamp.range,
+                })
+            {
+                skip |= 1 << i;
+            }
+        }
+        skip
+    }
+
     fn sort_into_cells(&mut self, still: usize) -> Result<()> {
+        self.loose = still;
         let lamps = &self.lamps[..still];
         let mut low = [f32::INFINITY; 3];
         let mut high = [f32::NEG_INFINITY; 3];

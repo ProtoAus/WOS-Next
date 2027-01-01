@@ -642,6 +642,16 @@ impl Video {
             let batch = s.riders();
             (&batch.instances[..], &batch.palettes[..], batch.equipped, 0)
         };
+        let mut atmosphere = s.atmosphere_for_view(fwd);
+        // Mirror passes share these uniforms but see a different frustum.
+        // Leave their mask and the translated 3D sky's mask at zero (test all).
+        if !mirror.redraws() {
+            let skip = s.lights.excluded(&camera);
+            // The last two world fog lanes are spare. Two exact halves avoid
+            // losing bits to float conversion or NaN canonicalisation.
+            atmosphere.world_range[2] = (skip & 0xffff) as f32;
+            atmosphere.world_range[3] = (skip >> 16) as f32;
+        }
         let f = Frame {
             riders: riders.as_ptr(),
             palettes: palettes.as_ptr(),
@@ -656,7 +666,7 @@ impl Video {
             bright: v.bright as i32,
             specular: v.specular as i32,
             vsync: v.vsync as i32,
-            atmosphere: s.atmosphere_for_view(fwd),
+            atmosphere,
             draw: s.draws.as_ptr(),
             count: s.draws.len() as u32,
             atlas: s.atlas,

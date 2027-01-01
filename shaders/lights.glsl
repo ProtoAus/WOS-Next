@@ -61,6 +61,17 @@ Lit lampLight(vec3 p,vec3 N,vec3 V){
      lampList(grid[cells-12u+(c.z*BLOCK_CELLS+c.y)*BLOCK_CELLS+c.x],p,N,V,sum);
    }
  }
- for(uint i=0u;i<gridLoose.x;i++)lampAdd(gridSize.w+i,p,N,V,sum);
+ // The per-view exclusion mask covers only the loose tail (at most 32).
+ // Visit survivors in the original order so the sum rounds identically.
+ uint skip=uint(fogRange.z)|(uint(fogRange.w)<<16);
+ if(skip==0u){
+   for(uint i=0u;i<gridLoose.x;i++)lampAdd(gridSize.w+i,p,N,V,sum);
+ }else{
+   uint activeLamps=~skip & ((gridLoose.x==32u)?~0u:((1u<<gridLoose.x)-1u));
+   while(activeLamps!=0u){
+     lampAdd(gridSize.w+uint(findLSB(activeLamps)),p,N,V,sum);
+     activeLamps&=activeLamps-1u;
+   }
+ }
  return sum;
 }
