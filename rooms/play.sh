@@ -1,34 +1,60 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Convenience launcher from source. Only host and join opt into a private LAN.
+# Convenience launcher from source. Directory and classic invitations stay separate.
 set -euo pipefail
 umask 077
 caller=$PWD
 cd "$(dirname -- "$0")/.."
 usage() {
-    echo 'Usage: rooms/play.sh demo | host PRIVATE_IPV4 NEW_DIRECTORY NAME NAME ... | check PLAYER_DIRECTORY | join PLAYER_DIRECTORY' >&2
+    echo 'Usage: rooms/play.sh duo [MAP] | demo | demo-lobbies [--menu-web] | host[-lobbies] PRIVATE_IPV4 NEW_DIRECTORY NAME NAME ... | resume-lobbies PRIVATE_IPV4 EXISTING_DIRECTORY | check[-lobbies] PLAYER_DIRECTORY | join PLAYER_DIRECTORY | join-lobbies PLAYER_DIRECTORY [MAP] [--menu-web]' >&2
     exit 2
 }
 absolute() {
     [[ -n $1 ]] || usage
     if [[ $1 == /* ]]; then printf '%s\n' "$1"; else printf '%s/%s\n' "$caller" "$1"; fi
 }
+map=() web=false
 case ${1:-} in
+    duo) [[ $# == 1 || ($# == 2 && $2 =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}$) ]] || usage ;;
     demo) (( $# == 1 )) || usage ;;
-    host) (( $# >= 5 && $# <= 35 )) || usage; root=$(absolute "$3") ;;
-    check|join) (( $# == 2 )) || usage; player=$(absolute "$2");
+    demo-lobbies) [[ $# == 1 || ($# == 2 && $2 == --menu-web) ]] || usage ;;
+    host|host-lobbies) (( $# >= 5 && $# <= 35 )) || usage; root=$(absolute "$3") ;;
+    resume-lobbies) (( $# == 3 )) || usage; root=$(absolute "$3") ;;
+    check|check-lobbies|join|join-lobbies)
+        (( $# >= 2 )) || usage
+        if [[ $1 == join-lobbies ]]; then
+            count=$#
+            if [[ ${!count} == --menu-web && $count -gt 2 ]]; then web=true; count=$((count-1)); fi
+            if (( count == 3 )); then
+                [[ $3 =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}$ ]] || usage
+                map=(--map "$3")
+            elif (( count != 2 )); then usage; fi
+        elif (( $# != 2 )); then usage; fi
+        player=$(absolute "$2")
         for f in address server.der ticket; do
             [[ -f $player/$f && ! -L $player/$f ]] || { echo 'Expected a player invitation directory' >&2; exit 2; }
         done ;;
     *) usage ;;
 esac
-if [[ ( $1 == demo || $1 == join ) && -z ${WOS_LOCK_GAME_FD:-} ]] && command -v wos-lock >/dev/null; then
+if [[ ( $1 == duo || $1 == demo || $1 == demo-lobbies || $1 == join || $1 == join-lobbies ) && -z ${WOS_LOCK_GAME_FD:-} ]] && command -v wos-lock >/dev/null; then
     cd "$caller"
     exec wos-lock game -- bash "$0" "$@"
 fi
 game=target/release/wosnext-rooms
 relay=rooms/target/release/room-relay
-cargo build --release --locked --manifest-path rooms/desktop/Cargo.toml --target-dir target
+features=() options=()
+if [[ $web == true || ($1 == demo-lobbies && ${2:-} == --menu-web) ]]; then
+    features=(--features menu-web)
+    options=(--menu-web)
+fi
+if [[ ${WOS_BOX3D:-0} == 1 ]]; then features+=(--features box3d); fi
+cargo build --release --locked --manifest-path rooms/desktop/Cargo.toml --target-dir target "${features[@]}"
+if [[ $1 == join-lobbies ]]; then
+    exec "$game" --lan-lobby "$player" "${map[@]}" "${options[@]}"
+fi
+if [[ $1 == check-lobbies ]]; then
+    exec "$game" --check-lan-lobby "$player"
+fi
 if [[ $1 == check ]]; then
     exec "$game" --check-lan-room "$player"
 fi
@@ -37,15 +63,24 @@ if [[ $1 == join ]]; then
 fi
 cargo build --release --locked --manifest-path rooms/Cargo.toml --target-dir rooms/target --features relay --bins --examples
 revision=$("$game" --room-version)
-if [[ $1 == host ]]; then
+if [[ $1 == duo ]]; then
+    exec python3 -B rooms/tools/duo.py "${2:-surf_anubis}"
+fi
+if [[ $1 == resume-lobbies ]]; then
+    echo 'Only resume a trusted, unexpired directory. Session bans and mutes do not survive restart.'
+    exec "$relay" --lan --directory "$root/relay" "$2:44033" "$revision" 32
+fi
+if [[ $1 == host || $1 == host-lobbies ]]; then
+    if [[ $1 == host-lobbies ]]; then options=(--directory); fi
     ip=$2
     shift 3
     python3 -B rooms/tools/invitations.py --lan "$ip" -- "$root" "$@"
     echo "Give each player ONLY their own directory under $root/players. Type quit to stop."
-    exec "$relay" --lan "$root/relay" "$ip:44033" "$revision" "$#"
+    exec "$relay" --lan "${options[@]}" "$root/relay" "$ip:44033" "$revision" "$#"
 fi
 
-# Standalone demo: bind only to loopback, never send to an external address.
+# Demo relay and simulated rider always use loopback. Only an explicit
+# --menu-web permits the desktop to request public records and media.
 tmp=$(mktemp -d)
 server= peer=
 cleanup() {
@@ -56,7 +91,9 @@ cleanup() {
 }
 trap cleanup EXIT
 python3 -B rooms/tools/invitations.py "$tmp/demo" rider0 Echo
-"$relay" "$tmp/demo/relay" 127.0.0.1:44033 "$revision" </dev/null >"$tmp/ready" &
+relay_options=()
+if [[ $1 == demo-lobbies ]]; then relay_options=(--directory); fi
+"$relay" "${relay_options[@]}" "$tmp/demo/relay" 127.0.0.1:44033 "$revision" </dev/null >"$tmp/ready" &
 server=$!
 for _ in {1..100}; do
     if grep -q '^room ready ' "$tmp/ready"; then break; fi
@@ -64,6 +101,22 @@ for _ in {1..100}; do
     sleep 0.02
 done
 grep -q '^room ready ' "$tmp/ready" || { echo 'Relay did not start' >&2; exit 1; }
+if [[ $1 == demo-lobbies ]]; then
+    # Match paths::root. This simulated rider only exists inside the demo.
+    maps=maps
+    if [[ ! -d $maps ]]; then maps=../WOS-Client/ftesurf/maps; fi
+    bsp=$maps/surf_anubis.bsp
+    if [[ -f $bsp && ! -L $bsp && $(stat -c %s -- "$bsp") -le 33554432 ]]; then
+        hash=$(sha256sum < "$bsp")
+        echo 'Echo is a simulated local demo peer on surf_anubis, stage 1.'
+        rooms/target/release/examples/rider "$tmp/demo/players/Echo" "$revision" --demo-lobby "${hash%% *}" &
+        peer=$!
+    else
+        echo 'No local surf_anubis.bsp for the demo peer. Choose a map under Maps.'
+    fi
+    "$game" --lobby "$tmp/demo/players/rider0" --factory "${options[@]}"
+    exit
+fi
 rooms/target/release/examples/rider "$tmp/demo/players/Echo" "$revision" --stay &
 peer=$!
 "$game" surf_anubis --practice --room "$tmp/demo/players/rider0" --factory

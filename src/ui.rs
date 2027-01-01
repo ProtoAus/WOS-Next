@@ -9,7 +9,9 @@ use crate::{
 };
 mod bindings;
 mod board;
+mod browser;
 mod editor;
+mod inspector;
 mod keys;
 mod lines;
 mod panels;
@@ -538,6 +540,15 @@ impl Ui {
         t: f32,
         stats: &crate::telemetry::Telemetry,
     ) {
+        if let Some(browser) = c.front_browser() {
+            let look = window::look(c);
+            self.cached(
+                |ui| &mut ui.picker,
+                (browser.revision.wrapping_add(c.picker.revision), 0, look),
+                |ui| ui.browser(browser, c, look),
+            );
+            return;
+        }
         if stats.mode.active() {
             self.diagnostics(stats, c);
         }

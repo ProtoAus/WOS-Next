@@ -12,8 +12,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         [arg, rest @ ..] if arg == "--lan" => (Scope::Lan, rest),
         rest => (Scope::Local, rest),
     };
-    let [dir, addr, revision, capacity @ ..] = rest else {
-        return Err("usage: room-relay [--lan] SERVER_DIR IPV4:PORT COURSE_ID [SIZE]".into());
+    let directory = rest.first().is_some_and(|s| s == "--directory");
+    let [dir, addr, revision, capacity @ ..] = &rest[usize::from(directory)..] else {
+        return Err(
+            "usage: room-relay [--lan] [--directory] SERVER_DIR IPV4:PORT COURSE_ID [SIZE]".into(),
+        );
     };
     let size = match capacity {
         [] => surf_rooms::DEFAULT_SIZE,
@@ -21,6 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         _ => return Err("expected one optional room size".into()),
     };
     let relay = Relay::bind_in(Path::new(dir), addr.parse()?, revision, size, scope)?;
+    let relay = if directory { relay.directory() } else { relay };
     println!("room ready {}", relay.address()?);
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     std::thread::spawn(move || {
@@ -40,5 +44,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         std::future::pending::<()>().await
     };
     tokio::select! { _=relay.serve()=>(), _=console=>() }
+    relay.shutdown().await;
     Ok(())
 }

@@ -80,4 +80,14 @@ Preserve the upstream notices. For binary distribution provide the GPL licence
 and complete corresponding source including the collision code, the mover, all modifications and build scripts; this notice is not a substitute.
 Roboto, Google Sans Code Medium and Bebas Neue are included under the SIL
 Open Font License 1.1. See assets/fonts/FONTS.md and assets/fonts/OFL.txt.
+The optional box3d desktop feature embeds Box3D by Erin Catto (MIT).
+Include third_party/box3d/LICENSE and the MIT notices in its src/qsort.h and
+src/verstable.h with enabled builds. See tools/licenses.sh for packaging and
+third_party/box3d/UPSTREAM.md for the revision and local portability change.
+
+The robot is generated from source. tools/rider_source.py adapts the mesh
+and skeletal animation functions from ProtoAus/WorldofSurf tools/ragman.py
+at 024a06518cce69959c9a6e4ccb09b6489398b469 (GPL version 2 or later).
+The desktop build bakes the geometry and poses locally; the old client's
+skins, images, accessory art and installation are not used.
 Maps, recordings and other game assets are not included or licensed here.

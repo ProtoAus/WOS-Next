@@ -167,6 +167,31 @@ enum Text {
     Name(String, V),
 }
 
+// In a pack, give the first visible rider the nameplate, not a pile of
+// overprinted glyphs. The full roster stays in the room panel. Never sort or
+// allocate for this: membership order is stable and there are at most 31 peers.
+#[cfg(feature = "rooms")]
+#[derive(Default)]
+struct RiderTags {
+    placed: [[f32; 3]; surf_rooms::CAPACITY],
+    count: usize,
+}
+#[cfg(feature = "rooms")]
+impl RiderTags {
+    fn claim(&mut self, x: f32, y: f32, width: f32) -> bool {
+        let half = width * 0.5 + 5.;
+        if self.placed[..self.count]
+            .iter()
+            .any(|&[a, b, w]| (b - y).abs() < 19. && (a - x).abs() < w + half)
+        {
+            return false;
+        }
+        self.placed[self.count] = [x, y, half];
+        self.count += 1;
+        true
+    }
+}
+
 /// How strong each label was in the last picture.
 #[derive(Default)]
 pub(super) struct Labels(HashMap<u64, f32>);
@@ -189,7 +214,7 @@ impl Ui {
         (self.screen[1] / 1080.).round().clamp(1., 3.)
     }
 
-    fn stroke(&mut self, [a, b]: [[f32; 2]; 2], width: f32, colour: Colour) {
+    pub(super) fn stroke(&mut self, [a, b]: [[f32; 2]; 2], width: f32, colour: Colour) {
         let d = [b[0] - a[0], b[1] - a[1]];
         let len = d[0].hypot(d[1]);
         if len > 1e-3 && colour[3] > 0. {
@@ -208,20 +233,43 @@ impl Ui {
     }
 
     #[cfg(feature = "rooms")]
-    pub(crate) fn room(
+    pub(crate) fn room_chat(&mut self, text: &str) {
+        let mut line = std::mem::take(&mut self.scratch);
+        line.clear();
+        line.push_str("Map chat > ");
+        line.push_str(text);
+        line.push('_');
+        let [w, h] = self.screen;
+        let width = (w - 48.).clamp(180., 920.);
+        let mut shown = line.as_str();
+        while self.width(16., shown) > width {
+            shown = &shown[1..];
+        }
+        let x = (w - width) * 0.5;
+        let y = h - 92.;
+        self.card(x - 9., y - 9., width + 18., 36.);
+        self.label(x, y, 16., super::ICE, shown);
+        self.scratch = line;
+    }
+    #[cfg(feature = "rooms")]
+    pub(crate) fn room<'a>(
         &mut self,
         room: &crate::social::Room,
         view: &View,
-        now: std::time::Instant,
+        ghosts: impl Iterator<Item = (&'a str, V, surf_rooms::Ghost)>,
+        mut queue: impl FnMut(V, surf_rooms::Ghost),
     ) {
         use surf_rooms::Status;
         let eye = Eye::new(view, self.screen);
         let [w, h] = self.screen;
-        for (name, [r, g, b], ghost) in room.ghosts(now, view.eye) {
+        let mut tags = RiderTags::default();
+        for (name, [r, g, b], ghost) in ghosts {
+            queue([r, g, b], ghost);
             let lift = if ghost.pose.ducked { 61. } else { 84. };
             if let Some([x, y]) = eye.seen(add(ghost.pose.feet, [0., 0., lift]))
                 && (0.0..w).contains(&x)
                 && (16.0..h).contains(&y)
+                && tags.claim(x, y, self.width(15., name))
             {
                 self.text(
                     x + 1.,
@@ -259,7 +307,10 @@ impl Ui {
         self.scratch.clear();
         self.scratch.push_str("ROOM   /   ");
         self.scratch.push_str(status);
-        for m in client.members() {
+        if client.status() == Status::Online {
+            self.scratch.push_str("   /   Y chat");
+        }
+        for m in client.peers() {
             self.scratch.push_str("   ");
             self.scratch.push_str(m.name());
         }
@@ -653,10 +704,19 @@ mod tests {
 
     #[cfg(feature = "rooms")]
     #[test]
+    fn overlapping_rider_names_share_space_not_glyphs() {
+        let mut tags = RiderTags::default();
+        assert!(tags.claim(400., 128., 42.));
+        assert!(!tags.claim(440., 131., 48.));
+        assert!(tags.claim(400., 148., 45.));
+        assert!(tags.claim(457., 131., 48.));
+    }
+    #[cfg(feature = "rooms")]
+    #[test]
     #[ignore = "private loopback measuring the UI and ghost draw preparation, not GPU time"]
     fn room_frame_cost() {
         use crate::{
-            scene::{Frustum, draw_ghost},
+            scene::{Frustum, queue_rider},
             social::Room,
         };
         use std::time::{Duration, Instant};
@@ -665,6 +725,7 @@ mod tests {
         let mut room = Room::open(
             &std::env::var("SURF_ROOM_BENCH").unwrap(),
             surf_rooms::Scope::Local,
+            false,
         );
         let size: usize = std::env::var("ROOM_SIZE").unwrap().parse().unwrap();
         let (game, mut console) = (
@@ -681,23 +742,30 @@ mod tests {
             1.6,
             1920.,
         );
-        let mut effects = vec![];
+        let mut instances = crate::rider::Batch::default();
+        let mut actors = crate::rider::Actors::default();
         let mut samples = Vec::with_capacity(4096);
         let begin = Instant::now();
         while samples.len() < 4096 {
             let now = Instant::now();
             assert!(now.duration_since(begin) < Duration::from_secs(8));
             room.frame(&game, &mut console, now);
-            effects.clear();
+            instances.clear();
             ui.verts.clear();
-            for (_, rgb, ghost) in room.ghosts(now, view.eye) {
-                draw_ghost(&mut effects, frustum, rgb, ghost);
-            }
-            ui.room(&room, &view, now);
-            std::hint::black_box((&ui.verts, &effects));
+            ui.room(&room, &view, room.ghosts(now, view.eye), |_, ghost| {
+                queue_rider(
+                    &mut instances,
+                    &mut actors,
+                    frustum,
+                    ghost,
+                    (now - begin).as_secs_f32(),
+                    game.surf.as_deref(),
+                );
+            });
+            std::hint::black_box((&ui.verts, &instances));
             let duration = now.elapsed();
             if room.ghosts(now, view.eye).count() == size - 1 {
-                assert!(!effects.is_empty());
+                assert_eq!(instances.instances.len(), size - 1);
                 samples.push(duration.as_nanos());
             } else {
                 std::thread::sleep(Duration::from_millis(4));
@@ -710,7 +778,7 @@ mod tests {
         samples.sort_unstable();
         let us = |p| samples[samples.len() * p / 100] as f64 / 1e3;
         println!(
-            "{size} players, 4096 iterations: room pump + HUD + CPU effects p50/p95/p99: {:.1}/{:.1}/{:.1} us",
+            "{size} players, 4096 iterations: room pump + HUD + CPU rider instances p50/p95/p99: {:.1}/{:.1}/{:.1} us",
             us(50usize),
             us(95usize),
             us(99usize)

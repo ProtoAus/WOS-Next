@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Only the local regular-file catalogue can mark a map playable. Legacy
+//! aliases are useful for artwork, never for joining rooms or reading times.
+use super::{Rank, Route};
+use crate::{maps, paths};
+use std::{collections::BTreeMap, path::Path};
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Tile {
+    page: u16,
+    cell: u16,
+    height: u32,
+    key: u32,
+}
+#[derive(Default)]
+pub struct Map {
+    pub id: String,
+    pub name: String,
+    pub installed: bool,
+    pub public: bool,
+    pub tier: u8,
+    pub stages: Option<u16>,
+    pub bonuses: Option<u16>,
+    pub tile: Option<Tile>,
+    pub photo: Option<String>,
+    pub podium: [Vec<Rank>; 3],
+}
+impl Map {
+    pub fn new(name: &str) -> Self {
+        Self {
+            id: name.to_ascii_lowercase(),
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+    pub fn routes(&self) -> Vec<Route> {
+        [(0, 0)]
+            .into_iter()
+            .chain((1..=self.stages.unwrap_or(0)).map(|s| (0, s)))
+            .chain((1..=self.bonuses.unwrap_or(0)).map(|b| (b, 0)))
+            .collect()
+    }
+}
+
+pub(super) fn file(path: &Path, cap: usize) -> Option<Vec<u8>> {
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > cap as u64 {
+        return None;
+    }
+    wosnext::bounded(path, cap).ok()
+}
+fn valid(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+fn tier(s: &str) -> u8 {
+    s.parse().ok().filter(|&t| t <= 10).unwrap_or(0)
+}
+fn count(s: &str) -> Option<u16> {
+    s.parse().ok().filter(|&n| n <= 512)
+}
+
+type Index = BTreeMap<String, Map>;
+fn read_metadata(text: &str, entries: &mut Index, parents: &mut BTreeMap<String, String>) {
+    let mut stamps = BTreeMap::new();
+    let mut layout: BTreeMap<u16, BTreeMap<u16, String>> = BTreeMap::new();
+    for line in text.lines().take(65536).filter(|s| s.len() <= 1024) {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        match fields.as_slice() {
+            ["#", "hdds", p, size, h, key] => {
+                if let (Ok(p), Ok(size), Ok(h), Ok(key)) = (
+                    p.parse::<u16>(),
+                    size.parse::<u32>(),
+                    h.parse::<u32>(),
+                    key.parse::<u32>(),
+                ) && (96..=2016).contains(&h)
+                    && h % 96 == 0
+                    && size == 128 + 960 * h
+                    && key <= 0xffffff
+                {
+                    stamps.insert(p, (h, key));
+                }
+            }
+            [
+                "meta",
+                name,
+                t,
+                _,
+                st,
+                bn,
+                _,
+                _,
+                uuid,
+                _,
+                _,
+                _,
+                _,
+                page,
+                cell,
+            ] => {
+                let id = name.to_ascii_lowercase();
+                let pos = page.parse::<u16>().ok().zip(cell.parse::<u16>().ok());
+                if let Some((p, c)) = pos {
+                    layout.entry(p).or_default().insert(c, id.clone());
+                }
+                if !valid(name) || entries.len() >= 65536 {
+                    continue;
+                }
+                let m = entries.entry(id).or_insert_with(|| Map::new(name));
+                if m.tier == 0 {
+                    m.tier = tier(t)
+                }
+                m.stages = count(st);
+                m.bonuses = count(bn);
+                if uuid.len() == 36 && uuid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+                    m.photo = Some(uuid.to_string())
+                }
+                if let Some((page, cell)) = pos
+                    && let Some(&(height, key)) = stamps.get(&page)
+                    && u32::from(cell) < height / 96 * 12
+                {
+                    m.tile = Some(Tile {
+                        page,
+                        cell,
+                        height,
+                        key,
+                    })
+                }
+            }
+            ["variant", parent, name] if valid(parent) && valid(name) => {
+                parents.insert(name.to_ascii_lowercase(), parent.to_ascii_lowercase());
+            }
+            _ => (),
+        }
+    }
+    // Recompute the legacy layout marker; a stale mapping must never show the
+    // wrong picture. It is a consistency check, not a signature.
+    let mut keys = BTreeMap::new();
+    for (page, cells) in layout {
+        use std::fmt::Write;
+        let mut rows = String::new();
+        for (cell, name) in cells {
+            let _ = writeln!(rows, "{cell} {name}");
+        }
+        let d = wosnext::digest(rows.as_bytes());
+        keys.insert(page, u32::from_be_bytes([0, d[0], d[1], d[2]]));
+    }
+    for m in entries.values_mut() {
+        m.tile = m.tile.filter(|t| keys.get(&t.page) == Some(&t.key));
+    }
+}
+fn public_list(text: &str, entries: &mut Index, parents: &mut BTreeMap<String, String>) {
+    let mut lines = text.lines();
+    if lines.next() != Some("FTESURF-MAPDL 1") {
+        return;
+    }
+    for line in lines.take(32768).filter(|s| s.len() <= 512) {
+        let v: Vec<_> = line.split_ascii_whitespace().collect();
+        if !(10..=11).contains(&v.len())
+            || v[0] != "dl"
+            || v[2] != "surf"
+            || !valid(v[1])
+            || entries.len() >= 65536
+        {
+            continue;
+        }
+        let id = v[1].to_ascii_lowercase();
+        let m = entries.entry(id.clone()).or_insert_with(|| Map::new(v[1]));
+        m.public = true;
+        if tier(v[4]) != 0 {
+            m.tier = tier(v[4])
+        }
+        if let Some(parent) = v.get(10).filter(|s| valid(s)) {
+            let parent = parent.to_ascii_lowercase();
+            let old = parents.entry(id).or_insert_with(|| parent.clone());
+            if *old != parent {
+                old.clear()
+            }
+        }
+    }
+}
+fn inherit_art(entries: &mut Index, parents: BTreeMap<String, String>) {
+    for (name, parent) in parents {
+        if let Some(p) = entries.get(&parent) {
+            let (tile, photo) = (p.tile, p.photo.clone());
+            if let Some(m) = entries.get_mut(&name) {
+                m.tile = m.tile.or(tile);
+                if m.photo.is_none() {
+                    m.photo = photo
+                }
+            }
+        }
+    }
+}
+
+pub fn load(remote: Option<&[u8]>) -> Result<Vec<Map>, String> {
+    let root = Path::new(paths::root());
+    let mut entries = Index::new();
+    let mut parents = BTreeMap::new();
+    if let Some(data) = file(&root.join("data/mapmeta.txt"), 8 << 20) {
+        read_metadata(&String::from_utf8_lossy(&data), &mut entries, &mut parents)
+    }
+    let local = file(&root.join("data/mapdl.txt"), 4 << 20);
+    for bytes in [local.as_deref(), remote].into_iter().flatten() {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            public_list(text, &mut entries, &mut parents)
+        }
+    }
+    inherit_art(&mut entries, parents);
+    entries.retain(|_, m| m.public);
+    for (name, _) in maps::catalog().map_err(|_| "Could not scan maps/")? {
+        let m = entries
+            .entry(name.to_ascii_lowercase())
+            .or_insert_with(|| Map::new(&name));
+        m.installed = true;
+        m.name = name;
+    }
+    // Optional, public-data-only batch export. No fetching one board per map.
+    let snapshot = file(&root.join("data/podium.tsv"), 8 << 20).or_else(|| {
+        if paths::portable() {
+            None
+        } else {
+            file(Path::new(".local/map-picker/podium.tsv"), 8 << 20)
+        }
+    });
+    if let Some(data) = snapshot
+        && let Ok(text) = std::str::from_utf8(&data)
+    {
+        podiums(text, &mut entries);
+    }
+    Ok(entries.into_values().collect())
+}
+fn podiums(text: &str, entries: &mut Index) {
+    let mut lines = text.lines();
+    if lines.next() != Some("WOS-PODIUM 1") {
+        return;
+    }
+    for line in lines.take(100000).filter(|l| l.len() <= 512) {
+        let v: Vec<_> = line.split('\t').collect();
+        if let [map, source, r, ms, name, avatar] = v.as_slice()
+            && let Some(m) = entries.get_mut(*map).filter(|m| m.public)
+            && let Ok(source) = source.parse::<usize>()
+            && let Some(rows) = m.podium.get_mut(source)
+            && let Ok(rank) = r.parse::<u32>()
+            && rank == rows.len() as u32 + 1
+            && rank <= 3
+            && let Ok(ms) = ms.parse::<u64>()
+            && (1..=864000000).contains(&ms)
+            && !name.is_empty()
+            && name.len() <= 128
+        {
+            rows.push(Rank::new(rank, ms, name, super::handle(avatar)));
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Atlas {
+    page: Option<(u16, u32, Vec<u8>)>,
+}
+impl Atlas {
+    pub fn tile(&mut self, t: Tile) -> Option<Vec<u8>> {
+        let size = 128 + 960 * t.height as usize;
+        if self
+            .page
+            .as_ref()
+            .is_none_or(|(page, key, _)| *page != t.page || *key != t.key)
+        {
+            let path = Path::new(paths::root()).join(format!("gfx/mapthumbs/hd{}.dds", t.page));
+            let data = file(&path, size)?;
+            self.page = Some((t.page, t.key, data));
+        }
+        extract(&self.page.as_ref()?.2, t)
+    }
+}
+fn extract(bytes: &[u8], t: Tile) -> Option<Vec<u8>> {
+    if bytes.len() != 128 + 960 * t.height as usize || bytes.len() < 128 {
+        return None;
+    }
+    let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+    if &bytes[..4] != b"DDS "
+        || word(4) != 124
+        || word(12) != t.height
+        || word(16) != 1920
+        || word(28) > 1
+        || &bytes[32..36] != b"WOSM"
+        || word(36) != 1
+        || word(40) != t.key
+        || word(20) as usize != bytes.len() - 128
+        || word(76) != 32
+        || &bytes[84..88] != b"DXT1"
+    {
+        return None;
+    }
+    let cell = t.cell as usize;
+    let first = 128 + cell / 12 * 24 * 3840 + cell % 12 * 320;
+    let mut data = Vec::with_capacity(7680);
+    for i in 0..24 {
+        let start = first + i * 3840;
+        data.extend_from_slice(bytes.get(start..start + 320)?)
+    }
+    Some(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn variants_only_inherit_art() {
+        let mut e = Index::new();
+        let mut aliases = BTreeMap::new();
+        read_metadata(
+            "meta surf_a 3 0 5 2 0 1 3dda47d8-8579-44ea-93d0-ea318576b133 1 rank - - - -\nvariant surf_a surf_b",
+            &mut e,
+            &mut aliases,
+        );
+        public_list(
+            "FTESURF-MAPDL 1\ndl surf_b surf m 1 1 2026 0 1 0 surf_a\ndl bad;quit surf m 3 0 0 0 0 0",
+            &mut e,
+            &mut aliases,
+        );
+        inherit_art(&mut e, aliases);
+        assert_eq!(e.len(), 2);
+        assert_eq!(e["surf_b"].photo, e["surf_a"].photo);
+        assert_eq!(e["surf_b"].stages, None);
+        assert_eq!(e["surf_b"].tier, 1);
+        assert!(!e["surf_b"].installed);
+    }
+    #[test]
+    fn podium_is_source_scoped_and_contiguous() {
+        let mut entries = Index::new();
+        entries.insert(
+            "a".into(),
+            Map {
+                public: true,
+                ..Map::new("a")
+            },
+        );
+        entries.insert("b".into(), Map::new("b"));
+        podiums(
+            "WOS-PODIUM 1\na\t0\t1\t5000\tName\t0123456789ab\na\t0\t3\t5432\tGap\t-\na\t1\t1\t8000\tOther\t-\nb\t0\t1\t999\tLocal\t-",
+            &mut entries,
+        );
+        assert_eq!(entries["a"].podium[0].len(), 1);
+        assert_eq!(
+            entries["a"].podium[0][0].avatar.as_deref(),
+            Some("0123456789ab")
+        );
+        assert_eq!(entries["a"].podium[1][0].ms, 8000);
+        assert!(entries["b"].podium[0].is_empty());
+    }
+    #[test]
+    fn atlas_bounds() {
+        let mut b = vec![0u8; 128 + 960 * 96];
+        let len = b.len() as u32;
+        for (i, n) in [
+            (4, 124u32),
+            (12, 96),
+            (16, 1920),
+            (20, len - 128),
+            (36, 1),
+            (40, 7),
+            (44, len),
+            (76, 32),
+        ] {
+            b[i..i + 4].copy_from_slice(&n.to_le_bytes())
+        }
+        b[..4].copy_from_slice(b"DDS ");
+        b[32..36].copy_from_slice(b"WOSM");
+        b[84..88].copy_from_slice(b"DXT1");
+        *b.last_mut().unwrap() = 123;
+        let t = Tile {
+            page: 2,
+            cell: 11,
+            height: 96,
+            key: 7,
+        };
+        assert_eq!(extract(&b, t).unwrap()[7679], 123);
+        for bad in [Tile { key: 6, ..t }, Tile { cell: 12, ..t }] {
+            assert!(extract(&b, bad).is_none())
+        }
+        b.pop();
+        assert!(extract(&b, t).is_none());
+    }
+}

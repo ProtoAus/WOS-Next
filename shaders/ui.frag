@@ -6,6 +6,9 @@ layout(location=2) flat in vec4 box;
 layout(location=3) flat in vec4 style;
 layout(set=2,binding=0) uniform sampler2D font;
 layout(set=2,binding=1) uniform sampler2D scene;
+layout(set=2,binding=2) uniform sampler2DArray tiles;
+layout(set=2,binding=3) uniform sampler2DArray avatars;
+layout(set=2,binding=4) uniform sampler2D photo;
 layout(location=0) out vec4 pixel;
 void main(){
  if(style.x==0.){pixel=vec4(tint.rgb,tint.a*texture(font,ts).r);return;}
@@ -17,10 +20,22 @@ void main(){
    pixel=vec4(tint.rgb,tint.a*clamp(ts.y-abs(ts.x),0.,1.));return;
  }
  vec2 p=gl_FragCoord.xy-box.xy;
- vec2 q=abs(p-.5*box.zw)-.5*box.zw+style.y;
- float d=length(max(q,0.))+min(max(q.x,q.y),0.)-style.y;
+ float radius=style.x==4.?style.z:style.y;
+ vec2 q=abs(p-.5*box.zw)-.5*box.zw+radius;
+ float d=length(max(q,0.))+min(max(q.x,q.y),0.)-radius;
  float cover=clamp(.5-d,0.,1.);
  if(style.x==1.){pixel=vec4(tint.rgb,tint.a*cover);return;}
+ if(style.x==4.){
+   float slot=style.y;
+   if(slot<128.){
+     // The visible 160x90 ends at v=90/96. Don't filter in the padding.
+     pixel=textureLod(tiles,vec3(ts.x,min(ts.y,89.5/96.),slot),0.);
+   }else if(slot<256.)pixel=textureLod(avatars,vec3(ts,slot-128.),0.);
+   else pixel=textureLod(photo,ts,0.);
+   pixel*=tint;
+   pixel.a*=cover;
+   return;
+ }
  vec3 bg=tint.rgb;
  if(p.y<46.)bg=vec3(.141,.153,.208);
  float a=tint.a;

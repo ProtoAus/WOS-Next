@@ -8,12 +8,15 @@ mod input;
 mod loading;
 mod maps;
 mod material;
+#[cfg(feature = "menu-web")]
+mod menu_web;
 mod mounts;
 mod pace;
 mod pack;
 mod paths;
 mod play;
 mod replay;
+mod rider;
 mod scene;
 mod sender;
 #[cfg(feature = "shadow")]
@@ -76,16 +79,24 @@ fn run() -> Result<()> {
         return Ok(());
     }
     #[cfg(feature = "rooms")]
-    if has("--check-lan-room") {
+    if has("--check-lan-room") || has("--check-lan-lobby") {
         check(
-            args.len() == 2 && args[0] == "--check-lan-room" && !args[1].starts_with('-'),
-            "use --check-lan-room INVITATION_DIRECTORY by itself",
+            args.len() == 2
+                && matches!(args[0].as_str(), "--check-lan-room" | "--check-lan-lobby")
+                && !args[1].starts_with('-'),
+            "use --check-lan-room or --check-lan-lobby INVITATION_DIRECTORY by itself",
         )?;
-        return social::check_lan(&args[1]);
+        return social::check_lan(&args[1], args[0] == "--check-lan-lobby");
     }
     #[cfg(not(feature = "rooms"))]
     check(
-        !has("--room") && !has("--lan-room") && !has("--check-lan-room") && !has("--room-version"),
+        !has("--room")
+            && !has("--lan-room")
+            && !has("--check-lan-room")
+            && !has("--check-lan-lobby")
+            && !has("--room-version")
+            && !has("--lobby")
+            && !has("--lan-lobby"),
         "use the optional wosnext-rooms build for room options",
     )?;
     let capture = capture::Request::parse(&args)?;
@@ -161,6 +172,7 @@ fn run() -> Result<()> {
                     false,
                     true,
                     cache_mib << 20,
+                    false,
                 )?),
             };
             let view = video::View {
@@ -183,7 +195,7 @@ fn run() -> Result<()> {
                         return Err("preview cancelled".into());
                     }
                 }
-                if gpu.render(&files, &mut scene, &view, &[], Some(&file))? {
+                if gpu.render(&files, &mut scene, &view, &[], Some(&file), None)? {
                     shown = true;
                     break;
                 }
@@ -209,7 +221,10 @@ fn run() -> Result<()> {
         .or(recorded.as_deref())
         .or_else(|| opt(&args, "--inventory").filter(|s| !s.starts_with('-')))
         .or_else(|| opt(&args, "--import").filter(|s| !s.starts_with('-')));
-    let menu = selected.is_none()
+    let directory = has("--lobby") || has("--lan-lobby");
+    // Even direct online launches start in the menu. Never spawn or publish a
+    // pose until admission, map validation and the ordinary GPU swap succeed.
+    let menu = (selected.is_none() || directory)
         && ![
             "--load-check",
             "--inventory",
@@ -246,6 +261,14 @@ fn run() -> Result<()> {
     let anubis = level == "surf_anubis";
     let mode = transition::Mode::select(&level, has("--preview"), has("--practice"))?;
     let practice = mode == transition::Mode::Practice;
+    check(
+        !directory
+            || menu
+                && !has("--classic-menu")
+                && capture.is_none()
+                && (!has("--map") || selected.is_some()),
+        "use [MAP] --lobby / --lan-lobby DIRECTORY without scripts, capture, preview or practice flags",
+    )?;
     #[cfg(feature = "rooms")]
     let invitation = social::invitation(&args, anubis && practice)?;
     let playable = mode != transition::Mode::Preview;
@@ -292,7 +315,7 @@ fn run() -> Result<()> {
     }
     if has("--help") {
         println!(
-            "Run without a map to open the picker. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --export-run RUN.run NEW.wosc [--stage N] | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
+            "Run without a map for Lobbies / Maps. See MENU.md for [MAP] --lobby DIR, [MAP] --lan-lobby DIR, --menu-web and --classic-menu. Put trusted .bsp files in maps/ and press F5 to rescan.\nwosnext [map_name] [--preview | --practice [--capture-main FILE | --capture-stage N FILE]] [--gamepad] [--mounts [asset] | --materials [prefix] | --maps | --compat [prefix] | --survey [prefix] | --gallery name,name | --import [BSP] | --inventory | --commands | --trace INPUT.rec | --check-run RUN.run | --export-run RUN.run NEW.wosc [--stage N] | --replay INPUT.rec | --shot | --views poses.txt [--bench-views]] [--exec 'command; ...'] [--sound] [--validate] [--no-hud] [--frames N] [--profile-ui] [--profile-frames] [--no-log | --log-kib N] [--history] [--cold-gpu] [--load-threads 0..8] [--load-profile] [--texture-cache-mib 0..512] [--load-check] [--drops FILE [--contacts] [--winner]]"
         );
         #[cfg(feature = "shadow")]
         println!(
@@ -467,13 +490,26 @@ fn run() -> Result<()> {
         g.open_saves(&level, !has("--factory"), &mut c);
         g.open_runs(&level, !has("--factory"), &mut c);
     }
+    if has("--menu-web") && !cfg!(feature = "menu-web") {
+        return Err("--menu-web requires a build with --features menu-web".into());
+    }
+    // Direct-map and scripted launches keep their working local switcher.
+    // The full-screen browser never offers a local Play action.
+    if (menu || has("--menu-web")) && !has("--classic-menu") {
+        let mut browser = console::browser::Browser::new(has("--menu-web"));
+        if directory {
+            browser.status = console::browser::Connection::Connecting;
+            browser.start_map = selected.map(maps::name).transpose()?;
+        }
+        c.browser = Some(Box::new(browser));
+    }
     if menu {
         c.picker.launch = true;
         c.refresh_maps();
     }
     if !has("--factory") {
         c.startup();
-        if has("--switched") {
+        if has("--switched") || directory {
             c.actions.retain(|s| !s.starts_with("map "));
         }
     }
@@ -510,6 +546,10 @@ fn run() -> Result<()> {
     files.retain(|k, _| matches!(k.as_str(), "1" | "5" | "10" | "@version"));
     let mut display_start = Instant::now();
     video::prepare(has("--profile-frames"));
+    #[cfg(feature = "rooms")]
+    let warm_riders = invitation.is_some() && c.on("rider_model");
+    #[cfg(not(feature = "rooms"))]
+    let warm_riders = false;
     let mut gpu = Video::new(
         &mut scene,
         has("--validate"),
@@ -517,6 +557,7 @@ fn run() -> Result<()> {
         c.on("vid_vsync"),
         c.on("m_rawinput"),
         cache_mib << 20,
+        warm_riders,
     )?;
     if has("--gamepad") && replay.is_none() && !has("--views") && !has("--shot") {
         c.log(if input::Gamepad::init() {
@@ -596,7 +637,7 @@ fn run() -> Result<()> {
         let loading = Instant::now();
         let view = g.view(&c, 0., 0.);
         ui.loading(&level);
-        let presented = gpu.render(&files, &mut scene, &view, &ui.verts, None)?;
+        let presented = gpu.render(&files, &mut scene, &view, &ui.verts, None, None)?;
         eprintln!(
             "loading view: {:.3} ms presented={presented}",
             loading.elapsed().as_secs_f64() * 1000.
@@ -613,10 +654,12 @@ fn run() -> Result<()> {
     #[cfg(feature = "rooms")]
     let mut room = invitation.map(|(dir, scope)| {
         c.invited = true;
-        c.log(
-            "Room enabled: sharing poses and typed chat while connected. Type leave to disconnect.",
-        );
-        social::Room::open(dir, scope)
+        c.log(if directory {
+            "Lobby: sharing map, route, rider colours, gear, poses and typed chat. Type leave to disconnect."
+        } else {
+            "Room enabled: sharing poses and typed chat while connected. Type leave to disconnect."
+        });
+        social::Room::open(dir, scope, directory)
     });
     #[cfg(feature = "shadow")]
     if let Some(invitation) = shadow_dir {
@@ -637,6 +680,7 @@ fn run() -> Result<()> {
     let mut sample_ms = 0.;
     // Fixed views are for pictures and for measuring the card alone.
     let playing = !still && poses.is_empty();
+    let mut crashes = rider::Crashes::default();
     let mut pace = pace::Pace::default();
     let mut waited = Duration::ZERO;
     let mut sender = sender::Sender::open(playing && !capture && !has("--factory"), &mut c);
@@ -649,6 +693,7 @@ fn run() -> Result<()> {
         input.poll(|| gpu.event());
         c.resize(gpu.canvas());
         ui.resize(c.screen());
+        c.browser_frame();
         let mode = if hud {
             telemetry::Mode::read(&c)
         } else {
@@ -659,6 +704,10 @@ fn run() -> Result<()> {
         // histogram or per-tick Instant calls unless explicitly profiling.
         let measured = mode.frame_metrics() || profile || frame_profile.is_some();
         let frame = input.frame(video::ticks_ns(), &mut c, &mut g, measured, |g, c| {
+            #[cfg(feature = "rooms")]
+            if directory && room.as_ref().is_none_or(|r| !r.connected()) {
+                return true;
+            }
             let progress = g.course.as_ref().map(course::Course::progress);
             if let Some(r) = &replay {
                 if ri == r.inputs.len() {
@@ -668,6 +717,7 @@ fn run() -> Result<()> {
                 ri += 1;
             } else {
                 recording.tick(g, c);
+                crashes.observe(g, c, t);
             }
             if let Some(audio) = &mut sound {
                 audio.tick(g, progress);
@@ -690,6 +740,19 @@ fn run() -> Result<()> {
         #[cfg(feature = "rooms")]
         if let Some(room) = &mut room {
             room.frame(&g, &mut c, Instant::now());
+            if directory
+                && !g.quit
+                && room.connected()
+                && c.picker.launch
+                && c.front_browser().is_some()
+                && let Some(next) = c.browser.as_mut().and_then(|b| b.start_map.take())
+            {
+                g.change = Some(next);
+                g.quit = true;
+            }
+            if directory && !room.connected() && !c.captured() && !g.quit {
+                c.show_browser();
+            }
         } else {
             c.room_actions.clear();
         }
@@ -705,7 +768,18 @@ fn run() -> Result<()> {
                 break;
             }
             let Some(next) = g.change.take() else { break };
+            #[cfg(feature = "rooms")]
+            if directory && room.as_ref().is_none_or(|r| !r.connected()) {
+                if let Some(b) = c.browser.as_mut() {
+                    b.pending_join = None;
+                }
+                g.quit = false;
+                c.load_failed("No online lobby. Press F6 to reconnect before loading.");
+                continue;
+            }
             let switching = Instant::now();
+            #[cfg(feature = "rooms")]
+            let joining = c.browser.as_mut().and_then(|b| b.pending_join.take());
             c.log(&format!("Switching to {next}"));
             if let Some(audio) = &mut sound {
                 audio.silence();
@@ -713,13 +787,27 @@ fn run() -> Result<()> {
             gpu.focus(true);
             ui.loading(&next);
             gpu.blur = false;
-            gpu.render(&files, &mut scene, &g.view(&c, 0., t), &ui.verts, None)?;
+            gpu.fitting = None;
+            gpu.render(
+                &files,
+                &mut scene,
+                &g.view(&c, 0., t),
+                &ui.verts,
+                None,
+                None,
+            )?;
             match transition::prepare(
                 &mut gpu,
                 &mut g.gamepad,
                 &next,
                 has("--preview"),
-                has("--practice"),
+                has("--practice") || (directory && maps::compat::course(&next)),
+                directory,
+                #[cfg(feature = "rooms")]
+                |build| {
+                    let room = room.as_mut().ok_or("Lobby disconnected")?;
+                    room.admit(&next, build, joining.as_ref())
+                },
             ) {
                 Ok(None) => break,
                 Err(e) => {
@@ -729,8 +817,17 @@ fn run() -> Result<()> {
                 }
                 Ok(Some((prepared, spawn))) => {
                     #[cfg(feature = "rooms")]
-                    {
-                        // A successful switch ends the invitation, even on reload.
+                    if directory {
+                        if let Some(b) = c.browser.as_mut() {
+                            b.start_map = None;
+                            b.current_build = Some(prepared.identity);
+                            b.target = None;
+                        }
+                        if let Some(active) = room.as_mut() {
+                            active.enter(&next, prepared.identity);
+                        }
+                    } else {
+                        // A successful switch ends the original one-map invitation.
                         if let Some(old) = room.take() {
                             retiring = old.disconnect();
                             c.log("Room closed on map change.");
@@ -778,6 +875,7 @@ fn run() -> Result<()> {
             open = c.captured();
             gpu.focus(open);
             input = input::Input::new(video::ticks_ns());
+            crashes = rider::Crashes::default();
             stamps.clear();
             sample_at = 0;
             sample_ms = 0.;
@@ -818,13 +916,23 @@ fn run() -> Result<()> {
                 g.shot = true;
             }
         }
-        let logic = g.surf.as_ref().filter(|_| poses.is_empty());
-        scene.follow(
-            logic.map(|world| &world.logic),
-            g.render_alpha,
-            view.eye,
-            g.feet(g.render_alpha),
-        );
+        gpu.fitting = gpu
+            .studio
+            .show(c.front_browser().and_then(|b| b.fitting(&c, t)));
+        scene.debris(crashes.frame(t, &g, &c, view.eye));
+        let browser_only = c.front_browser().is_some()
+            && (!gpu.blur || gpu.fitting.is_some())
+            && !still
+            && !g.shot;
+        if !browser_only {
+            let logic = g.surf.as_ref().filter(|_| poses.is_empty());
+            scene.follow(
+                logic.map(|world| &world.logic),
+                g.render_alpha,
+                view.eye,
+                g.feet(g.render_alpha),
+            );
+        }
         if still {
             g.shot = true;
             g.shotname = Some(if anubis {
@@ -834,10 +942,12 @@ fn run() -> Result<()> {
             });
         }
         let preparing = g.watch.as_ref().is_some_and(|w| w.loading().is_some());
-        let hud = hud && !preparing;
+        let hud = hud && !preparing && !browser_only;
         let ui_start = measured.then(Instant::now);
-        scene.configure_zones(&c, hud && poses.is_empty());
-        scene.configure_trails(&c, &mut g, hud && poses.is_empty());
+        if !browser_only {
+            scene.configure_zones(&c, hud && poses.is_empty());
+            scene.configure_trails(&c, &mut g, hud && poses.is_empty());
+        }
         if hud && poses.is_empty() {
             ui.over_world(&c, &g, &view, t);
         }
@@ -846,11 +956,36 @@ fn run() -> Result<()> {
         {
             let visible = room
                 .as_ref()
-                .filter(|_| hud && c.on("cl_drawhud") && poses.is_empty() && !g.watching());
-            let at = Instant::now();
-            scene.room_ghosts(visible, at, view.eye);
-            if let Some(room) = visible {
-                ui.room(room, &view, at);
+                .filter(|_| poses.is_empty() && !g.watching() && !preparing && !level.is_empty());
+            if !browser_only {
+                let probe = c.num("rider_probe") as u8;
+                let limit = if probe != 0 && visible.is_some() {
+                    let (s, co) = view.yaw.to_radians().sin_cos();
+                    let (sp, cp) = view.pitch.to_radians().sin_cos();
+                    let end = scene::add(view.eye, scene::scale([co * cp, s * cp, -sp], 4096.));
+                    g.surf
+                        .as_ref()
+                        .and_then(|map| map.visual_contact(view.eye, end))
+                        .map_or(4096., |(point, _)| {
+                            let v = scene::add(point, scene::scale(view.eye, -1.));
+                            scene::dot(v, v).sqrt()
+                        })
+                } else {
+                    0.
+                };
+                let instances = scene.room_ghosts(!c.on("rider_model"), probe, limit);
+                if let Some(room) = visible {
+                    // Interpolate once; the HUD and mesh see the same transform.
+                    let ghosts = room.ghosts(Instant::now(), view.eye);
+                    if hud && c.on("cl_drawhud") {
+                        ui.room(room, &view, ghosts, |rgb, g| instances.push((rgb, g)));
+                    } else {
+                        instances.extend(ghosts.map(|(_, rgb, g)| (rgb, g)));
+                    }
+                }
+            }
+            if let Some(text) = &c.room_draft {
+                ui.room_chat(text);
             }
         }
         c.watch.pads = ui.pads;
@@ -858,6 +993,9 @@ fn run() -> Result<()> {
         #[cfg(feature = "shadow")]
         if let Some(text) = recording.shadow.label {
             ui.shadow_status(text);
+        }
+        if let Some(preview) = gpu.fitting.as_mut() {
+            ui.inspect(preview, c.mouse);
         }
         let ui_ms = telemetry::since(ui_start);
         let filename = g.shot.then(|| {
@@ -872,7 +1010,19 @@ fn run() -> Result<()> {
         });
         gpu.mark(true);
         let drawing = measured.then(Instant::now);
-        if !gpu.render(&files, &mut scene, &view, &ui.verts, filename.as_deref())? {
+        let presented = if browser_only {
+            gpu.render_browser(view.vsync, &ui.verts)?
+        } else {
+            gpu.render(
+                &files,
+                &mut scene,
+                &view,
+                &ui.verts,
+                filename.as_deref(),
+                g.surf.as_deref(),
+            )?
+        };
+        if !presented {
             if let Some(p) = &mut frame_profile {
                 p.missed_swap(now);
             }
@@ -947,10 +1097,15 @@ fn run() -> Result<()> {
                 break;
             }
         }
+        // Don't burn an uncapped GPU on a stationary menu after joining.
+        // Keep the simulation running, and respect lower user caps.
+        let configured = c.num("cl_maxfps");
         let cap = if level.is_empty() {
             60.
+        } else if browser_only && !(1.0..=120.0).contains(&configured) {
+            120.
         } else {
-            c.num("cl_maxfps")
+            configured
         };
         let target = if cap >= 1. {
             Duration::from_secs_f64(1. / f64::from(cap))
@@ -973,6 +1128,18 @@ fn run() -> Result<()> {
             if profile && frames <= 3 {
                 startup_samples.push((frames, input, render, driver));
             }
+            let (rider_draws, rider_triangles) = if let Some(preview) = gpu.fitting.as_ref() {
+                rider::cost(1, 1, u32::from(preview.gear != 0))
+            } else if browser_only {
+                (0, 0)
+            } else {
+                let batch = scene.riders();
+                rider::cost(
+                    batch.instances.len(),
+                    batch.palettes.len() as u32,
+                    batch.equipped,
+                )
+            };
             let mut sample = telemetry::Work {
                 input: input.max(0.),
                 sim,
@@ -980,8 +1147,18 @@ fn run() -> Result<()> {
                 render,
                 sleep,
                 driver,
-                draws: scene.batches() + usize::from(!scene.effects.is_empty()),
-                triangles: scene.triangles() + scene.effects.len() / 3,
+                draws: rider_draws
+                    + if browser_only {
+                        0
+                    } else {
+                        scene.batches() + usize::from(!scene.effects.is_empty())
+                    },
+                triangles: rider_triangles
+                    + if browser_only {
+                        0
+                    } else {
+                        scene.triangles() + scene.effects.len() / 3
+                    },
                 quads: ui.verts.len(),
                 index_bytes: gpu.index_bytes,
             };

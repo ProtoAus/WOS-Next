@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+use super::*;
+
+fn catalogue() -> Browser {
+    let mut b = Browser::new(false);
+    let maps = (0..100)
+        .map(|i| Map {
+            id: format!("surf_{i:03}"),
+            name: format!("surf_{i:03}"),
+            public: i != 7,
+            installed: i < 90,
+            tier: (i % 11) as u8,
+            stages: Some(if i == 7 { 150 } else { 5 }),
+            bonuses: Some(3),
+            ..Map::default()
+        })
+        .collect();
+    b.replace_maps(maps);
+    b
+}
+fn rider(name: &str, map: &str) -> Player {
+    Player {
+        name: name.into(),
+        map: map.into(),
+        route: Some((0, 3)),
+        avatar: None,
+        friend: name == "Mint",
+        build: [1; 32],
+    }
+}
+fn middle([x, y, w, h]: Rect) -> [f32; 2] {
+    [x + w * 0.5, y + h * 0.5]
+}
+#[test]
+fn lobby_first_filters_and_exact_target() {
+    let mut b = catalogue();
+    assert_eq!(b.page, 0);
+    assert!(b.visible.is_empty());
+    assert_eq!(b.hit(middle(b.layout.play)), Hit::Back);
+    b.act(Hit::Back, 1);
+    b.act(Hit::Tier(2), 1);
+    b.text("SURF_002", false, false);
+    assert_eq!(b.visible, [2]);
+    b.change_route(3);
+    let before = b.layout.board;
+    let live = vec![
+        rider("Mint", "surf_007"),
+        rider("Sky", "surf_007"),
+        rider("Blue", ""),
+        rider("A", "surf_090"),
+    ];
+    b.presence(Connection::Online, live.clone());
+    b.act(Hit::Friends(true), 1);
+    assert_eq!(b.people, [0]);
+    b.act(Hit::Person(0), 1);
+    assert_eq!(b.page, 0);
+    assert_eq!(b.visible, [7, 90]);
+    assert!(b.key.is_none());
+    assert_eq!(b.target.as_deref(), Some("Mint"));
+    assert!(b.roster);
+    let mut next = live;
+    next[0].route = Some((2, 0));
+    b.presence(Connection::Online, next.clone());
+    assert_eq!(b.playing(b.selected().unwrap()).count(), 2);
+    next[0].map = "surf_003".into();
+    b.presence(Connection::Online, next);
+    assert!(b.target.is_none());
+    b.go(1);
+    assert_eq!(b.visible, [2]);
+    assert_eq!(b.route, (0, 3));
+    assert_eq!(b.layout.board, before);
+    b.go(0);
+    b.presence(Connection::Disconnected, vec![]);
+    assert!(b.visible.is_empty());
+}
+#[test]
+fn room_only_maps_follow_presence_and_have_live_routes() {
+    let mut b = catalogue();
+    b.presence(Connection::Online, vec![rider("Mint", "private_a")]);
+    assert_eq!(b.selected().unwrap().id, "private_a");
+    assert!(b.key.is_none());
+    assert_eq!(b.routes, [(0, 0), (0, 3)]);
+    b.go(1);
+    b.presence(Connection::Online, vec![rider("Mint", "private_b")]);
+    assert_eq!(b.maps.len(), 101);
+    assert!(b.maps.iter().all(|m| m.id != "private_a"));
+    b.presence(Connection::Disconnected, vec![]);
+    assert_eq!(b.maps.len(), 100);
+    assert_eq!(b.visible.len(), 100);
+}
+#[test]
+fn clearing_search_keeps_enter_on_the_visible_selection() {
+    let mut b = catalogue();
+    b.go(1);
+    b.text("09", false, false);
+    b.select(6);
+    let current = b.selected().unwrap().id.clone();
+    b.text("", true, true);
+    assert_eq!(b.selected().unwrap().id, current);
+    assert!(b.visible_maps().any(|m| m.id == current));
+    assert_eq!(b.visible.len(), 100);
+}
+#[test]
+fn rider_controls_and_disclosure_dont_navigate_or_load_a_map() {
+    use crate::rider;
+    let mut c = Console::new("", false);
+    assert_eq!(
+        rider::paint(&c),
+        [rider::FINISHES[0].1, rider::FINISHES[6].1]
+    );
+    c.run("rider_shell #0102FE; rider_trim #ffffff");
+    assert_eq!(rider::paint(&c), [0x0102fe, 0xffffff]);
+    for bad in [
+        "#acdc", "#abcdeg", "#1234567", "16777216", "-1", "NaN", "12.5",
+    ] {
+        assert!(c.set("rider_shell", bad, true).is_err());
+    }
+    let mut b = catalogue();
+    for screen in [[720., 480.], [1024., 768.], [1280., 720.], [3840., 2160.]] {
+        b.resize(screen);
+        let rail = b.rail;
+        b.go(rider::PAGE);
+        assert!(b.fitting(&c, 0.).is_some());
+        for row in 0..2 {
+            for i in 0..rider::FINISHES.len() {
+                assert_eq!(b.hit(middle(b.layout.swatch(row, i))), Hit::Paint(row, i));
+            }
+        }
+        for i in 0..rider::STANCES.len() {
+            assert_eq!(b.hit(middle(b.layout.stance(i))), Hit::Stance(i));
+        }
+        for right in [true, false] {
+            assert_eq!(b.hit(middle(b.layout.turn(right))), Hit::Turn(right));
+        }
+        assert_eq!(b.hit(middle(b.layout.model_switch())), Hit::Model);
+        assert_eq!(b.hit(middle(b.layout.lab_toggle())), Hit::Lab);
+        b.act(Hit::Lab, 1);
+        for i in 0..rider::SURFACES.len() {
+            assert_eq!(
+                b.hit(middle(b.layout.lab_row(4, i, rider::SURFACES.len()))),
+                Hit::Surface(i)
+            );
+        }
+        for i in 0..4 {
+            assert_eq!(b.hit(middle(b.layout.lab_row(0, i, 4))), Hit::Gear(i));
+            assert_eq!(b.hit(middle(b.layout.lab_row(1, i, 4))), Hit::Inspect(i));
+        }
+        for (i, hit) in [Hit::Freeze, Hit::Shutter, Hit::Crash]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(b.hit(middle(b.layout.lab_row(2, i, 3))), Hit::Pitch(i));
+            assert_eq!(b.hit(middle(b.layout.lab_row(3, i, 3))), hit);
+        }
+        b.act(Hit::Lab, 1);
+        b.act(Hit::Players, 1);
+        assert!(b.drawer() && b.fitting(&c, 0.).is_none());
+        b.act(Hit::Players, 1);
+        assert!(!b.drawer() && b.fitting(&c, 0.).is_some());
+        b.go(0);
+        assert_eq!(rail, b.rail);
+    }
+    c.browser = Some(Box::new(b));
+    c.picker.open = true;
+    for key in ["f4", "space", "right", "return"] {
+        c.browser_event(&Event::sample(1, 2, key), key);
+    }
+    assert_eq!(c.browser.as_ref().unwrap().stance, 2);
+    for key in ["l", "b", "h", "p", "k", "t"] {
+        c.browser_event(&Event::sample(1, 2, key), key);
+    }
+    let controls = c.browser.as_ref().unwrap().controls;
+    assert!(controls.lab && controls.closed && !controls.paused);
+    assert_eq!((controls.mode, controls.crash, controls.surface), (1, 1, 1));
+    assert!(c.set("rider_gear", "4", true).is_err());
+    assert!(c.set("rider_gear", "1.5", true).is_err());
+    assert!(c.actions.is_empty());
+    c.browser_event(&Event::sample(1, 2, "escape"), "escape");
+    assert_eq!(c.browser.as_ref().unwrap().page, 0);
+}
+#[test]
+fn single_strip_is_stable_and_clickable() {
+    let mut b = catalogue();
+    b.go(1);
+    for [w, h] in [
+        [720., 480.],
+        [1024., 768.],
+        [1280., 720.],
+        [1536., 864.],
+        [1920., 1080.],
+        [3840., 2160.],
+    ] {
+        b.resize([w, h]);
+        b.select(0);
+        assert_eq!(b.routes_visible(), 9);
+        let (list, board) = (b.layout.list, b.layout.board_list);
+        for i in [0, 3, 8, 5, 6, 0] {
+            let position = middle(b.layout.route(i, 9));
+            let hit = b.hit(position);
+            assert_eq!(hit, Hit::Route(i));
+            b.act(hit, 1);
+            assert_eq!(b.layout.list, list);
+            assert_eq!(b.layout.board_list, board);
+            assert_eq!(
+                b.route,
+                if i > 5 {
+                    ((i - 5) as u16, 0)
+                } else {
+                    (0, i as u16)
+                }
+            );
+        }
+        b.select(7);
+        b.change_route(153);
+        assert_eq!(b.route, (3, 0));
+        assert_eq!(b.route_first + b.routes_visible(), 154);
+        b.change_route(0);
+        assert_eq!(b.route_first, 0);
+        assert_eq!(b.layout.board_list, board);
+    }
+}
+#[test]
+fn online_only_actions_and_no_discovery_command() {
+    let mut c = Console::new("", false);
+    let mut b = catalogue();
+    b.go(1);
+    c.picker.open = true;
+    c.picker.launch = true;
+    c.browser = Some(Box::new(b));
+    let e = Event::sample(1, 2, "return");
+    c.browser_event(&e, "return");
+    assert!(c.actions.is_empty() && c.picker.open);
+    let b = c.browser.as_mut().unwrap();
+    b.status = Connection::Online;
+    b.select(91);
+    c.browser_event(&e, "return");
+    assert!(c.actions.is_empty() && c.picker.open);
+    c.browser.as_mut().unwrap().select(1);
+    c.browser_event(&e, "return");
+    assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_001"));
+    assert!(!c.picker.open);
+}
+#[test]
+fn cannot_resume_a_mismatched_peer_or_an_offline_game() {
+    let mut c = Console::new("surf_007", false);
+    let mut b = catalogue();
+    b.presence(Connection::Online, vec![rider("Mint", "surf_007")]);
+    b.current_build = Some([9; 32]);
+    b.target = Some("Mint".into());
+    c.picker.open = true;
+    c.browser = Some(Box::new(b));
+    let e = Event::sample(1, 2, "return");
+    c.browser_event(&e, "return");
+    assert!(c.picker.open && c.actions.is_empty());
+    let b = c.browser.as_mut().unwrap();
+    assert!(b.note.contains("BSP"));
+    b.current_build = Some([1; 32]);
+    b.status = Connection::Connecting;
+    c.browser_event(&e, "return");
+    assert!(c.picker.open && c.actions.is_empty());
+    c.browser.as_mut().unwrap().status = Connection::Online;
+    c.browser_event(&e, "return");
+    assert!(!c.picker.open && c.actions.is_empty());
+}
+#[cfg(feature = "rooms")]
+#[test]
+fn retry_only_uses_the_existing_invitation_once() {
+    let mut c = Console::new("", false);
+    let mut b = catalogue();
+    b.status = Connection::Disconnected;
+    let hit = b.hit(middle(b.layout.play));
+    assert_eq!(b.act(hit, 1), Hit::Retry);
+    c.picker.open = true;
+    c.browser = Some(Box::new(b));
+    let e = Event::sample(1, 2, "f6");
+    c.browser_event(&e, "f6");
+    assert!(c.room_actions.is_empty());
+    c.invited = true;
+    c.browser_event(&e, "f6");
+    c.browser_event(&e, "f6");
+    assert_eq!(c.room_actions.len(), 1);
+    assert!(c.browser.unwrap().status == Connection::Connecting);
+}
+#[test]
+fn presence_and_route_selection_do_not_rebuild_catalogue() {
+    let mut b = catalogue();
+    b.presence(Connection::Online, vec![rider("Sky", "surf_008")]);
+    b.go(1);
+    b.select(78);
+    let pos = (b.first, b.selected_index);
+    let rev = b.revision;
+    b.presence(Connection::Online, b.players.clone());
+    assert_eq!(rev, b.revision);
+    let mut p = b.players.clone();
+    p[0].route = Some((1, 0));
+    b.presence(Connection::Online, p);
+    b.change_route(4);
+    assert_eq!(pos, (b.first, b.selected_index));
+    assert_eq!(b.route, (0, 4));
+    assert_eq!(b.key.unwrap().map, "surf_078");
+}

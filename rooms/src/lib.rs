@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! An opt-in social layer, independent of the player ABI, movement and recordings.
 mod client;
+mod directory;
+pub use directory::Activity;
 #[cfg(feature = "relay")]
 pub mod relay;
 mod wire;

@@ -10,6 +10,8 @@ links = "wosnext"
 [features]
 default = ["desktop"]
 desktop = []
+box3d = ["desktop"]
+menu-web = ["desktop"]
 checker = []
 # Ahead-of-time native loader kernels only. No compiler needed by default.
 goose = ["desktop"]

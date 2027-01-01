@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! One private, in-memory Anubis room. The relay has no game or map loader.
+//! One private invitation set. Optional directory mode groups players by BSP.
+use super::{
+    Activity,
+    directory::{self, ACTIVITY, DIRECTORY},
+};
 use super::{CAPACITY, Result, Scope, transport, wire::*};
 use quinn::{Connection, Endpoint, RecvStream, SendStream, rustls::pki_types::PrivatePkcs8KeyDer};
 use std::{
@@ -21,6 +25,7 @@ struct Peer {
     name: String,
     conn: Connection,
     control: mpsc::Sender<Message>,
+    activity: Activity,
 }
 impl Peer {
     fn send(&self, msg: Message) {
@@ -36,6 +41,7 @@ struct Room {
     muted: HashSet<String>,
     generation: u32,
     capacity: usize,
+    directory: bool,
 }
 type Shared = Arc<Mutex<Room>>;
 
@@ -68,10 +74,14 @@ impl Room {
             name: name.clone(),
             conn,
             control,
+            activity: Activity::default(),
         };
         client.send(Message(WELCOME, id, name.clone()));
         for other in &self.peers {
             client.send(Message(JOIN, other.id, other.name.clone()));
+            if other.activity.epoch != 0 {
+                client.send(Message(ACTIVITY, other.id, other.activity.encode()))
+            }
             other.send(Message(JOIN, id, name.clone()));
         }
         self.peers.push(client);
@@ -139,19 +149,51 @@ impl Rate {
 async fn texts(room: &Shared, id: u32, mut rx: RecvStream) -> Result<()> {
     let mut chat = Rate::new(1., 3.);
     let mut traffic = Rate::new(4., 8.);
+    // Route announcements must not consume the chat allowance.
+    let mut activity = Rate::new(4., 8.);
     loop {
         let Message(kind, who, text) = Message::read(&mut rx).await?;
         let now = Instant::now();
-        if kind != SAY || who != 0 || !traffic.take(now) {
-            return Err("bad chat".into());
+        let allowed = if kind == ACTIVITY {
+            activity.take(now)
+        } else {
+            traffic.take(now)
+        };
+        if who != 0 || !allowed {
+            return Err("bad control".into());
         }
-        let room = room.lock().unwrap();
+        let mut room = room.lock().unwrap();
+        if room.directory && kind == ACTIVITY {
+            let next = Activity::decode(&text).ok_or("invalid map activity")?;
+            let p = room.peers.iter_mut().find(|p| p.id == id).ok_or("left")?;
+            if next.epoch < p.activity.epoch
+                || (next.epoch == p.activity.epoch && !next.same_map(&p.activity))
+            {
+                return Err("stale activity".into());
+            }
+            if next.epoch != p.activity.epoch {
+                // Chat for the previous map precedes this marker. No new map
+                // chat can be queued ahead of it under the room lock.
+                p.send(Message(ACTIVITY, 0, text.clone()));
+            }
+            p.activity = next;
+            for p in room.peers.iter().filter(|p| p.id != id) {
+                p.send(Message(ACTIVITY, id, text.clone()))
+            }
+            continue;
+        }
+        if kind != SAY {
+            return Err("unexpected control".into());
+        }
         let from = room.peers.iter().find(|p| p.id == id).ok_or("left")?;
         if room.muted.contains(&from.name) || !chat.take(now) {
             from.send(Message(NOTICE, 0, "Chat paused".into()));
             continue;
         }
         for p in &room.peers {
+            if room.directory && !from.activity.same_map(&p.activity) {
+                continue;
+            }
             p.send(Message(SAY, if p.id == id { 0 } else { id }, text.clone()));
         }
     }
@@ -171,18 +213,43 @@ async fn forward(room: &Shared, id: u32, conn: &Connection) -> Result<()> {
         if !hard.take(now) {
             return Err("pose rate".into());
         }
-        let mut sample = Sample::decode(&bytes).ok_or("pose")?;
-        if sample.id != 0 || sample.seq <= last || !pace.take(now) {
+        let room = room.lock().unwrap();
+        let (mut sample, world, recipient) =
+            directory::decode(&bytes, room.directory).ok_or("pose")?;
+        let activity = &room
+            .peers
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or("left")?
+            .activity;
+        if recipient != 0
+            || world != activity.epoch
+            || sample.id != 0
+            || sample.seq <= last
+            || !pace.take(now)
+        {
             continue;
         }
         sample.id = id;
         last = sample.seq;
-        let mut data: Option<bytes::Bytes> = None;
-        let room = room.lock().unwrap();
+        // First-map riders typically share one epoch. Clone the shared Bytes
+        // handle instead of allocating 31 identical packets per sample.
+        let mut packet: Option<(u32, bytes::Bytes)> = None;
         for p in room.peers.iter().filter(|p| p.id != id) {
+            if room.directory && !activity.same_map(&p.activity) {
+                continue;
+            }
+            let epoch = p.activity.epoch;
+            let bytes = match &packet {
+                Some((last, bytes)) if *last == epoch => bytes.clone(),
+                _ => {
+                    let bytes = bytes::Bytes::from(directory::encode(sample, world, epoch));
+                    packet = Some((epoch, bytes.clone()));
+                    bytes
+                }
+            };
             // The default datagram API evicts older queued samples under load.
-            let bytes = data.get_or_insert_with(|| sample.encode().into());
-            let _ = p.conn.send_datagram(bytes.clone());
+            let _ = p.conn.send_datagram(bytes);
         }
     }
 }
@@ -203,7 +270,12 @@ async fn session(incoming: quinn::Incoming, room: Shared, course: [u8; 16]) -> R
         rx.read_exact(&mut prefix).await?;
         rx.read_exact(&mut version).await?;
         rx.read_exact(&mut key).await?;
-        if prefix != PROTOCOL || version != course {
+        let protocol = if room.lock().unwrap().directory {
+            DIRECTORY
+        } else {
+            PROTOCOL
+        };
+        if prefix != protocol || version != course {
             return Err("different course".into());
         }
         Result::Ok((conn, tx, rx, key))
@@ -311,6 +383,11 @@ impl Relay {
             scope,
         })
     }
+    /// Explicitly select the incompatible directory protocol before serving.
+    pub fn directory(self) -> Self {
+        self.room.lock().unwrap().directory = true;
+        self
+    }
     pub fn address(&self) -> std::io::Result<SocketAddr> {
         self.ep.local_addr()
     }
@@ -318,6 +395,12 @@ impl Relay {
         if let Some((action, name)) = line.trim().split_once(' ') {
             self.room.lock().unwrap().admin(action, name);
         }
+    }
+    /// On an operator-requested shutdown give QUIC a bounded opportunity to
+    /// deliver close packets, rather than making every client time out.
+    pub async fn shutdown(&self) {
+        self.ep.close(0u32.into(), b"room closed");
+        let _ = timeout(Duration::from_millis(750), self.ep.wait_idle()).await;
     }
     pub async fn serve(&self) {
         let limit = Arc::new(Semaphore::new(self.room.lock().unwrap().capacity + 8));

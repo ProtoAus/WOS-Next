@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Final, stateless correction of an animated pose. All inputs are model space.
+use super::*;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Plane {
+    pub point: V,
+    pub normal: V,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Contact {
+    /// Left then right, under joints 3 and 6.
+    pub feet: [Option<Plane>; 2],
+    pub ground: f32,
+    pub ramp: f32,
+    pub air: f32,
+    pub vertical: f32,
+    pub side: f32,
+    pub landing: f32,
+    pub carry: bool,
+}
+
+fn surface(plane: Plane) -> Option<(V, f32)> {
+    let length = dot(plane.normal, plane.normal).sqrt();
+    if !length.is_finite() || length < 0.001 {
+        return None;
+    }
+    let n = scale(plane.normal, length.recip());
+    let d = dot(n, plane.point);
+    (n[2] > 0.05 && d.is_finite()).then_some((n, d.clamp(-24., 16.)))
+}
+
+// Bevelled sole support, as in connect(). A pitched toe sweeps an arc,
+// not a chord, as the rolling gait settles into a flat carve.
+pub(super) fn sole(boot: Joint) -> f32 {
+    let [x, y, z] = boot.inverse().rotate(Z);
+    let ends = (4.801 * x).max(-8. * x) + 2.516 * y.abs();
+    let edges = (2.24 * x).max(-5.44 * x) + 3.7 * y.abs();
+    4. * z + ends.max(edges)
+}
+
+fn towards(a: Q, b: Q, t: f32) -> Q {
+    let sign = if (0..4).map(|i| a[i] * b[i]).sum::<f32>() < 0. {
+        -1.
+    } else {
+        1.
+    };
+    unit(from_fn(|i| (1. - t) * a[i] + t * sign * b[i]))
+}
+
+// Rotate a whole subchain in place, including its sockets and bend planes.
+fn pivot(chain: &mut [Joint], q: Q, at: V) {
+    let origin = Joint::new(q, [0.; 3]).rotate(chain[0].pos());
+    let delta = Joint::new(q, sub(at, origin));
+    for j in chain {
+        *j = delta.concat(*j);
+    }
+}
+
+pub fn apply(p: &mut Pose, c: &Contact) {
+    if ![c.ground, c.ramp, c.air, c.vertical, c.side, c.landing]
+        .into_iter()
+        .all(f32::is_finite)
+    {
+        return;
+    }
+    let feet = c.feet.map(|f| f.and_then(surface));
+    let support = c.ground + c.ramp;
+    if c.air == 0.
+        && c.landing == 0.
+        && (support == 0. || feet.iter().flatten().all(|&(n, d)| n == Z && d == 0.))
+    {
+        return;
+    }
+    // Rising: drive one knee and trail the other toe. Float in a tuck at
+    // the apex, then reach with both heels and open the chest for landing.
+    let rise = (c.vertical / 300.).clamp(-1., 1.);
+    let tuck = 1. - rise * rise;
+    let mut shift = [0.; 3];
+    let mut bank = [0.; 3];
+    let mut up = Z;
+    for ((i, side), plane) in [(3, 1.), (6, -1.)].into_iter().zip(feet) {
+        let flat = p[i];
+        let boot = &mut p[i];
+        let [x, y, z] = flat.pos();
+        if let Some((n, d)) = plane {
+            let tilt = unit([-n[1], n[0], 0., 1. + n[2]]);
+            let edge = c.ramp * (4. * (1. - n[2])).min(1.);
+            let walk = support - edge;
+            // Walking keeps the animated XY. With the boot tilted by the
+            // shortest arc Z -> n, its original height is exactly the normal
+            // distance needed to retain heel/toe roll AND swing clearance.
+            let dz = ((d - n[0] * x - n[1] * y + z) / n[2] - z).clamp(-24., 24.);
+            // On a steep carve, rotate the stance onto the face instead of
+            // dividing the full stride by a near-horizontal normal's Z.
+            // Bias the stance a little uphill as the face approaches vertical.
+            let uphill = sub(Z, scale(n, n[2]));
+            let ramp = Joint::new(tilt, add(scale(n, d), scale(uphill, 8.)));
+            let mut pos = add(flat.pos(), scale(Z, walk * dz));
+            if edge > 0. {
+                let slide = sub(ramp.transform([x, y, 4.]), flat.pos());
+                pos = add(pos, scale(slide, edge));
+                let yaw = unit([0., 0., flat.q[2], flat.q[3]]);
+                boot.q = towards(flat.q, yaw, edge);
+                let lift = sole(*boot) - ((1. - edge) * sole(flat) + 4. * edge);
+                pos = add(pos, scale(n, lift));
+            }
+            let q = product(towards(Joint::default().q, tilt, support), boot.q);
+            *boot = Joint::new(q, pos);
+            shift = add(
+                shift,
+                scale(add(scale(Z, walk * dz), scale(ramp.pos(), edge)), 0.5),
+            );
+            bank = add(bank, scale(n, 0.1 * walk + 0.27 * edge));
+            up = add(up, scale(sub(n, Z), 0.4 * edge));
+        }
+        if c.air > 0. {
+            let target = [
+                side * (5. + 3. * tuck) - 4. * rise,
+                side * (7. + 2. * tuck) - 3. * c.side,
+                8.5 + 6. * tuck + 2. * rise + side * (1. + rise),
+            ];
+            let toe = turn(Y, 0.23 + 0.4 * rise - 0.15 * side);
+            *boot = Joint::new(
+                towards(boot.q, toe, c.air),
+                add(boot.pos(), scale(sub(target, flat.pos()), c.air)),
+            );
+        }
+    }
+
+    let roll = -bank[1] - 0.2 * c.air * c.side;
+    let pitch = bank[0] + 0.2 * (c.air * rise + c.landing);
+    let lean = product(turn(X, roll), turn(Y, pitch));
+    // Solve in the support frame so the knees fold away from a steep face
+    // rather than straight through it. The upper body banks independently.
+    let carve = 1. - up[2];
+    let frame = Joint::new(unit([-up[1], up[0], 0., 1. + up[2]]), shift);
+    let local = frame.inverse();
+    for i in [3, 6] {
+        p[i] = local.concat(p[i]);
+    }
+    p[0].p[2] -= 11. * carve + 5. * c.landing;
+    legs(p);
+    for j in &mut p[..7] {
+        *j = frame.concat(*j);
+    }
+    let chest = p[0].transform([0., 0., 4.]);
+    pivot(&mut p[7..], lean, chest);
+    if !c.carry {
+        for (i, side) in [(11, 1.), (14, -1.)] {
+            let spread = (0.55 + 0.65 * tuck) * c.air + 0.6 * carve + 0.35 * c.landing;
+            let sweep = 0.55 * rise * c.air - 0.3 * c.landing;
+            let q = product(turn(X, side * spread), turn(Y, sweep));
+            let shoulder = p[i].pos();
+            pivot(&mut p[i..i + 3], q, shoulder);
+        }
+    }
+}
+
+fn legs(p: &mut Pose) {
+    // Intersect both legs' vertical reach intervals before compromising
+    // either plant. Keep ankles below their hips so the knee pole is defined.
+    const REACH: f32 = 27.;
+    let mut lower: f32 = -12.;
+    let mut upper: f32 = 12.;
+    for (i, side) in [(1, 1.), (4, -1.)] {
+        attach(p, i, 0, [0., 5. * side, -1.]);
+        let [x, y, z] = sub(p[i + 2].pos(), p[i].pos());
+        lower = lower.max(z + 5.);
+        upper = upper.min(z + (REACH * REACH - x * x - y * y).max(0.).sqrt());
+    }
+    let dz = 0f32.min(upper).max(lower).min(12.);
+    p[0].p[2] += dz;
+    for i in [1, 4] {
+        p[i].p[2] += dz;
+        // An impossible step or ledge releases the lower boot, never a link.
+        let mut delta = sub(p[i + 2].pos(), p[i].pos());
+        delta[2] = delta[2].min(-5.);
+        let reach = dot(delta, delta).sqrt().max(REACH);
+        let pos = add(p[i].pos(), scale(delta, REACH / reach));
+        p[i + 2] = Joint::new(p[i + 2].q, pos);
+        bend(p, i, 13.5, X);
+    }
+}
+
+#[cfg(test)]
+mod tests;

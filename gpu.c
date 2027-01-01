@@ -47,7 +47,7 @@ enum {
   FRONT_DEPTHS,
   PIPELINES
 };
-enum { SCENE_STRIDE = 44, WORLD_SAMPLERS = 11 };
+enum { SCENE_STRIDE = 44, WORLD_SAMPLERS = 11, UI_SAMPLERS = 5 };
 typedef struct {
   const Uint8 *code;
   size_t len;
@@ -119,6 +119,9 @@ typedef struct {
     float part[4];
     int picture, glow;
   } behind;
+  const void *riders, *palettes;
+  Uint32 rider_count, detailed, equipped, marks;
+  int fitting;
 } Frame;
 typedef struct {
   SDL_GPUBuffer *buf;
@@ -163,15 +166,15 @@ typedef struct {
   Stream picks;
 } Live;
 static Live live, live_staged;
-static Shader shaders[21];
+static Shader shaders[23];
 static SDL_GPUSampleCount samples;
 static SDL_GPUTextureFormat colour_format, swap_format;
 static int current_vsync = -1;
 static SDL_GPUPresentMode current_mode;
 // The overlay stream survives map changes. Cache only the last submitted
-// instance data, not font or framebuffer contents. Large consoles still
-// stream as usual; the shadow never needs to grow on the render thread.
-static Uint8 overlay_shadow[128u << 10];
+// instance data, not font or framebuffer contents. Allow 8192 quads for
+// the full-screen picker; larger consoles still stream as usual.
+static Uint8 overlay_shadow[8192 * 64];
 static Uint32 overlay_bytes;
 static SDL_GPUTexture *texture(SDL_GPUTextureFormat format, Uint32 w, Uint32 h,
                                Uint32 levels, SDL_GPUTextureUsageFlags usage,
@@ -192,6 +195,114 @@ static SDL_GPUTransferBuffer *transfer(Uint32 bytes, bool readback) {
                .usage = readback ? SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD
                                  : SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
                .size = bytes});
+}
+// Picker slots belong to the device, not to the scene in images[]. The two
+// arrays and the single photo share the regular instanced overlay draw.
+enum { TILES, AVATARS, PHOTO, MENU_PAGES, MENU_LAYERS = 128 };
+typedef struct {
+  SDL_GPUTexture *image;
+  int w, h;
+} MenuPage;
+static struct {
+  MenuPage pages[MENU_PAGES];
+  SDL_GPUTexture *empty;
+  SDL_GPUTransferBuffer *queued[PHOTO * MENU_LAYERS + 1];
+  bool dirty;
+} menu;
+static SDL_GPUTexture *menu_array(SDL_GPUTextureFormat format, Uint32 w,
+                                  Uint32 h, Uint32 layers) {
+  return SDL_CreateGPUTexture(
+      dev, &(SDL_GPUTextureCreateInfo){.type = SDL_GPU_TEXTURETYPE_2D_ARRAY,
+                                       .format = format,
+                                       .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                                       .width = w,
+                                       .height = h,
+                                       .layer_count_or_depth = layers,
+                                       .num_levels = 1,
+                                       .sample_count = SDL_GPU_SAMPLECOUNT_1});
+}
+// Main thread, before gpu_render. Copy now; the caller only emits image quads
+// for accepted slots. A rejected replacement leaves the old slot intact.
+int gpu_menu_image(int slot, int width, int height, const unsigned char *data,
+                   unsigned int size) {
+  if (!dev || !data || slot < 0 || (unsigned)slot >= COUNT(menu.queued) ||
+      width <= 0 || width > 1920 || height <= 0 || height > 1080)
+    return 0;
+  int kind = slot / MENU_LAYERS;
+  if ((kind == TILES && (width != 160 || height != 96)) ||
+      (kind == AVATARS && (width != 64 || height != 64)) ||
+      size != (kind == TILES ? 7680u : 4u * width * height))
+    return 0;
+  MenuPage *page = &menu.pages[kind];
+  bool resize = width != page->w || height != page->h;
+  SDL_GPUTextureFormat format =
+      kind == TILES ? SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM : RGBA;
+  if (resize &&
+      !SDL_GPUTextureSupportsFormat(
+          dev, format,
+          kind == PHOTO ? SDL_GPU_TEXTURETYPE_2D : SDL_GPU_TEXTURETYPE_2D_ARRAY,
+          SDL_GPU_TEXTUREUSAGE_SAMPLER))
+    return 0;
+  SDL_GPUTransferBuffer *buf = transfer(size, false);
+  if (!buf)
+    return 0;
+  void *ptr = SDL_MapGPUTransferBuffer(dev, buf, false);
+  if (!ptr) {
+    SDL_ReleaseGPUTransferBuffer(dev, buf);
+    return 0;
+  }
+  memcpy(ptr, data, size);
+  SDL_UnmapGPUTransferBuffer(dev, buf);
+  if (resize) {
+    SDL_GPUTexture *image =
+        kind == PHOTO
+            ? texture(format, width, height, 1, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                      SDL_GPU_SAMPLECOUNT_1)
+            : menu_array(format, width, height, MENU_LAYERS);
+    if (!image) {
+      SDL_ReleaseGPUTransferBuffer(dev, buf);
+      return 0;
+    }
+    if (page->image)
+      SDL_ReleaseGPUTexture(dev, page->image);
+    *page = (MenuPage){image, width, height};
+  }
+  if (menu.queued[slot])
+    SDL_ReleaseGPUTransferBuffer(dev, menu.queued[slot]);
+  menu.queued[slot] = buf;
+  menu.dirty = true;
+  return 1;
+}
+static void upload_menu(SDL_GPUCopyPass *pass) {
+  for (unsigned i = 0; i < COUNT(menu.queued); i++) {
+    SDL_GPUTransferBuffer *buf = menu.queued[i];
+    if (!buf)
+      continue;
+    MenuPage *page = &menu.pages[i / MENU_LAYERS];
+    // Keep the other layers. Cycling would discard the entire array.
+    SDL_UploadToGPUTexture(
+        pass, &(SDL_GPUTextureTransferInfo){.transfer_buffer = buf},
+        &(SDL_GPUTextureRegion){.texture = page->image,
+                                .layer = i % MENU_LAYERS,
+                                .w = page->w,
+                                .h = page->h,
+                                .d = 1},
+        false);
+    SDL_ReleaseGPUTransferBuffer(dev, buf);
+    menu.queued[i] = NULL;
+  }
+  menu.dirty = false;
+}
+static void release_menu(void) {
+  for (unsigned i = 0; i < COUNT(menu.queued); i++)
+    if (menu.queued[i])
+      SDL_ReleaseGPUTransferBuffer(dev, menu.queued[i]);
+  for (unsigned i = 0; i < MENU_PAGES; i++)
+    if (menu.pages[i].image)
+      SDL_ReleaseGPUTexture(dev, menu.pages[i].image);
+  if (menu.empty)
+    SDL_ReleaseGPUTexture(dev, menu.empty);
+  memset(&menu, 0, sizeof(menu));
 }
 static void release_stream(Stream *s) {
   if (s->upload)
@@ -439,6 +550,7 @@ static SDL_GPUShader *shader(int i, bool vertex, int samplers, int uniforms,
                                  .num_uniform_buffers = uniforms,
                                  .num_storage_buffers = buffers});
 }
+#include "rider_gpu.h"
 static int far_pipelines(SDL_GPUShader *world) {
   static const Uint32 at[] = {0, 12, 20, 28, 40};
   SDL_GPUVertexAttribute attributes[COUNT(at)];
@@ -652,7 +764,13 @@ void gpu_canvas(Uint32 *size) {
   size[0] = W;
   size[1] = H;
 }
-int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw) {
+int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw,
+             const Uint8 *asset, Uint32 asset_size, int warm_riders,
+             const void *equipment, Uint32 equipment_bytes) {
+  rider.equipment = equipment;
+  rider.equipment_bytes = equipment_bytes;
+  rider.asset = asset;
+  rider.size = asset_size;
   REQUIRE(SDL_Init(SDL_INIT_VIDEO));
   W = 1920;
   H = 1200;
@@ -685,6 +803,9 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw) {
     fprintf(stderr, "R16F unavailable; no water depth fog, lamps use the depth "
                     "buffer\n");
   memcpy(shaders, codes, sizeof(shaders));
+  // Compile on admission/startup, not when the first peer appears mid-run.
+  if (warm_riders)
+    REQUIRE(rider_pipeline());
   // 10 and 11 are the lines. The rest is for maps with real-time lamps.
   SDL_GPUShader *sh[12];
   for (size_t i = 0; i < COUNT(sh); i++) {
@@ -693,7 +814,7 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw) {
                    i >= 10                      ? 0
                    : i == 9                     ? 1
                    : i == 1 || i == 4 || i >= 7 ? WORLD_SAMPLERS
-                   : i == 3                     ? 2
+                   : i == 3                     ? UI_SAMPLERS
                    : i == 6                     ? 1
                                                 : 0,
                    i == 3 || i == 6 || i == 11 ? 0
@@ -741,6 +862,8 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw) {
                  .max_anisotropy = 8});
     REQUIRE(samplers[i]);
   }
+  // Unused sampler2DArray bindings still need an array view, not images[0].
+  REQUIRE(menu.empty = menu_array(RGBA, 1, 1, 2));
   REQUIRE(stream(&streams[PARTICLES], PARTICLES, 3u << 20) &&
           stream(&streams[OVERLAY], OVERLAY, 4u << 20));
   fprintf(stderr, "SDL3 %s, %dx%d, %dx MSAA, %d pipelines\n",
@@ -883,6 +1006,8 @@ int gpu_texture(SDL_GPUTexture **out, Uint32 w, Uint32 h, Uint32 fmt, Uint32 n,
 int gpu_ready(const void *v, SDL_GPUTexture *const *bindings, Uint32 count) {
   REQUIRE(count <= COUNT(images));
   REQUIRE(upload(copies, STATIC, v, staged[STATIC].size));
+  if (rider.pipe && !rider.ready)
+    REQUIRE(upload_rider_mesh(copies));
   SDL_EndGPUCopyPass(copies);
   copies = NULL;
   SDL_GPUCommandBuffer *cmd = loading;
@@ -1384,10 +1509,12 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
   for (int i = 0; i < PATHS; i++)
     lines |= f->paths[i].count || (f->paths[i].fresh && f->paths[i].picked);
   if ((indices && isize) || fsize || changed || lines || f->picks ||
-      f->lamps_size || f->places_size || f->moved_size ||
-      (reflect && f->mirror.upload)) {
+      f->lamps_size || f->places_size || f->moved_size || menu.dirty ||
+      f->rider_count || (reflect && f->mirror.upload)) {
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
     REQUIRE(cp);
+    if (menu.dirty)
+      upload_menu(cp);
     if (indices && isize) {
       // SDL cycles whole buffers. A subrange update on the same buffer
       // would discard the opaque prefix if an earlier frame still uses it.
@@ -1413,6 +1540,8 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
       REQUIRE(
           patch(cp, streams[STATIC].buf, f->moved, f->moved_at, f->moved_size));
     REQUIRE(upload(cp, PARTICLES, fx, fsize));
+    if (f->rider_count)
+      REQUIRE(upload_riders(cp, f));
     REQUIRE(keep_paths(cp, f->paths, &path_bytes));
     if (changed) {
       // A failed submission must never turn a retry into a cache hit.
@@ -1429,7 +1558,7 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
   if (out) {
     out->upload = copied - acquired;
     out->ui_bytes = changed ? usize : 0;
-    out->fx_bytes = fsize + path_bytes;
+    out->fx_bytes = fsize + path_bytes + 48 * f->rider_count + RIDER_PALETTE * f->detailed;
   }
   Uint32 mirror_passes = 0;
   if (reflect)
@@ -1521,22 +1650,38 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
     }
     if (final)
       draw_paths(cmd, pass, f->paths);
-    if (final && usize) {
+    if (final && f->rider_count && !f->fitting)
+      draw_riders(cmd, pass, f);
+    // The rig inspector alone draws additional quads over the 3D preview.
+    // Bind the same UI buffer by byte offset, not via first_instance.
+    for (int top = 0; final && usize && top <= (f->marks != 0); top++) {
+      if (top)
+        draw_riders(cmd, pass, f);
       if (out)
         ui_start = SDL_GetTicksNS();
       float sz[] = {W, H, 0, 0};
       SDL_PushGPUVertexUniformData(cmd, 0, sz, sizeof(sz));
       SDL_BindGPUGraphicsPipeline(pass, pipelines[UI]);
+      SDL_GPUTexture *tiles = menu.pages[TILES].image;
+      SDL_GPUTexture *avatars = menu.pages[AVATARS].image;
+      SDL_GPUTexture *photo = menu.pages[PHOTO].image;
       SDL_GPUTextureSamplerBinding bindings[] = {
           {images[f->font], samplers[2]},
-          {need_opaque ? opaque : images[0], samplers[2]}};
-      SDL_BindGPUFragmentSamplers(pass, 0, bindings, 2);
+          {need_opaque ? opaque : images[0], samplers[2]},
+          {tiles ? tiles : menu.empty, samplers[2]},
+          {avatars ? avatars : menu.empty, samplers[2]},
+          {photo ? photo : images[0], samplers[2]}};
+      _Static_assert(COUNT(bindings) == UI_SAMPLERS, "UI sampler count");
+      SDL_BindGPUFragmentSamplers(pass, 0, bindings, COUNT(bindings));
+      Uint32 base = usize / 64 - f->marks;
       SDL_BindGPUVertexBuffers(
-          pass, 0, &(SDL_GPUBufferBinding){streams[OVERLAY].buf, 0}, 1);
-      SDL_DrawGPUPrimitives(pass, 4, usize / 64, 0, 0);
+          pass, 0, &(SDL_GPUBufferBinding){streams[OVERLAY].buf, top ? base*64 : 0}, 1);
+      SDL_DrawGPUPrimitives(pass, 4, top ? f->marks : base, 0, 0);
       if (out)
         out->ui_record += SDL_GetTicksNS() - ui_start;
     }
+    if (final && f->rider_count && f->fitting && !f->marks)
+      draw_riders(cmd, pass, f);
     SDL_EndGPURenderPass(pass);
     if (!ms && !layer && need_opaque)
       blit(cmd, resolved, opaque, W, H);
@@ -1602,6 +1747,26 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
   REQUIRE(ok);
   return 1;
 }
+// A full-screen browser has its own opaque backdrop. Reuse the ordinary
+// submission, upload and presentation path without any hidden scene draws.
+int gpu_menu_frame(Uint32 font, int vsync, int queue, const void *ui,
+                   Uint32 bytes, Driver *out, const void *preview,
+                   const void *palettes, Uint32 equipped, Uint32 marks) {
+  REQUIRE(!marks || (preview && marks <= bytes/64));
+  static const Path empty[PATHS] = {0};
+  const Frame f = {.font = font,
+                   .vsync = vsync,
+                   .queue = queue,
+                   .paths = empty,
+                   .riders = preview,
+                   .palettes = palettes,
+                   .equipped = equipped,
+                   .marks = marks,
+                   .rider_count = preview != NULL,
+                   .detailed = preview != NULL,
+                   .fitting = preview != NULL};
+  return gpu_render(&f, NULL, 0, NULL, 0, ui, bytes, NULL, out);
+}
 // One SDL-mapped gamepad at a time. Never poll live axes here: the event
 // timestamp determines which simulation tick first sees a change.
 static bool gamepads_enabled;
@@ -1657,6 +1822,7 @@ void gpu_close(void) {
     if (courier)
       SDL_ReleaseGPUTransferBuffer(dev, courier);
     courier = NULL;
+    release_menu();
     // images[] contains borrowed references, owned and released by Video.
     SDL_GPUTexture *targets[] = {ms,       depth,     opaque,     resolved,
                                  range_ms, range_map, range_depth};
@@ -1667,6 +1833,7 @@ void gpu_close(void) {
     for (unsigned i = 0; i < COUNT(samplers); i++)
       if (samplers[i])
         SDL_ReleaseGPUSampler(dev, samplers[i]);
+    close_rider();
     release_pipelines();
     SDL_ReleaseWindowFromGPUDevice(dev, win);
     SDL_DestroyGPUDevice(dev);

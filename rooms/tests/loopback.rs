@@ -9,6 +9,211 @@ use surf_rooms::{Client, Pose, Scope, Status, relay::Relay};
 use tokio::time::{sleep, timeout};
 
 const REV: &str = "0123456789abcdef";
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires isolated loopback and disposable invitations from rooms/tools/invitations.py"]
+async fn directory_groups_by_committed_build() {
+    use surf_rooms::Activity;
+    let root = std::env::var_os("SURF_TEST_KEYS").unwrap();
+    let dir = Path::new(&root);
+    let ep = Relay::bind(&dir.join("relay"), "127.0.0.1:0".parse().unwrap(), REV)
+        .unwrap()
+        .directory();
+    let address = ep.address().unwrap();
+    let ep = Arc::new(ep);
+    let relay = ep.clone();
+    let job = tokio::spawn(async move { relay.serve().await });
+    let join = |i| {
+        let path = dir.join(format!("players/rider{i}"));
+        std::fs::write(path.join("address"), address.to_string()).unwrap();
+        Client::connect_directory(&path, REV, Scope::Local).unwrap()
+    };
+    let mut p = [join(0), join(1), join(2)];
+    pump(&mut p, |ps| {
+        ps.iter()
+            .all(|p| p.members().len() == 2 && p.status() == Status::Online)
+    })
+    .await;
+    assert!(!p[0].say("not on a map"));
+    let mut a = Activity {
+        map: "surf_test".into(),
+        build: [5; 32],
+        paint: [0x334455, 0x6dfafe],
+        gear: 0,
+        epoch: 1,
+        route: Some((0, 2)),
+    };
+    assert!(p[0].publish(a.clone()));
+    a.route = Some((1, 0));
+    assert!(p[1].publish(a.clone()));
+    a.build = [7; 32];
+    assert!(p[2].publish(a.clone()));
+    let count = |p: &Client| {
+        p.members()
+            .iter()
+            .filter(|m| m.ghost(Instant::now()).is_some())
+            .count()
+    };
+    pump(&mut p, |p| {
+        count(&p[0]) == 1
+            && count(&p[1]) == 1
+            && p[2].members().iter().all(|m| m.activity().epoch == 1)
+    })
+    .await;
+    assert_eq!(count(&p[2]), 0);
+    assert!(
+        p[0].members()
+            .iter()
+            .any(|m| m.activity().route == Some((1, 0)))
+    );
+    let mut repaint = p[0].activity().clone();
+    repaint.paint = [0x3054e3, 0xffb015];
+    repaint.gear = 4;
+    assert!(!p[0].publish(repaint.clone()));
+    repaint.gear = 3;
+    assert!(p[0].publish(repaint.clone()));
+    pump(&mut p, |p| {
+        p[1].peers().any(|m| {
+            m.ghost(Instant::now())
+                .is_some_and(|g| g.paint == repaint.paint && g.gear == 3)
+        })
+    })
+    .await;
+    assert!(p[0].say("first build"));
+    pump(&mut p, |p| p[1].lines().any(|s| s.contains("first build"))).await;
+    assert!(!p[2].lines().any(|s| s.contains("first build")));
+    // Pause rider0's game thread, not its network worker. The echo proves
+    // delivery was queued before rider0 moves (without draining the inbox).
+    assert!(p[1].say("old room"));
+    pump(&mut p[1..], |rest| {
+        rest[0].lines().any(|s| s.ends_with(": old room"))
+    })
+    .await;
+    a.epoch = 2;
+    assert!(p[0].publish(a.clone()));
+    assert_eq!(count(&p[0]), 0);
+    assert!(p[0].say("new build"));
+    pump(&mut p, |p| {
+        p[0].lines().any(|s| s.ends_with(": new build"))
+            && p[2].lines().any(|s| s.ends_with(": new build"))
+    })
+    .await;
+    assert!(!p[0].lines().any(|s| s.ends_with(": old room")));
+    assert_eq!(p[0].peers().count(), 1);
+    assert_eq!(p[1].peers().count(), 0);
+    pump(&mut p, |p| {
+        count(&p[0]) == 1 && count(&p[1]) == 0 && count(&p[2]) == 1
+    })
+    .await;
+    assert!(p[2].say("before roundtrip"));
+    pump(&mut p[1..], |rest| {
+        rest[1].lines().any(|s| s.ends_with(": before roundtrip"))
+    })
+    .await;
+    a.epoch = 3;
+    a.map = "surf_elsewhere".into();
+    assert!(p[0].publish(a.clone()));
+    a.epoch = 4;
+    a.map = "surf_test".into();
+    assert!(p[0].publish(a.clone()));
+    assert!(p[0].say("after roundtrip"));
+    pump(&mut p, |p| {
+        p[0].lines().any(|s| s.ends_with(": after roundtrip"))
+    })
+    .await;
+    assert!(!p[0].lines().any(|s| s.ends_with(": before roundtrip")));
+    a.epoch = 5;
+    a.map = "surf_elsewhere".into();
+    assert!(p[0].publish(a));
+    pump(&mut p, |p| p.iter().all(|c| count(c) == 0)).await;
+    let [old, mut other, mut third] = p;
+    let stopped = old.disconnect();
+    pump(std::slice::from_mut(&mut other), |p| {
+        p[0].members().len() == 1 && stopped.is_finished()
+    })
+    .await;
+    let mut again = join(0);
+    pump(std::slice::from_mut(&mut again), |p| {
+        p[0].members().len() == 2
+    })
+    .await;
+    assert!(!again.say("not published"));
+    assert_eq!(again.peers().count(), 0);
+    assert!(again.publish(other.activity().clone()));
+    assert!(again.say("reconnected"));
+    let mut pair = [again, other];
+    pump(&mut pair, |p| {
+        p.iter()
+            .all(|c| count(c) == 1 && c.lines().any(|s| s.ends_with(": reconnected")))
+    })
+    .await;
+    third.frame(Instant::now(), None);
+    assert_eq!(count(&third), 0);
+    ep.shutdown().await;
+    pump(&mut pair, |p| {
+        p.iter()
+            .all(|c| c.status() == Status::Offline && c.members().is_empty())
+    })
+    .await;
+    job.await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires disposable invitations from tools/test.sh"]
+async fn full_directory_regroups_all_seats() {
+    use surf_rooms::Activity;
+    let dir = std::path::PathBuf::from(std::env::var_os("SURF_TEST_KEYS").unwrap());
+    let ep = Arc::new(
+        Relay::with_capacity(&dir.join("relay"), "127.0.0.1:0".parse().unwrap(), REV, 32)
+            .unwrap()
+            .directory(),
+    );
+    let relay = ep.clone();
+    let job = tokio::spawn(async move { relay.serve().await });
+    let mut p: Vec<_> = (0..32)
+        .map(|i| {
+            let path = dir.join(format!("players/rider{i}"));
+            std::fs::write(path.join("address"), ep.address().unwrap().to_string()).unwrap();
+            Client::connect_directory(&path, REV, Scope::Local).unwrap()
+        })
+        .collect();
+    pump(&mut p, |p| p.iter().all(|c| c.members().len() == 31)).await;
+    for (epoch, cohort) in [(1, 32), (2, 8), (3, 32)] {
+        for (i, c) in p.iter_mut().enumerate() {
+            let mut a = Activity {
+                map: "surf_group".into(),
+                build: [(i / cohort) as u8; 32],
+                paint: [0x445577, i as u32],
+                gear: (i % 4) as u8,
+                route: Some((0, (i % 6 + 1) as u16)),
+                epoch,
+            };
+            assert!(c.publish(a.clone()));
+            assert!(c.peers().all(|m| m.ghost(Instant::now()).is_none()));
+            a.route = Some((1, 0));
+            assert!(c.publish(a));
+        }
+        pump(&mut p, |p| {
+            p.iter().all(|c| {
+                c.members()
+                    .iter()
+                    .all(|m| m.activity().epoch == epoch && m.activity().route == Some((1, 0)))
+                    && c.peers().count() == cohort - 1
+                    && c.peers().all(|m| m.ghost(Instant::now()).is_some())
+            })
+        })
+        .await;
+        assert!(p.iter().all(|c| {
+            c.members()
+                .iter()
+                .filter(|m| m.ghost(Instant::now()).is_some())
+                .count()
+                == cohort - 1
+        }));
+    }
+    ep.shutdown().await;
+    job.await.unwrap();
+}
 async fn pump(clients: &mut [Client], condition: impl Fn(&[Client]) -> bool) {
     timeout(Duration::from_secs(6), async {
         loop {

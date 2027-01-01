@@ -47,7 +47,7 @@ fn check_flight(
     let mut social = if route == Route::MAIN {
         std::env::var("SURF_ROOM_FLIGHT")
             .ok()
-            .map(|dir| crate::social::Room::open(&dir, surf_rooms::Scope::Local))
+            .map(|dir| crate::social::Room::open(&dir, surf_rooms::Scope::Local, false))
     } else {
         None
     };

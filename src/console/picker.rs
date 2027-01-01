@@ -255,6 +255,10 @@ impl Console {
     pub fn refresh_maps(&mut self) {
         self.map_names = None;
         self.picker.error = None;
+        if let Some(browser) = self.browser.as_mut() {
+            browser.changed();
+            return;
+        }
         match maps::catalog() {
             Ok(maps) => self
                 .picker

@@ -91,13 +91,33 @@ fn main() {
 }
 
 fn desktop(out: &str) {
-    for path in ["io.c", "gpu.c", "latency.c", "audio.c", "shaders"] {
+    for path in [
+        "io.c",
+        "gpu.c",
+        "rider_gpu.h",
+        "tools/rider_source.py",
+        "tools/bake_rider.py",
+        "latency.c",
+        "audio.c",
+        "shaders",
+    ] {
         println!("cargo:rerun-if-changed={path}");
     }
+    run(Command::new("python3")
+        .args(["-B", "tools/bake_rider.py"])
+        .arg(std::path::Path::new(out).join("rider.bin")));
     if env::var_os("CARGO_FEATURE_GOOSE").is_some() {
         goose(out);
     }
-    let files = ["io", "gpu", "latency", "audio"];
+    if env::var_os("CARGO_FEATURE_BOX3D").is_some() {
+        box3d(out);
+    }
+    let mut files = vec!["io", "gpu", "latency", "audio"];
+    let web = env::var_os("CARGO_FEATURE_MENU_WEB").is_some();
+    if web {
+        println!("cargo:rerun-if-changed=menu_web.c");
+        files.push("menu_web");
+    }
     for f in &files {
         run(Command::new("cc").args([
             "-I/usr/include/freetype2",
@@ -117,6 +137,11 @@ fn desktop(out: &str) {
         .args(files.iter().map(|f| format!("{out}/{f}.o"))));
     println!("cargo:rustc-link-search=native={out}");
     println!("cargo:rustc-link-lib=static=platform");
+    if web {
+        for lib in ["curl", "json-c", "jpeg"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    }
     // SDL finds the Vulkan loader inside the program: latency.c.
     println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol=vkGetInstanceProcAddr");
     for s in [
@@ -124,6 +149,8 @@ fn desktop(out: &str) {
         "world.frag",
         "ui.vert",
         "ui.frag",
+        "rider.vert",
+        "rider.frag",
         "particles.vert",
         "particles.frag",
         "line.vert",
@@ -207,6 +234,42 @@ fn desktop(out: &str) {
     for lib in ["freetype", "SDL3", "z"] {
         println!("cargo:rustc-link-lib={lib}");
     }
+}
+
+fn box3d(out: &str) {
+    println!("cargo:rerun-if-changed=third_party/box3d");
+    println!("cargo:rerun-if-changed=rider_physics.c");
+    let root = std::env::current_dir().unwrap();
+    let vendor = root.join("third_party/box3d");
+    let mut sources: Vec<_> = std::fs::read_dir(vendor.join("src"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "c"))
+        .collect();
+    sources.sort();
+    sources.push(root.join("rider_physics.c"));
+    let objects = sources
+        .iter()
+        .map(|source| std::path::Path::new(source.file_name().unwrap()).with_extension("o"));
+    run(Command::new("cc")
+        .current_dir(out)
+        .args([
+            "-std=gnu17",
+            "-O2",
+            "-ffp-contract=off",
+            "-fno-strict-aliasing",
+            "-DNDEBUG",
+            "-DB3_MAX_WORLDS=1",
+            "-c",
+            "-I",
+        ])
+        .arg(vendor.join("include"))
+        .args(&sources));
+    run(Command::new("ar")
+        .current_dir(out)
+        .args(["rcs", "librider_physics.a"])
+        .args(objects));
+    println!("cargo:rustc-link-lib=static=rider_physics");
 }
 
 fn build_motion(out: &str) {

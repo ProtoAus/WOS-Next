@@ -4,14 +4,29 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
-if [[ ${1:-} == --build || ! -x target/release/wosnext ]]; then
-    cargo build --release --offline --locked
+build=()
+# Opt-in physics for cosmetic crashes, never a simulation requirement.
+if [[ ${WOS_BOX3D:-0} == 1 ]]; then build+=(--features box3d); fi
+exe=target/release/wosnext
+for arg in "$@"; do
+    case "$arg" in
+        --menu-web) build+=(--features menu-web) ;;
+        --lobby|--lan-lobby|--check-lan-lobby)
+            if [[ $exe == target/release/wosnext ]]; then
+                build+=(--manifest-path rooms/desktop/Cargo.toml --target-dir target)
+                exe=target/release/wosnext-rooms
+            fi ;;
+    esac
+done
+if [[ ${1:-} == --build || ! -x $exe || ${#build[@]} -gt 0 ]]; then
+    cargo build --release --offline --locked "${build[@]}"
     if [[ ${1:-} == --build ]]; then exit 0; fi
 fi
 case ${1:-} in
+    --check-lan-lobby) exec "$exe" "$@" ;;
     --help|--maps|--survey|--commands|--inventory|--import|--trace|--drops) exec target/release/wosnext "$@" ;;
     --demo) shift; set -- --replay .local/qa/pack/r02.rec "$@" ;;
 esac
-if [[ ${1:-} == --wait ]]; then shift; exec ./queue.sh target/release/wosnext "$@"; fi
-if command -v wos-lock >/dev/null; then exec wos-lock game -- target/release/wosnext "$@"; fi
-exec target/release/wosnext "$@"
+if [[ ${1:-} == --wait ]]; then shift; exec ./queue.sh "$exe" "$@"; fi
+if command -v wos-lock >/dev/null; then exec wos-lock game -- "$exe" "$@"; fi
+exec "$exe" "$@"

@@ -269,6 +269,16 @@ pub(super) struct Trails {
     body: Vec<[V; 2]>,
     #[cfg(feature = "rooms")]
     ghosts: Vec<(V, surf_rooms::Ghost)>,
+    riders: crate::rider::Batch,
+    #[cfg(feature = "rooms")]
+    actors: crate::rider::Actors,
+    #[cfg(feature = "rooms")]
+    probe: u8,
+    #[cfg(feature = "rooms")]
+    probe_limit: f32,
+    debris: Option<Box<crate::rider::Debris>>,
+    #[cfg(feature = "rooms")]
+    minimal: bool,
 }
 
 /// A box around the player and where they look.
@@ -363,19 +373,75 @@ impl Scene {
     }
 
     #[cfg(feature = "rooms")]
-    pub(crate) fn room_ghosts(&mut self, room: Option<&crate::social::Room>, now: Instant, eye: V) {
+    pub(crate) fn room_ghosts(
+        &mut self,
+        minimal: bool,
+        probe: u8,
+        limit: f32,
+    ) -> &mut Vec<(V, surf_rooms::Ghost)> {
+        self.trails.minimal = minimal;
+        self.trails.probe = probe;
+        self.trails.probe_limit = limit;
         self.trails.ghosts.clear();
-        if let Some(room) = room {
-            self.trails
-                .ghosts
-                .extend(room.ghosts(now, eye).map(|(_, rgb, g)| (rgb, g)));
+        &mut self.trails.ghosts
+    }
+    pub(crate) fn riders(&self) -> &crate::rider::Batch {
+        &self.trails.riders
+    }
+    pub(crate) fn debris(&mut self, debris: Option<crate::rider::Debris>) {
+        if let Some(d) = debris {
+            **self.trails.debris.get_or_insert_with(|| Box::new(d)) = d;
+        } else {
+            self.trails.debris = None;
         }
     }
-    pub(crate) fn draw_trails(&mut self, camera: Frustum) {
+    pub(crate) fn draw_trails(
+        &mut self,
+        camera: Frustum,
+        now: f32,
+        terrain: Option<&crate::play::surf::Surf>,
+    ) {
         let t = &mut self.trails;
+        t.riders.clear();
         #[cfg(feature = "rooms")]
-        for &(rgb, ghost) in &t.ghosts {
-            draw_ghost(&mut self.effects, camera, rgb, ghost);
+        {
+            t.actors.retain(&t.ghosts);
+            for &(rgb, ghost) in &t.ghosts {
+                if t.minimal {
+                    draw_ghost(&mut self.effects, camera, rgb, ghost);
+                } else {
+                    queue_rider(&mut t.riders, &mut t.actors, camera, ghost, now, terrain);
+                }
+            }
+            // A depth-tested normal, not a hitmarker that leaks through walls.
+            if t.probe != 0 && !t.riders.instances.is_empty() {
+                let (eye, forward, _, _, _) = camera.axes();
+                if let Some(hit) = t.riders.probe(eye, forward, t.probe_limit, t.probe == 2) {
+                    let point = add(eye, super::scale(forward, hit.distance - 0.25));
+                    let colour = if t.probe == 2 {
+                        [1., 0.76, 0.2]
+                    } else {
+                        [0.2, 1., 0.8]
+                    };
+                    let v = Vertex {
+                        light: [1., 1.],
+                        colour,
+                        ..Default::default()
+                    };
+                    let pen = Lines::new(camera, 2.);
+                    pen.emit(
+                        [point, add(point, super::scale(hit.normal, 12.))],
+                        v,
+                        &mut self.effects,
+                    );
+                    pen.emit([point, add(point, [0., 0., 2.5])], v, &mut self.effects);
+                }
+            }
+        }
+        #[cfg(not(feature = "rooms"))]
+        let _ = (now, terrain);
+        if let Some(d) = t.debris.as_deref() {
+            emit_wreck(&mut self.effects, &mut t.riders, camera, d);
         }
         let pen = Lines::new(camera, 3.);
         for &edge in &t.body {
@@ -414,15 +480,70 @@ impl Scene {
     }
 }
 
+// Keep the near group contiguous with one swap, so two draws cover every
+// rider. Bound includes the entire pose envelope and outstretched arms.
+#[cfg(feature = "rooms")]
+pub(crate) fn queue_rider(
+    out: &mut crate::rider::Batch,
+    actors: &mut crate::rider::Actors,
+    camera: Frustum,
+    g: surf_rooms::Ghost,
+    t: f32,
+    terrain: Option<&crate::play::surf::Surf>,
+) {
+    let centre = add(g.pose.feet, [0., 0., 34.]);
+    let b = Bound {
+        centre,
+        radius: 58.,
+    };
+    if !camera.shows(&b) {
+        return;
+    }
+    actors.add(out, g, camera.size(&b, 68.) >= 48., t, terrain);
+}
+
+fn emit_wreck(
+    out: &mut Vec<Vertex>,
+    batch: &mut crate::rider::Batch,
+    camera: Frustum,
+    d: &crate::rider::Debris,
+) {
+    if d.instance.visible() {
+        batch.push(d.instance, d.pose, 0);
+    }
+    if d.age >= 0.32 {
+        return;
+    }
+    let pen = Lines::new(camera, 2.);
+    let v = Vertex {
+        light: [1. - d.age / 0.32, 1.],
+        colour: [1., 0.66, 0.14],
+        ..Vertex::default()
+    };
+    let [x, y, _] = d.normal;
+    for i in 0..12 {
+        let (s, c) = (i as f32 * 2.4).sin_cos();
+        let at = |t: f32| {
+            add(
+                d.impact,
+                super::scale(
+                    [
+                        x * 80. - y * 95. * s,
+                        y * 80. + x * 95. * s,
+                        100. * c + 45. - 360. * t,
+                    ],
+                    t,
+                ),
+            )
+        };
+        pen.emit([at((d.age - 0.023).max(0.)), at(d.age)], v, out);
+    }
+}
+
 // A small pose glyph in the existing depth-tested effects batch. No world
 // entity, collision, shadow, light query, model asset or additional pass.
 #[cfg(feature = "rooms")]
-pub(crate) fn draw_ghost(
-    out: &mut Vec<Vertex>,
-    camera: Frustum,
-    colour: V,
-    ghost: surf_rooms::Ghost,
-) {
+fn draw_ghost(out: &mut Vec<Vertex>, camera: Frustum, colour: V, ghost: surf_rooms::Ghost) {
     let p = ghost.pose;
     let (sy, cy) = p.yaw.to_radians().sin_cos();
     let (sp, cp) = p.pitch.to_radians().sin_cos();
@@ -482,12 +603,39 @@ mod tests {
     fn room_geometry_is_bounded_and_behind_eye_is_culled() {
         let mut out = vec![];
         let ghost = surf_rooms::Ghost {
+            id: 1,
+            segment: 1,
+            gear: 0,
             pose: surf_rooms::Pose {
                 feet: [250., 0., 0.],
                 ..Default::default()
             },
             alpha: 0.25,
+            velocity: [0.; 3],
+            phase: 0.,
+            paint: [0x353d4c, 0x30d9ef],
         };
+        let mut instances = crate::rider::Batch::default();
+        let mut actors = crate::rider::Actors::default();
+        let f = camera([0., 0., 64.], 0.);
+        queue_rider(
+            &mut instances,
+            &mut actors,
+            camera([0., 0., 64.], 180.),
+            ghost,
+            0.,
+            None,
+        );
+        assert!(instances.instances.is_empty());
+        let mut far = ghost;
+        far.pose.feet[0] = 2800.;
+        queue_rider(&mut instances, &mut actors, f, far, 0., None);
+        queue_rider(&mut instances, &mut actors, f, ghost, 0., None);
+        assert_eq!(
+            (instances.palettes.len(), instances.instances.len()),
+            (1, 2)
+        );
+        assert_eq!(instances.instances[0].origin[0], 250.);
         draw_ghost(&mut out, camera([0., 0., 64.], 180.), [1.; 3], ghost);
         assert!(out.is_empty());
         draw_ghost(&mut out, camera([0., 0., 64.], 0.), [1.; 3], ghost);

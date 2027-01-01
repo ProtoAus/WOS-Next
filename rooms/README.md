@@ -1,6 +1,12 @@
-# Anubis practice rooms (experimental, Linux)
+# Multiplayer rooms (experimental, Linux)
 
-Surf together, see coloured figures and chat. Each player runs the map and
+For **same-map lobbies**, direct online launches, switching maps, or private LAN play with up to 32 riders, follow the [multiplayer browser instructions](../MENU.md#play-with-other-people). The quickest test is `bash rooms/play.sh duo`: two real game windows, no bot. Use Y for map chat and F6 in the browser after a disconnect. `check-lobbies` tests a directory invitation, not an original single-map room.
+
+## Classic single-map Anubis practice rooms
+
+The following commands describe **classic rooms**, which keep their own protocol and offline fallback.
+
+Surf together, see animated riders and chat. Each player runs the map and
 physics locally. The relay only knows about the room: it cannot change a
 player's movement, teleport someone, finish a run or submit a time. A lost
 connection leaves you practising offline. This isn't competitive play.
@@ -74,7 +80,7 @@ There is no automatic reconnect, public discovery or TCP fallback.
 
 ## Controls and privacy
 
-- In the invited game console type `say hello`, `mute Gold`, `unmute Gold`,
+- Press **Y** for chat (if unbound), Enter to send, Esc to cancel. Or in the invited game console type `say hello`, `mute Gold`, `unmute Gold`,
   `leave` or `join`. Chat accepts 1–96 printable ASCII bytes. These commands
   are for keyboard input, not config files or binds. Chat isn't executed,
   added to console history or written to the game log. A successful map
@@ -96,6 +102,12 @@ ordered stream for membership and chat, and 20 Hz visual datagrams. Old
 samples can be lost without stalling play. The client interpolates roughly
 100 ms behind, snaps across breaks and fades stale figures after 250 ms,
 hiding them at 450 ms. All network I/O runs off the simulation thread.
+
+Classic practice (WSR1) uses assigned accent colours. The multi-map browser
+(WSR5) also shares the two RGB colours and a bounded cosmetic gear ID from
+**Rider** over reliable activity updates, not in pose traffic. Rebuild both lobby clients and the directory
+relay together. Neither mode transfers meshes, textures or animation clips.
+`rider_model 0` uses compact outlines locally without changing what others see.
 
 ```sh
 # Desktop: use this target directory for the normal source-tree data paths.

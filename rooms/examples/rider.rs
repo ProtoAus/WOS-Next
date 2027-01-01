@@ -5,15 +5,38 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use surf_rooms::{Client, Pose, Status};
+use surf_rooms::{Activity, Client, Pose, Scope, Status};
 
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     let [_, key, rev, options @ ..] = args.as_slice() else {
-        panic!("rider DIR REV [--stay]")
+        panic!("rider DIR REV [--stay | --demo-lobby ANUBIS_SHA256]")
     };
-    let stay = options == ["--stay"];
-    let mut client = Client::connect(Path::new(key), rev).unwrap();
+    let demo = match options {
+        [flag, hash] if flag == "--demo-lobby" => {
+            let mut build = [0; 32];
+            assert!(hash.len() == 64 && hash.is_ascii());
+            for (i, b) in build.iter_mut().enumerate() {
+                *b = u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).unwrap();
+            }
+            Some(Activity {
+                map: "surf_anubis".into(),
+                build,
+                route: Some((0, 1)),
+                paint: [0x353d4c, 0xffc345],
+                gear: 0,
+                epoch: 1,
+            })
+        }
+        _ => None,
+    };
+    let stay = options == ["--stay"] || demo.is_some();
+    let mut client = if demo.is_some() {
+        Client::connect_directory(Path::new(key), rev, Scope::Local)
+    } else {
+        Client::connect(Path::new(key), rev)
+    }
+    .unwrap();
     let start = Instant::now();
     let mut hello = false;
     let mut lines = 0;
@@ -46,8 +69,21 @@ fn main() {
         }) {
             displays += 1;
         }
-        if !hello && client.members().iter().any(|m| m.name() == "rider0") {
-            hello = client.say("See you at the next ramp!");
+        if let Some(activity) = &demo
+            && client.activity().epoch == 0
+        {
+            client.publish(activity.clone());
+        }
+        if !hello
+            && client.members().iter().any(|m| {
+                m.name() == "rider0" && (demo.is_none() || client.activity().same_map(m.activity()))
+            })
+        {
+            hello = client.say(if demo.is_some() {
+                "Hello! This is a local test peer."
+            } else {
+                "See you at the next ramp!"
+            });
         }
         if lines == 0
             && client

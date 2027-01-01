@@ -49,6 +49,13 @@ struct Frame {
     moved_at: u32,
     moved_size: u32,
     behind: Behind,
+    riders: *const crate::rider::Instance,
+    palettes: *const crate::rider::gear::Palette,
+    rider_count: u32,
+    detailed: u32,
+    equipped: u32,
+    marks: u32,
+    fitting: i32,
 }
 /// The changed part of a list, and where it starts and how long it is, in bytes.
 fn part<T>(list: &[T], range: &std::ops::Range<usize>) -> (*const T, u32, u32) {
@@ -119,7 +126,18 @@ impl Event {
 }
 pub type Quad = [f32; 16];
 unsafe extern "C" {
-    fn gpu_open(codes: *const Shader, validation: i32, aa: i32, vsync: i32, raw: i32) -> i32;
+    fn gpu_open(
+        codes: *const Shader,
+        validation: i32,
+        aa: i32,
+        vsync: i32,
+        raw: i32,
+        asset: *const u8,
+        asset_size: u32,
+        warm_riders: i32,
+        equipment: *const crate::rider::gear::Vertex,
+        equipment_bytes: u32,
+    ) -> i32;
     fn gpu_stage(vb: u32, ib: u32, blended: u32, mirrored: u32) -> i32;
     fn gpu_live(level: *const Level) -> i32;
     fn gpu_abort();
@@ -144,6 +162,18 @@ unsafe extern "C" {
         usize: u32,
         shot: *const c_char,
         metrics: *mut crate::telemetry::Driver,
+    ) -> i32;
+    fn gpu_menu_frame(
+        font: u32,
+        vsync: i32,
+        queue: i32,
+        ui: *const Quad,
+        bytes: u32,
+        metrics: *mut crate::telemetry::Driver,
+        preview: *const crate::rider::Instance,
+        palettes: *const crate::rider::gear::Palette,
+        equipped: u32,
+        marks: u32,
     ) -> i32;
     fn gpu_copy(text: *const c_char);
     fn gpu_paste(out: *mut u8, n: i32) -> i32;
@@ -204,6 +234,8 @@ pub fn cursor(edge: u8) {
     unsafe { gpu_cursor(edge as i32) }
 }
 pub struct Video {
+    pub fitting: Option<crate::rider::Preview>,
+    pub studio: crate::rider::Studio,
     pub glyphs: Vec<Glyph>,
     size: [u32; 2],
     pub blur: bool,
@@ -259,6 +291,7 @@ impl Video {
         vsync: bool,
         raw: bool,
         budget: usize,
+        warm_riders: bool,
     ) -> Result<Self> {
         macro_rules! spv {
             ($n:literal) => {{
@@ -294,8 +327,12 @@ impl Video {
             spv!("range.vert"),
             spv!("range.frag"),
             spv!("holes.frag"),
+            spv!("rider.vert"),
+            spv!("rider.frag"),
         ];
         let mut gpu = Self {
+            fitting: None,
+            studio: Default::default(),
             glyphs: vec![Glyph::default(); GLYPHS],
             size: [1920, 1200],
             blur: false,
@@ -317,6 +354,11 @@ impl Video {
                     aa,
                     vsync as i32,
                     raw as i32,
+                    crate::rider::ASSET.as_ptr(),
+                    crate::rider::ASSET.len() as u32,
+                    warm_riders as i32,
+                    crate::rider::gear::vertices().as_ptr(),
+                    size(crate::rider::gear::vertices()),
                 )
             } != 0,
             "SDL GPU startup failed",
@@ -407,6 +449,35 @@ impl Video {
     pub fn focus(&self, console: bool) {
         unsafe { gpu_focus(console as i32) }
     }
+    /// Skip visibility, effects and reflections while the browser covers the
+    /// screen. Do not acknowledge any pending world uploads on these frames.
+    pub fn render_browser(&mut self, vsync: bool, ui: &[Quad]) -> Result<bool> {
+        self.index_bytes = 0;
+        self.visibility_ms = 0.;
+        // SAFETY: same overlay and driver buffers, lifetimes and return codes as gpu_render.
+        let ok = unsafe {
+            gpu_menu_frame(
+                self.font,
+                vsync as i32,
+                self.queue as i32,
+                ui.as_ptr(),
+                size(ui),
+                self.metrics
+                    .as_mut()
+                    .map_or(std::ptr::null_mut(), std::ptr::from_mut),
+                self.fitting
+                    .as_ref()
+                    .map_or(std::ptr::null(), |p| &p.instance),
+                self.fitting
+                    .as_ref()
+                    .map_or(std::ptr::null(), |p| &p.palette),
+                self.fitting.as_ref().is_some_and(|p| p.gear != 0) as u32,
+                self.fitting.as_ref().map_or(0, |p| p.marks),
+            )
+        };
+        check(ok != 0, "menu render failed")?;
+        Ok(ok == 1)
+    }
     pub fn render(
         &mut self,
         files: &Files,
@@ -414,6 +485,7 @@ impl Video {
         v: &View,
         ui: &[Quad],
         shot: Option<&str>,
+        terrain: Option<&crate::play::surf::Surf>,
     ) -> Result<bool> {
         let (sp, cp) = v.pitch.to_radians().sin_cos();
         let (sy, cy) = v.yaw.to_radians().sin_cos();
@@ -452,7 +524,7 @@ impl Video {
         let behind = s.behind(&camera, &mirror, v.flat_water);
         s.effects.clear();
         s.draw_zones(camera);
-        s.draw_trails(camera);
+        s.draw_trails(camera, v.t, terrain);
         let expand = |a: V, w: f32| [a[0], a[1], a[2], w];
         let view = [
             expand(v.eye, 0.),
@@ -465,7 +537,25 @@ impl Video {
         let (lamps, lamps_at, lamps_size) = part(&s.lights.lamps, &s.lights.changed);
         let (places, places_at, places_size) = part(&s.crowd.places, &s.crowd.changed);
         let (moved, moved_at, moved_size) = part(&s.glows.corners, &s.glows.changed);
+        let (riders, palettes, equipped, marks) = if let Some(p) = self.fitting.as_ref() {
+            (
+                std::slice::from_ref(&p.instance),
+                std::slice::from_ref(&p.palette),
+                u32::from(p.gear != 0),
+                p.marks,
+            )
+        } else {
+            let batch = s.riders();
+            (&batch.instances[..], &batch.palettes[..], batch.equipped, 0)
+        };
         let f = Frame {
+            riders: riders.as_ptr(),
+            palettes: palettes.as_ptr(),
+            rider_count: riders.len() as u32,
+            detailed: palettes.len() as u32,
+            equipped,
+            marks,
+            fitting: self.fitting.is_some() as i32,
             view,
             time: v.t,
             wire: v.wire as i32,

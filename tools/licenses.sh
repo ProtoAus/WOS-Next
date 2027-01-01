@@ -18,5 +18,8 @@ fi
 mkdir -p "$out/licenses"
 install -m 644 LICENSE NOTICE "$out/"
 install -m 644 licenses/libraries.txt assets/fonts/OFL.txt assets/fonts/FONTS.md "$out/licenses/"
+install -m 644 third_party/box3d/LICENSE "$out/licenses/Box3D.txt"
+# Preserve the embedded MIT notices verbatim alongside Box3D's own license.
+install -m 644 third_party/box3d/src/{qsort,verstable}.h "$out/licenses/"
 install -m 644 "$rust" "$out/licenses/Rust.html"
 echo "Licence texts are in $out"

@@ -232,12 +232,20 @@ pub struct Prepared {
     pub scene: Scene,
     pub files: Files,
     pub report: String,
+    #[cfg(feature = "rooms")]
+    pub identity: [u8; 32],
     bsp: Vec<u8>,
 }
 impl Prepared {
-    fn load(level: &str, preview: bool, force_practice: bool) -> Result<Self> {
+    fn load(level: &str, preview: bool, force_practice: bool, directory: bool) -> Result<Self> {
         let mode = Mode::select(level, preview, force_practice)?;
-        let (mut files, bsp) = maps::load_level(level, mode.native(), mode == Mode::Surf)?;
+        let mut identity = [0; 32];
+        let (mut files, bsp) = maps::load_identified(
+            level,
+            mode.native(),
+            mode == Mode::Surf,
+            directory.then_some(&mut identity),
+        )?;
         let start = Start::read(&files, level, mode, mode == Mode::Hallway)?;
         let mut scene = Scene::load(&files)?;
         if let Some(course) = &start.course {
@@ -250,6 +258,8 @@ impl Prepared {
             scene,
             files,
             report,
+            #[cfg(feature = "rooms")]
+            identity,
             bsp,
         })
     }
@@ -266,16 +276,20 @@ pub fn quit_requested(gpu: &Video, gamepad: &mut Gamepad) -> bool {
     }
     false
 }
+#[allow(clippy::too_many_arguments)]
 pub fn prepare(
     gpu: &mut Video,
     gamepad: &mut Gamepad,
     level: &str,
     preview: bool,
     practice: bool,
+    directory: bool,
+    #[cfg(feature = "rooms")] admit: impl FnOnce([u8; 32]) -> Result<()>,
 ) -> Result<Option<(Prepared, Spawn)>> {
     gamepad.release();
     let next = thread::scope(|scope| -> Result<Option<Prepared>> {
-        let load = || Prepared::load(level, preview, practice).map_err(|e| e.to_string());
+        let load =
+            || Prepared::load(level, preview, practice, directory).map_err(|e| e.to_string());
         let Ok(handle) = thread::Builder::new()
             .name("wos-level".into())
             .spawn_scoped(scope, load)
@@ -296,6 +310,10 @@ pub fn prepare(
     let Some(mut map) = next else { return Ok(None) };
     // Neither stage is allowed to invalidate the old scene on failure.
     let spawn = map.start.stage(std::mem::take(&mut map.bsp))?;
+    #[cfg(feature = "rooms")]
+    if directory {
+        admit(map.identity)?
+    }
     if quit_requested(gpu, gamepad) {
         return Ok(None);
     }

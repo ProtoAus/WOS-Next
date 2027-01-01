@@ -71,6 +71,30 @@ pub(crate) struct Moment {
     logic: logic::State,
 }
 impl Surf {
+    /// Read-only presentation probe. Never feeds contacts into the mover.
+    pub(crate) fn visual_contact(&self, a: V, b: V) -> Option<(V, V)> {
+        let hit = self.hulls.sweep(a, b, ZERO, ZERO, false);
+        if hit.stuck || hit.all_solid {
+            return Some((a, ZERO));
+        }
+        (hit.time < 1.).then(|| (add(a, scale(sub(b, a), hit.time)), hit.normal))
+    }
+    #[cfg(feature = "rooms")]
+    pub(crate) fn rider_support(&self, at: V) -> Option<(V, V)> {
+        // Fallback at edges, on very steep faces and pre-expanded GoldSrc
+        // hulls. Use just a foot slab instead of a full standing clearance.
+        let a = add(at, [0., 0., 4.]);
+        let b = add(at, [0., 0., -5.]);
+        let h = self
+            .hulls
+            .sweep(a, b, [-16., -16., 0.], [16., 16., 2.], false);
+        if h.stuck || h.time >= 1. || h.normal[2] < 0.12 {
+            return None;
+        }
+        let n = h.normal;
+        let d = 16. * (n[0].abs() + n[1].abs());
+        Some((add(add(a, scale(sub(b, a), h.time)), scale(n, -d)), n))
+    }
     pub fn moment(&self) -> Result<Moment> {
         let mut body = Body::new()?;
         body.copy(&self.body);

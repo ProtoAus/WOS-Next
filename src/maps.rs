@@ -471,6 +471,16 @@ pub fn load(id: &str, collision: bool) -> Result<(Files, Vec<u8>)> {
 }
 
 pub fn load_level(id: &str, collision: bool, local: bool) -> Result<(Files, Vec<u8>)> {
+    load_identified(id, collision, local, None)
+}
+/// Compute identity only for a directory join, on the loader thread from
+/// the bytes actually parsed (Free play discards them before returning).
+pub fn load_identified(
+    id: &str,
+    collision: bool,
+    local: bool,
+    digest: Option<&mut [u8; 32]>,
+) -> Result<(Files, Vec<u8>)> {
     let (_, path) = find(id)?;
     check(
         fs::symlink_metadata(&path)?.is_file(),
@@ -478,9 +488,15 @@ pub fn load_level(id: &str, collision: bool, local: bool) -> Result<(Files, Vec<
     )?;
     if id.eq_ignore_ascii_case("surf_anubis") {
         let (files, bsp) = crate::pack::open(&path, false)?;
+        if let Some(out) = digest {
+            *out = wosnext::digest(&bsp)
+        }
         return Ok((files, if collision { bsp } else { vec![] }));
     }
     let b = bounded(path, 512 << 20)?;
+    if let Some(out) = digest {
+        *out = wosnext::digest(&b)
+    }
     if collision {
         check(
             compat::verified(id, &b),

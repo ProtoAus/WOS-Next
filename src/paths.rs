@@ -35,7 +35,12 @@ pub fn init(args: &mut [String]) -> Result<()> {
             ) || (cfg!(feature = "rooms")
                 && matches!(
                     args[i - 1].as_str(),
-                    "--room" | "--lan-room" | "--check-lan-room"
+                    "--room"
+                        | "--lan-room"
+                        | "--check-lan-room"
+                        | "--check-lan-lobby"
+                        | "--lobby"
+                        | "--lan-lobby"
                 )
                 && !args[i].is_empty()
                 && !args[i].starts_with('-'))

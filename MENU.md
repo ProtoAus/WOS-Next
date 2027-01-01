@@ -1,0 +1,120 @@
+# Native map browser (Linux)
+
+Start `./wosnext` without a map. For the first multiplayer build, `cargo fetch --locked --manifest-path rooms/Cargo.toml` caches the room dependencies for the offline launcher. **Lobbies** lists occupied maps in the connected directory, not every installed map or every server. A cold start without an invitation has no live directory, not a simulated audience. Click **Browse maps** or press Enter to see the catalogue. The new Play button is online-only. Use `--classic-menu` for the old local picker. Without an invitation, direct map and scripted launches keep the local switcher unless explicitly given `--menu-web`. Tooling, replay and the checker require no network session.
+
+## Play with other people
+
+This is a private invitation-based directory, not a public service. Use a trusted private IPv4 LAN or loopback only. Follow the [room security and firewall requirements](rooms/README.md) including restricting UDP 44033 to invited peers. Each machine needs the same game revision and its own trusted maps. Do not forward the port to the Internet. A single relay handles up to 32 invitations across all maps; it doesn't run physics or validate ranks.
+
+### Two real game windows on one PC
+
+```sh
+bash rooms/play.sh duo                   # surf_anubis
+bash rooms/play.sh duo surf_null         # or another installed map ID
+```
+
+This starts a disposable loopback relay and two complete game clients named Blue and Gold. No bot, public server or extra network setup. Switch windows with Alt+Tab. Move one rider forward, then look at them from the other window: bodies fade very close to the camera, including at a shared spawn. Press **Y** to chat, **Enter** to send, **Esc** to cancel. If you already bound Y, your binding wins; use the console (`say hello`). Each window has its own temporary profile, reduced frame cap and local copies of the selected BSP and optional Anubis/Null test courses. Close both windows to finish. No progress is saved. Requires Python 3, OpenSSL and disk space for both copies. These are live non-colliding riders, not a shared physics simulation.
+
+For one window with an **artificial** rider for menu testing instead:
+
+```sh
+bash rooms/play.sh demo-lobbies
+```
+
+With the usual `surf_anubis.bsp` installed, the simulated test peer **Echo** appears on Stage 1. Select the lobby and press Enter to join it. Otherwise, open Maps and pick an installed map. The simulated peer is never added to LAN sessions.
+
+### Different computers on a trusted LAN
+
+The host supplies its own private IPv4 address and creates a **new** private directory:
+
+```sh
+bash rooms/play.sh host-lobbies 192.168.1.20 "$HOME/surf-lobbies" Blue Gold
+```
+
+Securely give each person **only their own** `players/NAME` folder. Never distribute `relay/`. Keep the relay running. For example, Blue on the host and Gold on their own machine (using the invitation copy at `$HOME/Gold`):
+
+```sh
+# Host, second terminal: auto-join this map after admission.
+bash rooms/play.sh join-lobbies "$HOME/surf-lobbies/players/Blue" surf_anubis
+
+# Second computer: optional connection check before starting. Then select
+# Blue's occupied lobby in the browser, or append surf_anubis to auto-join.
+bash rooms/play.sh check-lobbies "$HOME/Gold"
+bash rooms/play.sh join-lobbies "$HOME/Gold"
+```
+
+The check occupies the invitation briefly without loading a map or sending movement. Never use the same ticket twice. `./wosnext surf_anubis --lan-lobby /absolute/path/to/Blue` is the direct form; omit the map to browse. Choosing a map in Maps automatically groups you with everyone playing that **exact build** in the same directory. An occupied-lobby join checks there is still a matching player before switching. Other builds remain visible in the directory but not in your in-game roster.
+
+**Recovery:** Use the **Reconnect** button or **F6** after connection loss, then resume the map. If the host stopped, they can restart with the original trusted invitation set (one-day certificate), same address and game revision:
+
+```sh
+bash rooms/play.sh resume-lobbies 192.168.1.20 "$HOME/surf-lobbies"
+```
+
+Restarting clears relay bans/mutes. Use fresh invitations if someone must stay out, or if the original certificate expired. The directory protocol is now WSR5: update the directory relay and clients together. Classic single-map WSR1 stays separate.
+
+For manual loopback games use `--lobby` instead of `--lan-lobby`. Use a separate set of invitations for this protocol: start `room-relay` with `--directory` (after `--lan`, if applicable). Existing `host`, `join`, `demo` and direct `--room` invitations retain their original single-map protocol. The `check` launcher is for those original invitations, not the directory.
+
+**What's shared:** everyone on this relay can see your invitation name, current map ID, map content digest, two rider colours, a cosmetic loadout number and available course activity, including for custom maps. Join only if you want to disclose that information. The menu never sends a BSP, folder path, input recording or save. A committed map change publishes the new activity. Poses and chat are relayed only to peers on the same lowercase map ID and BSP digest. Practice stages and bonuses share that space. A directory row can count multiple builds of the same map; selecting a specific person checks their build before switching. Proximity, name and presence do not prove a run or a Steam identity. `leave` disconnects, `join` in the console retries. In directory mode losing the connection suspends movement and brings the menu back. No public matchmaking, player accounts, cross-relay search or rank submissions are provided by this mode.
+
+## Browse
+
+- **Maps**: type a name, choose a tier (`?` = unrated), toggle Installed. Tab / Shift+Tab cycles all, timed courses and free play. F5 refreshes; Delete clears the search. Page Up/Down, Home/End, wheel and scrollbar navigate. Single click selects; Enter, double-click or Play loads an installed map when admitted. No automatic map downloads.
+- **Lobbies**: no filters. Pick an occupied map for its roster, or switch to its leaderboard. Players opens the right rail or, at narrow widths, a drawer. Search by name or map, select a player to inspect their lobby, then explicitly join. Inspecting a stage doesn't move you there.
+- The fixed row uses **M** for Main, **1, 2, …** for individual stages, **B1, B2, …** for bonuses and **B2.3** for a staged bonus. Use Left/Right or wheel over a long strip. The separate live line lists current activity, not record holders. Click the source button to rotate WOS, CS:S and Momentum Clean. Scroll the board independently; `<` and `>` page through longer results.
+- F2 bindings, F3 HUD, F4 Rider, F10 quit. Story Mode, Events and Tournaments are navigation placeholders.
+
+## Rider
+
+Open **Rider** in the browser. Choose armour and visor/trim independently. Rotate with Left/Right; cycle eight poses with Space or Enter. **Players** opens the roster; Escape returns to the preview, then to Lobbies. Your own view stays first person on the map. The bottom switch changes only how you see other players.
+
+For exact colours, use the console: `rider_shell #252F41; rider_trim #37B5FF` (six hex digits or decimal RGB). Normal sessions save on clean exit; `writeconfig` saves now. `--factory` ignores saved settings and skips automatic saving. Changes reach other lobby players without a respawn. Classic single-map rooms instead use assigned accents. `rider_model 0` draws outlines; `rider_model 1` restores animation.
+
+### Rig lab
+
+Press **F4**, then **L** (or click **Rig lab**). Choose Pulse (a two-handed cosmetic tool), Pack, Both or None. The setting `rider_gear 0..3` saves normally and syncs to directory peers. Equipment is shown on nearby detailed models; it has no damage, collision or special permissions. Watch the robot blink every 5–7 seconds. Aim, pose, inspection and crash controls affect the viewer only.
+
+- **H** cycles Model, Sockets, Capsules and Surface. Hover a marker to see its name, or a body part in either probe view. Gold marks the contact and its normal. Capsules means 11 rounded limb/neck/hand volumes and 5 oriented armour boxes; Surface tests the detailed mesh instead. The halo and wireframes are inspection aids, not the movement hull.
+- **T** cycles Flat, Steps, Ramp L, Ramp R and Air. Try Carve on the two ramp faces, then pause the flight at launch, apex or landing. The viewer uses example surfaces; nearby riders in a room use local map collision. Terrain only changes the pose, never surf movement.
+- **P** pauses, **B** holds the visor shut, **K** previews a crash. L returns to the paint controls. The natural blink is independent of colour and never transmitted.
+- `rider_probe 1` (fast) or `2` (detailed) draws a local crosshair probe normal on animated room riders; `0` disables it. Not network authority or a damage system.
+- `rider_crash 0` disables live effects; `1` is the lightweight response to a high-speed local wall stop. For optional full physics run `WOS_BOX3D=1 ./wosnext` or `WOS_BOX3D=1 bash rooms/play.sh duo` and set `rider_crash 2`. The viewer's Crash button automatically uses Box3D when available. Otherwise it falls back to Light. Only one local cosmetic doll, against a nearby floor and impact wall, not a full map simulation. No change to surf movement, recordings or the first-person camera. For binary distribution include Box3D and embedded dependency notices; see [NOTICE](NOTICE).
+
+## Optional public leaderboard, portraits and photos
+
+The standard build adds no HTTP dependencies or public network requests. For read-only online records install development packages for libcurl (7.85+ with asynchronous DNS), json-c and libjpeg. The optional source launcher selects the feature and passes the explicit runtime flag:
+
+```sh
+./wosnext --menu-web                              # browse without a room
+bash rooms/play.sh demo-lobbies --menu-web        # Echo demo + public records and media
+bash rooms/play.sh join-lobbies /path/to/Blue --menu-web
+```
+
+For manual builds pass `--features menu-web` to Cargo **and** `--menu-web` to the binary. Permission to use a private directory by itself does not enable public web requests. With the switch on the game requests the public map catalogue from `play.proto.bar`, selected public map/route/source and public avatar handles from `proto.bar`, and available background UUIDs from `dl.proto.bar`. Those services see your network address and the requested resources. No sign-in tokens are used. Only catalogue slugs are eligible for board lookups; a private-only map isn't sent to the leaderboard service. Optional media failures leave initials and thumbnail placeholders. An account link, Steam friends import and verified lobby portraits would require a separate trusted service.
+
+For this private protocol an optional local `contacts.tsv` inside **your invitation folder** supplies display preferences. Each line is `InvitationName friend` or `InvitationName player`, optionally followed by a 12-hex public WOS avatar handle. No arbitrary picture URLs, Steam IDs, passwords or keys. This is a local label for a trusted invitation, not a verified relationship. Friends shows matching members currently connected; All Players shows members of this directory, including those in the menu.
+
+## Rendering
+
+By default the full-screen browser submits its cached UI without rendering the 3D world underneath. The menu uses a 60 FPS cap before loading a level and a 120 FPS ceiling over a running level, respecting lower in-game caps. Simulation and networking continue. Closing the browser restores normal rendering and frame pacing. Screenshots and user-enabled scene blur retain the normal render path.
+
+## Data layout
+
+Alongside the existing `maps/` directory, the browser understands `data/mapdl.txt` (FTESURF-MAPDL 1), `data/mapmeta.txt` and `gfx/mapthumbs/hd<N>.dds`. Use a matching set from an authorized installation. The reader checks dimensions, WOSM layout key and cell bounds before copying BC1 blocks; it doesn't re-encode the photographs. Only visible cells are requested. Missing metadata is supported. Do not distribute proprietary maps, unlicensed pictures or personal data with the engine.
+
+The listing displays **Main** podiums separately from live players. Successful selected Main requests fill that map's three slots. The current web catalogue does not contain all podiums; unvisited maps can instead use an optional public snapshot at `data/podium.tsv`. No crawler requests one board per map. The snapshot is UTF-8, first line `WOS-PODIUM 1`, then tab-separated rows, in official rank order per map/source, with no header:
+
+```text
+map_id    source    rank    milliseconds    display_name    avatar_handle_or_dash
+```
+
+To convert a previous client's cached public Main pages without network access, in a **source checkout** run:
+
+```sh
+mkdir -p .local/map-picker
+python3 -B tools/menu_podiums.py /path/to/ftesurf/data/boards > .local/map-picker/podium.tsv
+```
+
+That ignored local path is used only if `data/podium.tsv` is absent. A cache is incomplete, not a fresh leaderboard. Its file contains public display names and pseudonymous portrait handles; keep it private. Portrait downloads still require `--menu-web`. Stale and missing records are never substituted for another map or route.
+
+Use a public exact map ID, source `0` WOS / `1` CS:S / `2` Momentum, Clean Main only, ranks 1 through 3. Empty places stay unfilled. The client doesn't create a snapshot on the server or populate missing ranks with guesses.

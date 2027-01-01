@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::Result;
+use super::{
+    Result,
+    directory::{ACTIVITY, MAX_ACTIVITY},
+};
 use quinn::{RecvStream, SendStream};
 use std::{fs, io::Read, path::Path};
 
@@ -66,7 +69,11 @@ impl Message {
         let mut head = [0; 6];
         rx.read_exact(&mut head).await?;
         let n = head[5] as usize;
-        if n > CHAT {
+        if n > if head[0] == ACTIVITY {
+            MAX_ACTIVITY
+        } else {
+            CHAT
+        } {
             return Err("oversize room message".into());
         }
         let mut text = vec![0; n];
@@ -77,6 +84,7 @@ impl Message {
             JOIN | WELCOME => valid_name(&s) && id != 0,
             LEAVE => s.is_empty() && id != 0,
             SAY | NOTICE => valid_chat(&s),
+            ACTIVITY => s.is_ascii(),
             _ => false,
         } {
             return Err("bad room message".into());
@@ -85,7 +93,10 @@ impl Message {
     }
 
     pub async fn send(&self, tx: &mut SendStream) -> Result<()> {
-        let mut frame = [0; 6 + CHAT];
+        if self.2.len() > MAX_ACTIVITY {
+            return Err("oversize control".into());
+        }
+        let mut frame = [0; 6 + MAX_ACTIVITY];
         frame[0] = self.0;
         frame[1..5].copy_from_slice(&self.1.to_le_bytes());
         frame[5] = self.2.len() as u8;
@@ -133,10 +144,11 @@ pub struct Sample {
     pub pose: Pose,
 }
 
+pub(crate) const SAMPLE_BYTES: usize = 49;
 impl Sample {
     pub fn encode(self) -> Vec<u8> {
         let p = self.pose;
-        let mut out = Vec::with_capacity(49);
+        let mut out = Vec::with_capacity(SAMPLE_BYTES);
         out.extend(self.id.to_le_bytes());
         for n in [self.seq, p.tick, p.cut] {
             out.extend(n.to_le_bytes());
@@ -149,7 +161,7 @@ impl Sample {
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != 49 || bytes[48] > 1 {
+        if bytes.len() != SAMPLE_BYTES || bytes[48] > 1 {
             return None;
         }
         let u = |i: usize| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());

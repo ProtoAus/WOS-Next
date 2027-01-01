@@ -91,7 +91,7 @@ mod trails;
 pub(crate) use trails::LIFT;
 pub use trails::Path;
 #[cfg(all(test, feature = "rooms"))]
-pub(crate) use trails::draw_ghost;
+pub(crate) use trails::queue_rider;
 mod tree;
 mod weather;
 mod zones;

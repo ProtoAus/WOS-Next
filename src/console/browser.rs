@@ -1,0 +1,1168 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Native full-screen map menu. Discovery, room membership, and online
+//! rankings are distinct: no remote display name becomes a console action.
+mod catalogue;
+mod io;
+pub mod layout;
+#[cfg(test)]
+mod tests;
+use super::{Console, picker::Rect};
+use crate::video::Event;
+use catalogue::Map;
+use layout::{Layout, inside, part, row};
+use std::time::{Duration, Instant};
+
+pub const PAGES: [&str; 6] = [
+    "Lobbies",
+    "Maps",
+    "Story Mode",
+    "Events",
+    "Tournaments",
+    "Rider",
+];
+use crate::rider;
+pub const TIERS: [&str; 12] = [
+    "All", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "?",
+];
+pub const SOURCES: [&str; 3] = ["WOS", "CS:S", "Momentum"];
+pub type Route = (u16, u16);
+pub fn route_name((track, leg): Route, short: bool) -> String {
+    match (track, leg, short) {
+        (0, 0, true) => "M".into(),
+        (0, 0, false) => "Main".into(),
+        (0, s, true) => s.to_string(),
+        (0, s, false) => format!("Stage {s}"),
+        (t, 0, true) => format!("B{t}"),
+        (t, 0, false) => format!("Bonus {t}"),
+        (t, s, _) => format!("B{t}.{s}"),
+    }
+}
+pub fn handle(s: &str) -> Option<String> {
+    (s.len() == 12 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| s.to_ascii_lowercase())
+}
+#[derive(Clone)]
+pub struct Rank {
+    pub rank: u32,
+    pub ms: u64,
+    pub name: String,
+    pub avatar: Option<String>,
+}
+impl Rank {
+    fn new(rank: u32, ms: u64, name: &str, avatar: Option<String>) -> Self {
+        // Current engine atlas is ASCII: draw one fallback per unsupported
+        // glyph, never interpret markup, control bytes or console language.
+        let name = name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .map(|c| if c.is_ascii() { c } else { '?' })
+            .collect();
+        Self {
+            rank,
+            ms,
+            name,
+            avatar,
+        }
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+pub struct Player {
+    pub name: String,
+    pub map: String,
+    pub route: Option<Route>,
+    pub avatar: Option<String>,
+    pub friend: bool,
+    pub build: [u8; 32],
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Hit {
+    #[default]
+    None,
+    Page(usize),
+    Paint(usize, usize),
+    Stance(usize),
+    Lab,
+    Gear(usize),
+    Inspect(usize),
+    Surface(usize),
+    Pitch(usize),
+    Freeze,
+    Shutter,
+    Crash,
+    Turn(bool),
+    Model,
+    Tier(usize),
+    Search,
+    Installed,
+    Players,
+    Close,
+    Friends(bool),
+    Lookup,
+    Person(usize),
+    Map(usize),
+    Load,
+    Retry,
+    Roster,
+    Source,
+    Route(usize),
+    Previous,
+    Next,
+    Back,
+    Scroll,
+}
+#[derive(Default)]
+struct View {
+    id: String,
+    first: usize,
+    route: Route,
+    offset: usize,
+    board_first: usize,
+    roster: bool,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "rooms"), allow(dead_code))]
+pub enum Connection {
+    Unavailable,
+    Connecting,
+    Online,
+    Disconnected,
+}
+pub struct Browser {
+    pub page: usize,
+    pub layout: Layout,
+    pub revision: u64,
+    pub hover: Hit,
+    pub stance: usize,
+    pub controls: rider::Controls,
+    rider_people: bool,
+    yaw: f32,
+    pub maps: Vec<Map>,
+    pub visible: Vec<usize>,
+    pub first: usize,
+    pub selected_index: usize,
+    pub tier: usize,
+    pub query: String,
+    pub installed: bool,
+    pub classes: usize,
+    pub players: Vec<Player>,
+    pub rail: bool,
+    pub friends: bool,
+    pub looking: bool,
+    pub lookup: String,
+    pub people: Vec<usize>,
+    pub people_first: usize,
+    pub target: Option<String>,
+    pub status: Connection,
+    pub current_build: Option<[u8; 32]>,
+    pub start_map: Option<String>,
+    #[cfg(feature = "rooms")]
+    pub pending_join: Option<Join>,
+    pub source: usize,
+    pub roster: bool,
+    pub routes: Vec<Route>,
+    pub route: Route,
+    pub route_first: usize,
+    pub board_first: usize,
+    pub offset: usize,
+    pub key: Option<io::Key>,
+    pub web: bool,
+    pub note: String,
+    io: io::Assets,
+    views: [View; 2],
+    drag: Option<f32>,
+}
+/// Pin the clicked player before polling presence again during map load.
+#[cfg(feature = "rooms")]
+pub enum Join {
+    Occupied,
+    Player(String, [u8; 32]),
+}
+impl Browser {
+    pub fn new(web: bool) -> Self {
+        Self {
+            page: 0,
+            stance: 0,
+            controls: Default::default(),
+            rider_people: false,
+            yaw: 157.,
+            layout: Layout::new([1920., 1080.], false, true, true),
+            revision: 1,
+            hover: Hit::None,
+            maps: vec![],
+            visible: vec![],
+            first: 0,
+            selected_index: 0,
+            tier: 0,
+            query: String::new(),
+            installed: false,
+            classes: 0,
+            players: vec![],
+            rail: true,
+            friends: false,
+            looking: false,
+            lookup: String::new(),
+            people: vec![],
+            people_first: 0,
+            target: None,
+            status: Connection::Unavailable,
+            current_build: None,
+            start_map: None,
+            #[cfg(feature = "rooms")]
+            pending_join: None,
+            source: 0,
+            roster: true,
+            routes: vec![(0, 0)],
+            route: (0, 0),
+            route_first: 0,
+            board_first: 0,
+            offset: 0,
+            key: None,
+            web,
+            note: String::new(),
+            io: io::Assets::new(web),
+            views: [
+                View {
+                    roster: true,
+                    ..View::default()
+                },
+                View::default(),
+            ],
+            drag: None,
+        }
+    }
+    pub fn fitting(&self, c: &Console, t: f32) -> Option<rider::Request> {
+        if self.page != rider::PAGE || self.drawer() {
+            return None;
+        }
+        Some(rider::Request {
+            rect: self.layout.fitting()[0],
+            screen: self.layout.screen,
+            yaw: self.yaw,
+            stance: self.stance,
+            now: t,
+            paint: rider::paint(c),
+            gear: c.num("rider_gear") as u8,
+            controls: self.controls,
+            physics: cfg!(feature = "box3d"),
+        })
+    }
+    pub fn loaded(&self) -> bool {
+        self.io.loaded
+    }
+    pub fn tile(&self, m: &Map) -> Option<usize> {
+        self.io.tile(m.tile?)
+    }
+    pub fn avatar(&self, id: &String) -> Option<usize> {
+        self.io.avatar(id)
+    }
+    pub fn photo(&self, m: &Map) -> Option<(u32, u32)> {
+        self.io.photo(m.photo.as_deref()?)
+    }
+    pub fn board(&self) -> Option<&Result<io::Page, String>> {
+        self.io.page(self.key.as_ref()?)
+    }
+    pub fn selected(&self) -> Option<&Map> {
+        self.visible
+            .get(self.selected_index)
+            .map(|i| &self.maps[*i])
+    }
+    pub fn visible_maps(&self) -> impl Iterator<Item = &Map> {
+        self.visible
+            .iter()
+            .skip(self.first)
+            .take(self.layout.rows)
+            .map(|&i| &self.maps[i])
+    }
+    pub fn playing<'a>(&'a self, m: &'a Map) -> impl Iterator<Item = &'a Player> + Clone {
+        self.players.iter().filter(|p| p.map == m.id)
+    }
+    pub fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.io.dirty = true;
+    }
+    // The fitting room uses the entire width, even on desktop. Its temporary
+    // drawer must not disturb the saved roster layout on the other pages.
+    pub fn people_open(&self) -> bool {
+        if self.page == rider::PAGE {
+            self.rider_people
+        } else {
+            self.rail
+        }
+    }
+    pub fn drawer(&self) -> bool {
+        (self.layout.small || self.page == rider::PAGE) && self.people_open()
+    }
+    pub fn routes_visible(&self) -> usize {
+        self.layout.route_count.min(self.routes.len())
+    }
+    pub fn resize(&mut self, screen: [f32; 2]) {
+        if self.layout.screen == screen {
+            return;
+        }
+        let was = self.layout.small;
+        self.layout = Layout::new(screen, self.page == 1, self.rail, self.roster);
+        if was != self.layout.small {
+            self.rail = !self.layout.small
+        }
+        self.relayout();
+        self.changed();
+    }
+    fn relayout(&mut self) {
+        self.layout = Layout::new(self.layout.screen, self.page == 1, self.rail, self.roster);
+        self.first = self
+            .first
+            .min(self.visible.len().saturating_sub(self.layout.rows));
+        self.people_first = self
+            .people_first
+            .min(self.people.len().saturating_sub(self.layout.people_rows));
+        self.board_first = self
+            .board_first
+            .min(self.board_len().saturating_sub(self.layout.board_rows));
+        self.keep_route();
+    }
+    fn board_len(&self) -> usize {
+        if self.roster {
+            self.selected().map_or(0, |m| self.playing(m).count())
+        } else {
+            self.board()
+                .and_then(|r| r.as_ref().ok())
+                .map_or(0, |p| p.rows.len())
+        }
+    }
+    fn keep_route(&mut self) {
+        let i = self
+            .routes
+            .iter()
+            .position(|&r| r == self.route)
+            .unwrap_or(0);
+        let n = self.routes_visible();
+        self.route_first = self
+            .route_first
+            .clamp((i + 1).saturating_sub(n), i)
+            .min(self.routes.len().saturating_sub(n));
+    }
+    fn merge_routes(&mut self, extra: &[Route]) {
+        self.routes.extend(extra.iter().copied().take(2048));
+        self.routes.sort_unstable();
+        self.routes.dedup();
+        self.keep_route();
+    }
+    fn save(&mut self) {
+        if self.page < 2 {
+            self.views[self.page] = View {
+                id: self.selected().map(|m| m.id.clone()).unwrap_or_default(),
+                first: self.first,
+                route: self.route,
+                offset: self.offset,
+                board_first: self.board_first,
+                roster: self.roster,
+            }
+        }
+    }
+    fn restore(&mut self) {
+        self.visible.clear();
+        self.route_first = 0;
+        self.selected_index = 0;
+        self.first = 0;
+        self.route = (0, 0);
+        self.board_first = 0;
+        self.offset = 0;
+        self.hover = Hit::None;
+        if self.page < 2 {
+            let v = &self.views[self.page];
+            if self.page == 0 {
+                // Work is proportional to the small active roster, not to the
+                // number of installed maps on every stage change.
+                for p in &self.players {
+                    if !p.map.is_empty()
+                        && let Ok(i) = self.maps.binary_search_by(|m| m.id.cmp(&p.map))
+                    {
+                        self.visible.push(i)
+                    }
+                }
+                self.visible.sort_unstable();
+                self.visible.dedup();
+            } else {
+                for (i, m) in self.maps.iter().enumerate() {
+                    if self.installed && !m.installed
+                        || self.tier != 0 && m.tier as usize != self.tier % 11
+                        || !m.id.contains(&self.query)
+                    {
+                        continue;
+                    }
+                    if self.classes != 0
+                        && crate::maps::compat::course(&m.id) != (self.classes == 1)
+                    {
+                        continue;
+                    }
+                    self.visible.push(i)
+                }
+            }
+            self.roster = v.roster;
+            if let Some(i) = self.visible.iter().position(|&i| self.maps[i].id == v.id) {
+                self.selected_index = i;
+                self.first = v.first;
+                self.route = v.route;
+                self.offset = v.offset;
+                self.board_first = v.board_first;
+            }
+        }
+        self.refresh_key(true);
+        self.relayout();
+        self.changed();
+    }
+    fn refresh_key(&mut self, new_map: bool) {
+        self.key = self.selected().filter(|m| m.public).map(|m| io::Key {
+            map: m.id.clone(),
+            source: self.source,
+            route: self.route,
+            offset: self.offset,
+        });
+        if new_map {
+            self.routes = self.selected().map_or_else(|| vec![(0, 0)], Map::routes);
+            self.merge_routes(&[self.route]);
+            self.include_activity();
+        }
+        if let Some(Ok(board)) = self.board() {
+            let legs = board.routes.clone();
+            self.merge_routes(&legs)
+        }
+        self.io.settle = Instant::now() + Duration::from_millis(155);
+    }
+    fn replace_maps(&mut self, maps: Vec<Map>) {
+        self.save();
+        self.maps = maps;
+        self.include_players();
+        self.restore();
+    }
+    pub fn incompatible(&self, level: &str, p: &Player) -> bool {
+        p.map.eq_ignore_ascii_case(level)
+            && self.current_build.is_some_and(|build| build != p.build)
+    }
+    // A private map can have live routes without any catalogue metadata.
+    fn include_activity(&mut self) {
+        let Some(m) = self.selected() else { return };
+        let extra: Vec<_> = self
+            .playing(m)
+            .filter_map(|p| p.route)
+            .filter(|r| self.routes.binary_search(r).is_err())
+            .collect();
+        if !extra.is_empty() {
+            self.merge_routes(&extra)
+        }
+    }
+    fn include_players(&mut self) {
+        for p in &self.players {
+            if !p.map.is_empty()
+                && let Err(i) = self.maps.binary_search_by(|m| m.id.cmp(&p.map))
+                && self.maps.len() < 65536
+            {
+                self.maps.insert(i, Map::new(&p.map))
+            }
+        }
+    }
+    #[cfg(any(feature = "rooms", test))]
+    pub fn presence(&mut self, status: Connection, players: Vec<Player>) {
+        if self.status == status && self.players == players {
+            return;
+        }
+        // No re-filtering of the full map catalogue for a route-only update.
+        let moved = self.players.len() != players.len()
+            || self
+                .players
+                .iter()
+                .zip(&players)
+                .any(|(a, b)| a.map != b.map || a.name != b.name);
+        if moved {
+            self.save();
+            if let Some(name) = &self.target
+                && self
+                    .selected()
+                    .is_none_or(|m| !players.iter().any(|p| p.name == *name && p.map == m.id))
+            {
+                self.target = None;
+                self.note = "Player moved. Choose their new map.".into();
+            }
+        }
+        if self.status != status && status == Connection::Online {
+            self.note.clear();
+        }
+        self.status = status;
+        // Room-only names aren't catalogue entries. Drop them when the last
+        // occupant leaves, including on disconnect; never refilter on a split.
+        let mut removed = false;
+        if moved {
+            for p in &self.players {
+                if !p.map.is_empty()
+                    && !players.iter().any(|next| next.map == p.map)
+                    && let Ok(i) = self.maps.binary_search_by(|m| m.id.cmp(&p.map))
+                    && !self.maps[i].installed
+                    && !self.maps[i].public
+                {
+                    self.maps.remove(i);
+                    removed = true;
+                }
+            }
+        }
+        self.players = players;
+        if moved {
+            let initial_len = self.maps.len();
+            self.include_players();
+            if self.page == 0 || removed || self.maps.len() != initial_len {
+                self.restore();
+            }
+        }
+        self.include_activity();
+        self.filter_players();
+        self.changed();
+    }
+    fn filter_players(&mut self) {
+        self.people.clear();
+        for (i, p) in self.players.iter().enumerate() {
+            if (!self.friends || p.friend)
+                && (self.lookup.is_empty()
+                    || p.name.to_ascii_lowercase().contains(&self.lookup)
+                    || p.map.contains(&self.lookup))
+            {
+                self.people.push(i)
+            }
+        }
+        self.people_first = self
+            .people_first
+            .min(self.people.len().saturating_sub(self.layout.people_rows));
+    }
+    fn go(&mut self, page: usize) {
+        self.save();
+        self.page = page;
+        self.rider_people = false;
+        self.looking = false;
+        self.target = None;
+        self.drag = None;
+        if self.layout.small {
+            self.rail = false
+        }
+        self.restore();
+    }
+    fn select(&mut self, i: usize) {
+        let i = i.min(self.visible.len().saturating_sub(1));
+        if i != self.selected_index {
+            self.target = None;
+            self.selected_index = i;
+            self.route = (0, 0);
+            self.roster = self.page == 0;
+            self.offset = 0;
+            self.route_first = 0;
+            self.board_first = 0;
+            self.refresh_key(true);
+            self.relayout();
+        }
+        self.first = self
+            .first
+            .clamp((i + 1).saturating_sub(self.layout.rows), i);
+        self.changed();
+    }
+    fn change_route(&mut self, i: usize) {
+        if let Some(&next) = self.routes.get(i) {
+            self.route = next;
+            self.offset = 0;
+            self.refresh_key(false);
+            self.keep_route();
+            self.changed()
+        }
+    }
+    pub fn thumb(&self) -> Rect {
+        let [x, y, w, h] = self.layout.list;
+        let n = self.layout.rows;
+        let size = (h * n as f32 / self.visible.len().max(n) as f32).clamp(18., h);
+        [
+            x + w + 2.,
+            y + (h - size) * self.first as f32 / self.visible.len().saturating_sub(n).max(1) as f32,
+            5.,
+            size,
+        ]
+    }
+    fn hit(&self, at: [f32; 2]) -> Hit {
+        let l = &self.layout;
+        let has = |r| inside(r, at);
+        if has(l.close) {
+            return Hit::Close;
+        }
+        if has(l.toggle) {
+            return Hit::Players;
+        }
+        for i in 0..PAGES.len() {
+            if has(part(l.nav, i, PAGES.len())) {
+                return Hit::Page(i);
+            }
+        }
+        if self.page == rider::PAGE && !self.drawer() {
+            if has(l.lab_toggle()) {
+                return Hit::Lab;
+            }
+            if self.controls.lab {
+                for i in 0..rider::SURFACES.len() {
+                    if has(l.lab_row(4, i, rider::SURFACES.len())) {
+                        return Hit::Surface(i);
+                    }
+                }
+                for i in 0..4 {
+                    if has(l.lab_row(0, i, 4)) {
+                        return Hit::Gear(i);
+                    }
+                    if has(l.lab_row(1, i, 4)) {
+                        return Hit::Inspect(i);
+                    }
+                }
+                for (i, action) in [Hit::Freeze, Hit::Shutter, Hit::Crash]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if has(l.lab_row(2, i, 3)) {
+                        return Hit::Pitch(i);
+                    }
+                    if has(l.lab_row(3, i, 3)) {
+                        return action;
+                    }
+                }
+            } else {
+                for row in 0..2 {
+                    for i in 0..rider::FINISHES.len() {
+                        if has(l.swatch(row, i)) {
+                            return Hit::Paint(row, i);
+                        }
+                    }
+                }
+            }
+            for right in [false, true] {
+                if has(l.turn(right)) {
+                    return Hit::Turn(right);
+                }
+            }
+            for i in 0..rider::STANCES.len() {
+                if has(l.stance(i)) {
+                    return Hit::Stance(i);
+                }
+            }
+            if has(l.model_switch()) {
+                return Hit::Model;
+            }
+            return Hit::None;
+        }
+        if self.people_open() && has(l.social) {
+            for i in 0..2 {
+                if has(part(l.social_tabs, i, 2)) {
+                    return Hit::Friends(i == 0);
+                }
+            }
+            if has(l.search) {
+                return Hit::Lookup;
+            }
+            for i in 0..l
+                .people_rows
+                .min(self.people.len().saturating_sub(self.people_first))
+            {
+                if has(row(l.people, i, l.people_rows)) {
+                    return Hit::Person(i + self.people_first);
+                }
+            }
+            return Hit::None;
+        }
+        if self.drawer() {
+            return Hit::Players;
+        }
+        if self.page < 2
+            && self.status == Connection::Disconnected
+            && has(l.play)
+            && (self.page == 0 || self.selected().is_some())
+        {
+            return Hit::Retry;
+        }
+        if self.page >= 2 || self.page == 0 && self.visible.is_empty() {
+            return if has(l.play) { Hit::Back } else { Hit::None };
+        }
+        if self.page == 1 {
+            for i in 0..12 {
+                if has(part(l.filters, i, 12)) {
+                    return Hit::Tier(i);
+                }
+            }
+            if has(l.find) {
+                return Hit::Search;
+            }
+            if has(l.installed) {
+                return Hit::Installed;
+            }
+        }
+        let [x, y, w, h] = l.list;
+        if self.visible.len() > l.rows && has([x + w, y, 10., h]) {
+            return Hit::Scroll;
+        }
+        if self.selected().is_none() {
+            return Hit::None;
+        }
+        for i in 0..l.rows.min(self.visible.len().saturating_sub(self.first)) {
+            if has(row(l.list, i, l.rows)) {
+                return Hit::Map(i + self.first);
+            }
+        }
+        if has(l.play) {
+            return Hit::Load;
+        }
+        if has(l.roster) && (self.status == Connection::Online || self.roster) {
+            return Hit::Roster;
+        }
+        if has(l.source) {
+            return if self.roster {
+                Hit::Roster
+            } else {
+                Hit::Source
+            };
+        }
+        if !self.roster {
+            for i in 0..self.routes_visible() {
+                if has(l.route(i, self.routes_visible())) {
+                    return Hit::Route(self.route_first + i);
+                }
+            }
+            if let Some(Ok(b)) = self.board() {
+                if has(self.page_button(false)) && self.offset > 0 {
+                    return Hit::Previous;
+                }
+                if has(self.page_button(true)) && self.offset + b.rows.len() < b.total {
+                    return Hit::Next;
+                }
+            }
+        }
+        Hit::None
+    }
+    pub fn page_button(&self, next: bool) -> Rect {
+        let [x, y, w, h] = self.layout.live;
+        [x + w - if next { 29. } else { 61. }, y + 2., 29., h - 4.]
+    }
+    fn wheel(&mut self, by: isize, at: [f32; 2]) {
+        let l = &self.layout;
+        if self.people_open() && inside(l.social, at) {
+            self.people_first = self
+                .people_first
+                .saturating_add_signed(by)
+                .min(self.people.len().saturating_sub(l.people_rows))
+        } else if self.drawer() || self.page == rider::PAGE {
+            return;
+        } else if inside(l.list, at) {
+            self.first = self
+                .first
+                .saturating_add_signed(by)
+                .min(self.visible.len().saturating_sub(l.rows))
+        } else if !self.roster && inside(l.routes, at) {
+            self.route_first = self
+                .route_first
+                .saturating_add_signed(by)
+                .min(self.routes.len().saturating_sub(self.routes_visible()))
+        } else if inside(l.board, at) {
+            self.board_first = self
+                .board_first
+                .saturating_add_signed(by)
+                .min(self.board_len().saturating_sub(l.board_rows))
+        } else {
+            return;
+        }
+        self.hover = self.hit(at);
+        self.changed()
+    }
+    // The saved view belongs to the previous filter. Retain the selected
+    // map when possible, but don't leave Enter pointing at an off-screen row.
+    fn refilter(&mut self) {
+        self.save();
+        self.restore();
+        self.select(self.selected_index);
+    }
+    fn text(&mut self, input: &str, clear: bool, erase: bool) {
+        if !self.looking && self.page != 1 {
+            if erase || clear {
+                return;
+            }
+            self.go(1)
+        }
+        let q = if self.looking {
+            &mut self.lookup
+        } else {
+            &mut self.query
+        };
+        if clear {
+            q.clear()
+        } else if erase {
+            q.pop();
+        } else {
+            q.extend(
+                input
+                    .bytes()
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                    .take(128 - q.len())
+                    .map(|b| b.to_ascii_lowercase() as char),
+            );
+        }
+        if self.looking {
+            self.people_first = 0;
+            self.filter_players();
+            self.changed();
+        } else {
+            self.refilter()
+        }
+    }
+    fn act(&mut self, hit: Hit, clicks: i32) -> Hit {
+        self.looking = hit == Hit::Lookup;
+        match hit {
+            Hit::Page(page) => self.go(page),
+            Hit::Paint(..) | Hit::Model | Hit::Gear(_) => return hit,
+            Hit::Lab => {
+                self.controls.lab = !self.controls.lab;
+                if !self.controls.lab {
+                    self.controls.paused = false;
+                    self.controls.closed = false;
+                    self.controls.pitch = 0;
+                }
+            }
+            Hit::Inspect(i) => self.controls.mode = i,
+            Hit::Surface(i) => self.controls.surface = i,
+            Hit::Pitch(i) => self.controls.pitch = [-27, 0, 27][i],
+            Hit::Freeze => self.controls.paused = !self.controls.paused,
+            Hit::Shutter => self.controls.closed = !self.controls.closed,
+            Hit::Crash => {
+                self.controls.paused = false;
+                self.controls.crash = self.controls.crash.wrapping_add(1);
+            }
+            Hit::Turn(right) => {
+                self.yaw = (self.yaw + if right { 30. } else { -30. }).rem_euclid(360.);
+            }
+            Hit::Stance(i) => self.stance = i,
+            Hit::Back => self.go(1),
+            Hit::Players => {
+                if self.page == rider::PAGE {
+                    self.looking = false;
+                    self.rider_people = !self.rider_people;
+                } else {
+                    self.rail = !self.rail;
+                    self.relayout()
+                }
+            }
+            Hit::Friends(f) => {
+                self.friends = f;
+                self.people_first = 0;
+                self.filter_players()
+            }
+            Hit::Person(i) => {
+                let p = &self.players[self.people[i]];
+                if !p.map.is_empty() {
+                    let (id, name) = (p.map.clone(), p.name.clone());
+                    self.go(0);
+                    if let Some(i) = self.visible.iter().position(|&j| self.maps[j].id == id) {
+                        self.select(i);
+                        self.target = Some(name);
+                        self.roster = true;
+                        self.relayout()
+                    }
+                }
+            }
+            Hit::Map(i) => {
+                if self.selected_index == i && clicks >= 2 {
+                    return Hit::Load;
+                }
+                self.select(i)
+            }
+            Hit::Installed => {
+                self.installed = !self.installed;
+                self.refilter()
+            }
+            Hit::Tier(i) => {
+                self.tier = i;
+                self.refilter()
+            }
+            Hit::Roster => {
+                self.roster = !self.roster;
+                self.board_first = 0;
+                self.relayout()
+            }
+            Hit::Source => {
+                self.source = (self.source + 1) % 3;
+                self.offset = 0;
+                self.board_first = 0;
+                self.refresh_key(false)
+            }
+            Hit::Previous | Hit::Next => {
+                self.offset =
+                    self.offset
+                        .saturating_add_signed(if hit == Hit::Next { 50 } else { -50 });
+                self.board_first = 0;
+                self.refresh_key(false)
+            }
+            Hit::Route(i) => self.change_route(i),
+            Hit::Load | Hit::Close | Hit::Retry => return hit,
+            _ => (),
+        }
+        self.changed();
+        Hit::None
+    }
+    fn input(&mut self, e: &Event, key: &str, mouse: [f32; 2]) -> Hit {
+        if (e.kind == 2 || e.kind == 6) && !self.note.is_empty() {
+            self.note.clear();
+            self.changed()
+        }
+        match e.kind {
+            5..=7 => {
+                let at = [e.x, e.y];
+                let hit = self.hit(at);
+                if self.hover != hit {
+                    self.hover = hit;
+                    self.changed()
+                }
+                if e.kind == 6 && e.key == 1 {
+                    if hit != Hit::Scroll {
+                        return self.act(hit, e.clicks);
+                    }
+                    let thumb = self.thumb();
+                    self.drag = Some(if inside(thumb, at) {
+                        at[1] - thumb[1]
+                    } else {
+                        thumb[3] * 0.5
+                    });
+                }
+                if let Some(d) = self.drag {
+                    let l = &self.layout;
+                    let f = ((e.y - d - l.list[1]) / (l.list[3] - self.thumb()[3]).max(1.))
+                        .clamp(0., 1.);
+                    self.first =
+                        (f * self.visible.len().saturating_sub(l.rows) as f32).round() as usize;
+                    self.changed();
+                    if e.kind == 7 {
+                        self.drag = None
+                    }
+                }
+            }
+            8 => self.wheel((-3. * e.dy).round() as isize, mouse),
+            4 if (!self.drawer() && self.page != rider::PAGE) || self.looking => {
+                self.text(&e.name(), false, false)
+            }
+            2 => match key {
+                "escape" if self.drawer() => return self.act(Hit::Players, 0),
+                "l" if self.page == rider::PAGE && !self.drawer() && e.clicks == 0 => {
+                    return self.act(Hit::Lab, 0);
+                }
+                "b" | "p" | "k" | "h" | "t"
+                    if self.page == rider::PAGE
+                        && self.controls.lab
+                        && !self.drawer()
+                        && e.clicks == 0 =>
+                {
+                    let action = match key {
+                        "b" => Hit::Shutter,
+                        "t" => Hit::Surface((self.controls.surface + 1) % rider::SURFACES.len()),
+                        "p" => Hit::Freeze,
+                        "k" => Hit::Crash,
+                        _ => Hit::Inspect((self.controls.mode + 1) % rider::MODES.len()),
+                    };
+                    return self.act(action, 0);
+                }
+                "left" | "right" if self.page == rider::PAGE && !self.drawer() => {
+                    return self.act(Hit::Turn(key == "right"), 0);
+                }
+                "space" | "return" | "keypadenter" | "enter"
+                    if self.page == rider::PAGE && !self.drawer() =>
+                {
+                    return self.act(Hit::Stance((self.stance + 1) % rider::STANCES.len()), 0);
+                }
+                "escape" if self.looking => {
+                    self.looking = false;
+                    self.changed()
+                }
+                "escape" if self.page >= 2 => self.go(0),
+                "escape" => return Hit::Close,
+                "tab" if e.clicks == 0 => {
+                    if self.page != 1 {
+                        self.go(1)
+                    }
+                    self.classes = (self.classes + if e.ctrl & 2 == 0 { 1 } else { 2 }) % 3;
+                    self.refilter()
+                }
+                "backspace" | "delete" => self.text("", key == "delete" || e.ctrl & 1 != 0, true),
+                "v" if e.ctrl & 1 != 0 => self.text(&crate::video::paste(), false, false),
+                "return" | "keypadenter" | "enter" if e.clicks == 0 => {
+                    if self.looking || self.drawer() {
+                        if self.people_first < self.people.len() {
+                            return self.act(Hit::Person(self.people_first), 0);
+                        }
+                    } else if self.status == Connection::Disconnected && self.page < 2 {
+                        return Hit::Retry;
+                    } else if self.page == 0 && self.visible.is_empty() || self.page >= 2 {
+                        self.go(1)
+                    } else {
+                        return Hit::Load;
+                    }
+                }
+                "up" | "down" if self.looking || self.drawer() => self.wheel(
+                    if key == "up" { -1 } else { 1 },
+                    [self.layout.social[0] + 5., self.layout.social[1] + 8.],
+                ),
+                "up" | "down" | "pageup" | "pagedown" | "home" | "end"
+                    if self.page == rider::PAGE => {}
+                "up" => self.select(self.selected_index.saturating_sub(1)),
+                "down" => self.select(self.selected_index + 1),
+                "pageup" => self.select(self.selected_index.saturating_sub(self.layout.rows)),
+                "pagedown" => self.select(self.selected_index + self.layout.rows),
+                "home" if matches!(self.hover, Hit::Route(_)) => self.change_route(0),
+                "end" if matches!(self.hover, Hit::Route(_)) => {
+                    self.change_route(self.routes.len() - 1)
+                }
+                "home" => self.select(0),
+                "end" => self.select(self.visible.len()),
+                "left" | "right" if !self.roster => {
+                    let i = self
+                        .routes
+                        .iter()
+                        .position(|&r| r == self.route)
+                        .unwrap_or(0);
+                    self.change_route(if key == "left" {
+                        i.saturating_sub(1)
+                    } else {
+                        i + 1
+                    })
+                }
+                _ => (),
+            },
+            _ => (),
+        }
+        Hit::None
+    }
+}
+impl Console {
+    #[cfg(feature = "rooms")]
+    pub fn show_browser(&mut self) {
+        self.release();
+        self.picker.open = true;
+        self.picker.revision = self.picker.revision.wrapping_add(1);
+    }
+    pub fn front_browser(&self) -> Option<&Browser> {
+        if self.picker.open
+            && !self.bindings.open
+            && !self.hud.open
+            && !self.visible
+            && !self.board.open
+        {
+            self.browser.as_deref()
+        } else {
+            None
+        }
+    }
+    pub fn browser_frame(&mut self) {
+        if self.front_browser().is_none() {
+            return;
+        }
+        let screen = self.screen();
+        if let Some(b) = self.browser.as_mut() {
+            b.resize(screen);
+            b.service(Instant::now())
+        }
+    }
+    #[cfg(feature = "rooms")]
+    fn retry_directory(&mut self) {
+        let b = self.browser.as_mut().unwrap();
+        if b.status == Connection::Disconnected {
+            self.room_actions.push_back(crate::social::Action::Join);
+            b.status = Connection::Connecting;
+            b.note.clear();
+            b.changed();
+        }
+    }
+    pub(super) fn browser_event(&mut self, e: &Event, key: &str) {
+        let screen = self.screen();
+        if (e.kind == 2 || e.kind == 6) && self.picker.error.take().is_some() {
+            self.picker.revision = self.picker.revision.wrapping_add(1);
+        }
+        if e.kind == 2 && e.clicks == 0 {
+            match key {
+                "f2" => return self.open_bindings(),
+                "f3" => return self.toggle_hud(),
+                "f4" => {
+                    self.browser.as_mut().unwrap().go(rider::PAGE);
+                    return;
+                }
+                #[cfg(feature = "rooms")]
+                "f6" if self.invited => {
+                    self.retry_directory();
+                    return;
+                }
+                "f10" => return self.actions.push_back("quit".into()),
+                "f5" => {
+                    let b = self.browser.as_mut().unwrap();
+                    b.io.refresh(b.web);
+                    b.changed();
+                    self.map_names = None;
+                    return;
+                }
+                _ => (),
+            }
+        }
+        if (5..=7).contains(&e.kind) {
+            self.mouse = [e.x, e.y]
+        }
+        let b = self.browser.as_mut().unwrap();
+        b.resize(screen);
+        match b.input(e, key, self.mouse) {
+            action @ (Hit::Paint(..) | Hit::Model | Hit::Gear(_)) => {
+                let (key, value) = match action {
+                    Hit::Gear(i) => ("rider_gear", i as u32),
+                    Hit::Paint(row, i) => (rider::VARS[row], rider::FINISHES[i].1),
+                    _ => ("rider_model", (!self.on("rider_model")) as u32),
+                };
+                if let Err(error) = self.set(key, &value.to_string(), true) {
+                    self.picker.error = Some(error.to_string());
+                    self.browser.as_mut().unwrap().changed();
+                }
+            }
+            #[cfg(feature = "rooms")]
+            Hit::Retry if self.invited => self.retry_directory(),
+            Hit::Close
+                if matches!(b.status, Connection::Connecting | Connection::Disconnected)
+                    && !self.picker.launch =>
+            {
+                b.note = "Waiting for the lobby. F6 retries a lost connection. F10 quits.".into();
+                b.changed();
+            }
+            Hit::Close => self.toggle_picker(),
+            Hit::Load => {
+                let Some(m) = b.selected() else { return };
+                let target = b
+                    .target
+                    .as_ref()
+                    .and_then(|name| b.playing(m).find(|p| &p.name == name));
+                if !m.installed {
+                    b.note = "Not installed. Add the trusted BSP to maps/ and press F5.".into()
+                } else if b.status != Connection::Online {
+                    b.note = "Online play needs a connected lobby invitation. See MENU.md.".into()
+                } else if b.target.is_some() && target.is_none() {
+                    b.note = "Player moved. Select their current lobby.".into();
+                    b.target = None;
+                } else if target.is_some_and(|p| b.incompatible(&self.level, p)) {
+                    b.note = "Different BSP version. Install the same trusted map as that player."
+                        .into();
+                } else if m.name.eq_ignore_ascii_case(&self.level) {
+                    self.toggle_picker();
+                    return;
+                } else {
+                    self.actions.push_back(format!("map {}", m.name));
+                    #[cfg(feature = "rooms")]
+                    {
+                        b.pending_join = target
+                            .map(|p| Join::Player(p.name.clone(), p.build))
+                            .or_else(|| (b.page == 0).then_some(Join::Occupied));
+                    }
+                    b.start_map = None;
+                    self.picker.open = false;
+                    self.release();
+                    return;
+                }
+                b.changed();
+            }
+            _ => (),
+        }
+    }
+}
