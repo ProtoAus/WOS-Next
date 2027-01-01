@@ -151,6 +151,60 @@ fn unrelated_publication_during_decode_does_not_lose_the_fill() {
 }
 
 #[test]
+fn pressure_releases_unpinned_bytes_and_blocks_hits_and_new_fills() {
+    let cache = ExactCache::new(11);
+    assert!(!request(&cache, b"a", 4));
+    assert!(!request(&cache, b"bb", 4));
+    assert!(request(&cache, b"a", 4));
+    let pinned = cache.candidates(1, 5).unwrap();
+    cache.set_paused(true);
+    assert_eq!(cache.totals(), Some((1, 4, 5)));
+    assert!(!request(&cache, b"a", 4));
+    assert!(!request(&cache, b"bb", 4));
+    drop(pinned);
+    cache.set_paused(true);
+    assert_eq!(cache.totals(), Some((1, 4, 0)));
+    cache.set_paused(false);
+    assert!(!request(&cache, b"a", 4));
+    assert!(request(&cache, b"a", 4));
+}
+
+#[test]
+fn pressure_during_decode_keeps_output_but_not_the_cache_copy() {
+    let cache = ExactCache::new(16);
+    let mut out = [0; 8];
+    cache
+        .decode_into(b"x", &mut out, |buf| {
+            cache.set_paused(true);
+            buf.fill(7);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    assert_eq!(out, [7; 8]);
+    assert_eq!(cache.totals(), Some((0, 0, 0)));
+    cache.set_paused(false);
+    assert!(!request(&cache, b"x", 8));
+}
+
+#[test]
+fn paused_publication_discards_the_completed_copy_and_releases_its_reservation() {
+    let cache = ExactCache::new(5);
+    cache.state.lock().unwrap().filling = true;
+    cache.set_paused(true);
+    let entry = super::Arc::new(super::Entry {
+        key_len: 1,
+        bytes: vec![1; 5],
+    });
+    let weak = super::Arc::downgrade(&entry);
+    cache.finish_fill(Some(entry));
+    assert!(weak.upgrade().is_none());
+    assert_eq!(cache.totals(), Some((0, 0, 0)));
+    cache.set_paused(false);
+    assert!(!request(&cache, b"x", 4));
+    assert!(request(&cache, b"x", 4));
+}
+
+#[test]
 fn poison_bypasses_even_a_previous_hit() {
     let cache = ExactCache::new(16);
     assert!(!request(&cache, b"a", 4));

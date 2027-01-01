@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Original playable-map cache and bounded readers shared with the multi-map viewer.
+mod cache_policy;
 mod embedded;
 mod exact_cache;
+pub(crate) use cache_policy::configure_cpu_caches;
 
 // Optional single-process cache of successful light-lump expansions only.
 // No map names, paths, or loading decisions are cached.
@@ -18,7 +20,7 @@ pub(crate) fn configure_light_cache(mib: usize) -> Result<()> {
 }
 #[cfg(test)]
 mod sections_tests;
-pub(crate) use embedded::{configure_vtf_cache, embedded_size, profile_vtf_cache};
+pub(crate) use embedded::{embedded_size, profile_vtf_cache};
 pub use embedded::{fetch_embedded, index_zip, unpack as read_embedded};
 use std::{
     collections::{BTreeMap, BTreeSet},

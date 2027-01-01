@@ -140,9 +140,12 @@ fn require_fresh_press_and_explicit_photography_flags() {
         "--photo-queue --map",
         "--photo-queue --map bad.html",
         "--photo-queue --map a --map b",
+        "--photo-queue --vtf-cache-mib",
+        "--photo-queue --light-cache-mib -1",
     ] {
         assert!(options(line).is_err());
     }
+    assert!(options("--photo-queue --light-cache-mib 0 --vtf-cache-mib 128").is_ok());
     assert_eq!(
         options("--photo-queue --map SURF_A.bsp")
             .unwrap()

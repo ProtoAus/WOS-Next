@@ -28,7 +28,7 @@
 
 - **Story Mode and Events**: an older public result can no longer clear a newer rider on the other tab. Newly linked profiles still waiting on scores retry after two seconds instead of inheriting a long delay.
 
-- **Faster map loading**: the game reuses lighting calculations without reducing lightmap resolution or colour precision. On larger compressed maps it can prepare assets while unpacking lighting. If you revisit maps frequently, try `--vtf-cache-mib 128` to avoid unpacking the same embedded textures again, or `--light-cache-mib 256` to reuse lighting data. These separate RAM caches are off by default and last until you quit.
+- **Faster map loading**: the game reuses lighting calculations without reducing lightmap resolution or colour precision. On larger compressed maps it can prepare assets while unpacking lighting. On systems with at least 8 GB of usable RAM, the game now keeps unpacked textures and lighting data for map revisits. The caches grow only as needed and release data when memory runs low. Set `--vtf-cache-mib 0 --light-cache-mib 0` to turn both off.
 
 - **One map, two builds**: Maps groups linked Momentum and CS:S versions together. Momentum is selected by default unless only CS:S is installed. Switch beside Play or press Ctrl+Left / Ctrl+Right. Times and lobby joins still use the exact build.
 

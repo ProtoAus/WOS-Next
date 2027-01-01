@@ -4,7 +4,7 @@ use super::*;
 // Retain only expensive ZIP-LZMA texture expansions, never path resolution,
 // VTF interpretation or a scene's material and GPU bindings.
 type VtfCache = exact_cache::ExactCache<256>;
-static VTF_CACHE: std::sync::OnceLock<VtfCache> = std::sync::OnceLock::new();
+pub(super) static VTF_CACHE: std::sync::OnceLock<VtfCache> = std::sync::OnceLock::new();
 
 pub(crate) fn configure_vtf_cache(mib: usize) -> Result<()> {
     check(mib <= 256, "--vtf-cache-mib expects 0..256")?;

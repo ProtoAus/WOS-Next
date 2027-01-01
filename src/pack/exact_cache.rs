@@ -16,6 +16,7 @@ struct State {
     slots: Vec<Slot>,
     generation: usize,
     filling: bool,
+    paused: bool,
     hits: usize,
     decoded_bytes_saved: usize,
 }
@@ -41,9 +42,22 @@ impl<const N: usize> ExactCache<N> {
                 slots: Vec::new(),
                 generation: 0,
                 filling: false,
+                paused: false,
                 hits: 0,
                 decoded_bytes_saved: 0,
             }),
+        }
+    }
+
+    // Do not reclaim a pinned reader's budget. Retry it on the next pressure
+    // sample. An in-flight fill keeps its reservation but cannot publish while
+    // paused; normal decoding and the caller's own buffers are unaffected.
+    pub(super) fn set_paused(&self, paused: bool) {
+        if let Ok(mut state) = self.state.lock() {
+            if paused || state.paused {
+                state.slots.retain(|s| Arc::strong_count(&s.entry) > 1);
+            }
+            state.paused = paused;
         }
     }
 
@@ -87,6 +101,9 @@ impl<const N: usize> ExactCache<N> {
 
     fn candidates(&self, key_len: usize, cost: usize) -> Option<(usize, [Option<Arc<Entry>>; N])> {
         let state = self.state.lock().ok()?;
+        if state.paused {
+            return None;
+        }
         let entries = std::array::from_fn(|i| {
             let entry = &state.slots.get(i)?.entry;
             (entry.key_len == key_len && entry.bytes.len() == cost).then(|| Arc::clone(entry))
@@ -120,7 +137,8 @@ impl<const N: usize> ExactCache<N> {
             // Only one fill at a time. Parallel texture jobs usually have
             // different sizes: another publication can only duplicate this
             // miss if both the source and decoded lengths match.
-            if state.filling
+            if state.paused
+                || state.filling
                 || (generation != state.generation
                     && state
                         .slots
@@ -157,11 +175,17 @@ impl<const N: usize> ExactCache<N> {
             drop(bytes);
             None
         };
+        self.finish_fill(entry);
+    }
+
+    fn finish_fill(&self, entry: Option<Arc<Entry>>) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        state.filling = false;
-        if let Some(entry) = entry {
+        if state.paused {
+            // Free the unpublished copy before another fill can spend its budget.
+            drop(entry);
+        } else if let Some(entry) = entry {
             let i = state.slots.partition_point(|s| s.reused);
             state.slots.insert(
                 i,
@@ -172,6 +196,7 @@ impl<const N: usize> ExactCache<N> {
             );
             state.generation = state.generation.wrapping_add(1);
         }
+        state.filling = false;
     }
 }
 

@@ -65,7 +65,10 @@ impl Options {
                     )?;
                     map = Some(id.to_owned());
                 }
-                "--texture-cache-mib" | "--load-threads" => {
+                "--texture-cache-mib"
+                | "--light-cache-mib"
+                | "--vtf-cache-mib"
+                | "--load-threads" => {
                     iter.next()
                         .ok_or("Missing numeric argument")?
                         .parse::<usize>()?;
