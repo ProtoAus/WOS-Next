@@ -750,6 +750,11 @@ fn run() -> Result<()> {
     let mut sample_ms = 0.;
     // Fixed views are for pictures and for measuring the card alone.
     let playing = !still && poses.is_empty();
+    // The player explicitly requests a public board or an upload. Never
+    // start a TAS browser or read in offline, factory or capture sessions.
+    let allow_tas =
+        playing && !capture && !recording_requested && !has("--factory") && !has("--offline");
+    g.tas.allowed = allow_tas;
     let mut crashes = rider::Crashes::default();
     let mut pace = pace::Pace::default();
     let mut waited = Duration::ZERO;
@@ -888,8 +893,10 @@ fn run() -> Result<()> {
             c.room_actions.clear();
         }
         g.finder_frame(&mut c, t);
+        if c.lab.open {
+            c.lab.sync(&g);
+        }
         if c.board.open {
-            c.board.sync_guide(&c.level, &g);
             c.board.sync(&g);
         }
         if g.quit {
@@ -998,6 +1005,7 @@ fn run() -> Result<()> {
                     }
                     g.open_saves(&level, !has("--factory"), &mut c);
                     g.open_runs(&level, !has("--factory"), &mut c);
+                    g.tas.allowed = allow_tas;
                     ui.reset_level();
                     telemetry = telemetry::Telemetry::default();
                     start = Instant::now();

@@ -1,84 +1,196 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::*;
-use std::fs;
-use wosnext::{labfeed::Dot, simulation::Player};
+use wosnext::{
+    labfeed::{Dot, Phase},
+    simulation::Player,
+};
 
-fn garden() -> &'static Map {
-    Map::named("surf_garden").unwrap()
-}
-fn finish(ticks: usize) -> Batch {
-    let sample = Dot::sample(&Player::default(), false, false);
+fn finish() -> Batch {
+    let lead = (0..10)
+        .map(|i| {
+            Dot::sample(
+                &Player {
+                    pos: [i as f32, 3., 4.],
+                    vel: [65., 0., -20.],
+                    yaw: 40.,
+                    pitch: 5.,
+                    ..Player::default()
+                },
+                false,
+                false,
+            )
+        })
+        .collect();
     Batch {
         phase: Phase::Verified,
-        width: 24,
-        round: 2,
-        steps: 88,
+        width: 12,
+        round: 0,
+        steps: 30,
         kept: 1,
         zero: 2,
-        lead: vec![sample; ticks + 3],
+        lead,
         paths: vec![],
         pruned: vec![],
     }
 }
-fn entry(stage: usize, ticks: usize) -> Entry {
-    Entry::new(garden(), (0, stage), 12345, finish(ticks)).unwrap()
+#[test]
+fn sampled_rec_keeps_the_course_clock_and_real_post_step_poses() {
+    let b = finish();
+    for track in [0, 3] {
+        let data = rec::encode("surf_garden", track, &b).unwrap();
+        let text = std::str::from_utf8(&data).unwrap();
+        assert!(text.contains("begin\n-0.030 0 3 4 65 0 -20 5 40 0 0 0 0 0\n"));
+        assert!(text.ends_with("end 7 10 2 0\n"));
+        let read = rec::decode(&data, "surf_garden", track, 7).unwrap();
+        assert_eq!(read.lead.len(), 8);
+        for (sample, original) in read.lead.iter().zip(&b.lead[2..]) {
+            assert_eq!(sample.pos, original.pos);
+            assert_eq!(sample.vel, original.vel);
+        }
+        assert!(rec::decode(&data, "surf_anubis", track, 7).is_err());
+        assert!(rec::decode(&data, "surf_garden", track + 1, 7).is_err());
+        assert!(rec::decode(&data, "surf_garden", track, 17).is_err());
+        for bad in [
+            text.replace("leg 0", "leg 2"),
+            text.replace(" 65 ", " NaN "),
+            text.replace("0.015", "0.01"),
+            text.replace("end ", "truncated "),
+        ] {
+            assert!(rec::decode(bad.as_bytes(), "surf_garden", track, 7).is_err());
+        }
+    }
+    assert!(
+        rec::encode(
+            "surf_garden",
+            0,
+            &Batch {
+                phase: Phase::Partial,
+                ..b
+            }
+        )
+        .is_err()
+    );
+}
+#[test]
+fn only_a_wos_run_receipt_can_report_success() {
+    assert!(matches!(
+        verdict("shown 41\n"),
+        Ok(Reply::Upload(Submission::Published, 41))
+    ));
+    assert!(matches!(
+        verdict("held 5"),
+        Ok(Reply::Upload(Submission::Pending, 5))
+    ));
+    for bad in [
+        "unknown",
+        "cancelled",
+        "refused",
+        "shown 0",
+        "shown",
+        "held -3",
+        "shown 2\nshown 12",
+    ] {
+        assert!(verdict(bad).is_err());
+    }
+}
+#[test]
+fn rows_require_a_positive_id_and_bounded_ordered_course_times() {
+    let rows = parse("8\t42\t101\tSurfer\n11\t43\t103\tOther\n").unwrap();
+    assert_eq!(
+        (rows[0].id, rows[0].ticks, rows[0].player.as_str()),
+        (8, 42, "Surfer")
+    );
+    for bad in [
+        "0\t42\t101\tA",
+        "1\t0\t101\tA",
+        "1\t42\t101\tA\n2\t1\t104\tB",
+        "1\t3\t1\tA\tB",
+    ] {
+        assert!(parse(bad).is_err());
+    }
+}
+#[test]
+fn preview_is_read_only_and_never_borrows_another_routes_times() {
+    let mut c = Console::new("surf_garden", false);
+    c.lab.routes = vec![Target::Main, Target::Stage(5), Target::Bonus(3)];
+    c.lab.open = true;
+    assert_eq!(Board::requested(&c), Some((0, 0)));
+    let mut b = Board::default();
+    b.open("surf_garden");
+    b.fetch(&c);
+    assert!(b.job.is_none(), "offline must not start a read");
+    b.allowed = true;
+    b.store((0, 0), Some(parse("7\t538\t101\tA\n").unwrap()));
+    assert_eq!(b.rows(c.lab.tas_leg().unwrap())[0].ticks, 538);
+    c.lab.selected = 1;
+    assert_eq!(Board::requested(&c), Some((0, 5)));
+    assert!(b.rows(c.lab.tas_leg().unwrap()).is_empty());
+    b.store((0, 5), Some(parse("8\t300\t105\tB\n").unwrap()));
+    b.fetch(&c);
+    assert!(b.job.is_none(), "reuse a fresh page");
+    assert_eq!(b.rows(c.lab.tas_leg().unwrap())[0].ticks, 300);
+    c.lab.selected = 2;
+    assert_eq!(Board::requested(&c), Some((3, 0)));
+    assert!(b.rows(c.lab.tas_leg().unwrap()).is_empty());
+    assert!(Board::selected(&c).is_none());
+    c.lab.open = false;
+    assert!(Board::requested(&c).is_none());
 }
 
 #[test]
-fn rejects_invalid_legs_searches_and_partial_or_empty_lines() {
-    for leg in [(1, 0), (0, 11), (1, 1)] {
-        assert!(Entry::new(garden(), leg, 1, finish(100)).is_err());
+fn late_preview_reply_belongs_to_the_original_stage() {
+    let mut g = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
+    let mut c = Console::new("surf_garden", false);
+    c.lab.open = true;
+    c.lab.routes = vec![Target::Bonus(5)];
+    let (tx, rx) = mpsc::channel();
+    g.tas.job = Some(Job {
+        track: 0,
+        rx,
+        kind: Kind::Board(5),
+    });
+    assert!(g.tas.action().is_none());
+    let before = g.tas.revision;
+    assert!(
+        tx.send(Ok(Reply::Rows(parse("3\t489\t100\tC\n").unwrap())))
+            .is_ok()
+    );
+    g.poll_tas(&mut c);
+    assert_ne!(before, g.tas.revision);
+    assert_eq!(g.tas.rows((0, 5))[0].ticks, 489);
+    assert!(g.tas.rows((0, 0)).is_empty());
+    assert!(g.tas.rows(c.lab.tas_leg().unwrap()).is_empty());
+    g.tas.refresh();
+    assert!(g.tas.rows((0, 5)).is_empty());
+}
+
+#[test]
+fn public_board_does_not_require_a_local_solver_or_expose_paths() {
+    let mut board = Board::default();
+    board.open("surf_other-course");
+    assert_eq!(board.map.as_deref(), Some("surf_other-course"));
+    for name in ["", "maps/surf_garden", "foo&track=1", "../local", "--help"] {
+        board.open(name);
+        assert!(board.map.is_none());
     }
-    for phase in [Phase::Launch, Phase::Search, Phase::Partial] {
-        assert!(
-            Entry::new(
-                garden(),
-                (0, 1),
-                1,
-                Batch {
-                    phase,
-                    ..finish(100)
-                }
-            )
-            .is_err()
-        );
-    }
-    assert!(Entry::new(garden(), (0, 0), 1, finish(0)).is_err());
-    assert!(Entry::new(Map::named("surf_boreas").unwrap(), (0, 1), 1, finish(1)).is_err());
 }
 #[test]
-fn ranks_each_leg_without_the_runup_and_retains_ten_distinct_lines() {
-    let mut list = List::default();
-    for n in (1..=12).rev() {
-        assert_eq!(list.insert(entry(2, n)).unwrap(), 1);
+fn stale_uploads_and_cancellations_never_make_a_local_time() {
+    let mut g = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
+    let mut c = Console::new("surf_garden", false);
+    g.finder.show_line(Target::Main, finish());
+    for reply in [verdict("cancelled"), verdict("held 4"), verdict("shown 17")] {
+        let (tx, rx) = mpsc::channel();
+        g.tas.job = Some(Job {
+            track: 1,
+            rx,
+            kind: Kind::Upload,
+        });
+        g.tas.attached = Some(finish());
+        assert!(tx.send(reply.map_err(|e| e.to_string())).is_ok());
+        g.poll_tas(&mut c);
+        assert!(g.finder.receipt.is_none());
+        assert!(g.tas.rows((0, 0)).is_empty());
+        assert!(g.tas.rows((1, 0)).is_empty());
     }
-    assert!(list.insert(entry(2, 7)).is_err());
-    assert!(list.insert(entry(2, 20)).is_err());
-    assert_eq!(list.insert(entry(0, 18)).unwrap(), 1);
-    assert_eq!(list.insert(entry(1, 11)).unwrap(), 1);
-    assert_eq!(list.0.len(), LIMIT + 2);
-    assert_eq!(list.0[2].ticks(), 1);
-    assert_eq!(list.0.last().unwrap().ticks(), 10);
-}
-#[test]
-fn merges_other_writers_and_preserves_a_damaged_or_incompatible_file() {
-    let dir = std::env::temp_dir().join(format!(
-        "wos-tas-{}-{}",
-        std::process::id(),
-        super::super::record::now()
-    ));
-    fs::create_dir(&dir).unwrap();
-    let file = dir.join("board.tas");
-    store::publish(garden(), &file, entry(1, 45)).unwrap();
-    store::publish(garden(), &file, entry(1, 40)).unwrap();
-    let lines = store::load(garden(), &file).unwrap().0;
-    assert_eq!(lines.len(), 2);
-    assert_eq!(*lines[0].frame, finish(40));
-    assert!(store::load(Map::named("surf_anubis").unwrap(), &file).is_err());
-    let mut data = fs::read(&file).unwrap();
-    data[12] ^= 1;
-    fs::write(&file, &data).unwrap();
-    assert!(store::publish(garden(), &file, entry(1, 37)).is_err());
-    assert_eq!(fs::read(&file).unwrap(), data);
-    fs::remove_dir_all(dir).unwrap();
 }

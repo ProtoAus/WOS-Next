@@ -22,6 +22,9 @@ impl Finder {
             self.observing() && self.frame.as_ref().is_some_and(|b| b.final_line()),
             self.speed(),
         );
+        if c.watch.tas {
+            c.watch.idle(self.paused);
+        }
     }
 
     pub(crate) fn transport(&mut self, command: &str) {
@@ -34,7 +37,7 @@ impl Finder {
             "close" => *self = Self::default(),
             "camera" => {
                 let next = self.camera.next();
-                // Play is reached explicitly from Tab. Cycling spectator
+                // Play is reached explicitly from SurfLab. Cycling spectator
                 // cameras shouldn't return the pointer to live movement.
                 self.set_camera(if next == Mode::Player {
                     Mode::Chase

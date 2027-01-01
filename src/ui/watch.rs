@@ -26,9 +26,8 @@ fn speed(v: f32) -> String {
 
 impl Ui {
     pub(super) fn watch(&mut self, c: &Console, g: &Game) {
-        // The pinned leaderboard owns the pointer and already has playback
-        // controls. Don't let an inactive second bar peek through it.
-        if c.board.pinned || (g.watch.is_none() && !c.watch.tas) {
+        // Hide the transport under menus or during uninterrupted guide playback.
+        if c.windowed() || c.watch.hidden || (g.watch.is_none() && !c.watch.tas) {
             return;
         }
         let l = c.watch_layout();

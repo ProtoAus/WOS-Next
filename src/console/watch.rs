@@ -116,6 +116,8 @@ pub struct Bar {
     /// A Finder line uses the same controls but has no playable snapshot.
     pub tas: bool,
     pub can_submit: bool,
+    last_input: Option<std::time::Instant>,
+    pub(crate) hidden: bool,
     /// The right button is held: the mouse turns the free camera.
     pub look: bool,
     pub hover: Hit,
@@ -136,6 +138,8 @@ impl Default for Bar {
             open: false,
             tas: false,
             can_submit: false,
+            last_input: None,
+            hidden: false,
             look: false,
             hover: Hit::None,
             pointed: None,
@@ -149,7 +153,21 @@ impl Default for Bar {
 }
 
 impl Bar {
+    fn wake(&mut self) {
+        self.last_input = Some(std::time::Instant::now());
+        self.hidden = false;
+    }
+    pub(crate) fn idle(&mut self, paused: bool) {
+        self.hidden = self.tas
+            && !paused
+            && !self.drag
+            && self.hover == Hit::None
+            && self
+                .last_input
+                .is_some_and(|t| t.elapsed().as_secs_f32() >= 2.7);
+    }
     pub(super) fn release(&mut self) {
+        self.wake();
         (self.look, self.drag) = (false, false);
         (self.hover, self.pointed) = (Hit::None, None);
     }
@@ -171,6 +189,7 @@ impl Console {
             self.release();
             self.watch.show(visible);
             self.watch.tas = visible;
+            self.watch.wake();
         }
         if visible {
             self.watch.speed = SPEEDS.iter().position(|&s| s == rate).unwrap_or(3);
@@ -196,6 +215,14 @@ impl Console {
     }
 
     pub(super) fn watch_event(&mut self, e: &Event, name: &str) {
+        let hidden = self.watch.hidden;
+        if matches!(e.kind, 2 | 5 | 6 | 8) {
+            self.watch.wake();
+        }
+        // A click that reveals a hidden transport must never submit a time.
+        if hidden && e.kind == 6 && e.key == 1 {
+            return;
+        }
         let send = |c: &mut Self, what: &str| c.actions.push_back(format!("viewer {what}"));
         match e.kind {
             2 | 3 => self.watch_key(e, name),
@@ -307,7 +334,8 @@ impl Console {
         ];
         // What means the same everywhere. Never what would start something in the
         // game underneath.
-        const SAME: [&str; 6] = [
+        const SAME: [&str; 7] = [
+            "surflab",
             "+showscores",
             "screenshot",
             "quit",

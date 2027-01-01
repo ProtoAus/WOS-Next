@@ -24,8 +24,10 @@ impl Ui {
                 let at = (f.cursor as usize).min(b.lead.len() - 1);
                 progress = f.cursor / b.lead.len() as f32;
                 let (col, phase) = if b.phase == Phase::Verified {
-                    let kind = if matches!(route, Target::Bonus(_)) {
-                        "Local"
+                    let kind = if f.public_replay {
+                        "WOS TAS"
+                    } else if matches!(route, Target::Bonus(_)) {
+                        "Bonus"
                     } else {
                         "Finish"
                     };
@@ -42,7 +44,7 @@ impl Ui {
                     col,
                     phase,
                     format!(
-                        "{}    {state}    {:.0} u/s    {}    Tab / controls",
+                        "{}    {state}    {:.0} u/s    {}",
                         f.camera.label(),
                         f.sample().map_or(0., |p| p.speed),
                         if at < b.zero {
@@ -57,18 +59,11 @@ impl Ui {
                 (
                     ICE,
                     "Searching".into(),
-                    format!(
-                        "{} paths   /   {} ticks     Tab  /  cancel",
-                        b.kept, b.steps
-                    ),
+                    format!("{} paths   /   {} ticks", b.kept, b.steps),
                 )
             }
         } else {
-            (
-                ICE,
-                "Preparing".into(),
-                "Reading the ramps...     Tab  /  cancel".into(),
-            )
+            (ICE, "Preparing".into(), "Reading the ramps...".into())
         };
         let scale = self.line_scale().min(1.35);
         let w = (376. * scale).min(self.screen[0] - 20.);
@@ -122,7 +117,7 @@ impl Ui {
             y + 21. * scale,
             15. * scale,
             INK,
-            &format!("Surf Finder    {}", route.label()),
+            &format!("SurfLab    {}", route.label()),
             false,
             false,
         );

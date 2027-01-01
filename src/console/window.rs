@@ -153,6 +153,9 @@ impl Console {
         if self.board.open {
             self.board.layout(rect);
         }
+        if self.lab.open {
+            self.lab.layout(rect);
+        }
     }
     fn place(&mut self, r: Rect) {
         let r = fit(r, self.screen());
@@ -194,7 +197,10 @@ impl Console {
         };
         let id = usize::from(self.visible);
         let buttons = [extra(r), hud(r)];
-        let buttons = match (self.visible || self.board.pinned, self.picker.open) {
+        let buttons = match (
+            self.visible || self.board.pinned || self.lab.open,
+            self.picker.open,
+        ) {
             (true, _) => &[][..],
             (_, true) => &buttons[..],
             _ => &buttons[..1],

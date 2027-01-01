@@ -13,6 +13,7 @@ mod browser;
 mod editor;
 mod inspector;
 mod keys;
+mod lab;
 mod lines;
 pub(crate) mod marks;
 mod panels;
@@ -83,6 +84,7 @@ pub struct Ui {
     picker: Cached<(u64, u8, window::Look)>,
     bindings: Cached<(u64, u8, window::Look)>,
     board: Cached<(u64, u8, window::Look)>,
+    lab: Cached<(u64, u64, u8, window::Look)>,
     timer: Cached<timer::Key>,
     save_window: Cached<saves::Key>,
     timer_text: String,
@@ -122,6 +124,7 @@ impl Ui {
             bindings: Default::default(),
             pads: Default::default(),
             board: Default::default(),
+            lab: Default::default(),
             timer: Default::default(),
             save_window: Default::default(),
             timer_text: String::with_capacity(64),
@@ -607,6 +610,12 @@ impl Ui {
                     |ui| &mut ui.bindings,
                     (c.bindings.revision, c.hover, look),
                     |ui| ui.key_bindings(&c.bindings, c.hover, look),
+                );
+            } else if c.lab.open {
+                self.cached(
+                    |ui| &mut ui.lab,
+                    (c.lab.revision, g.tas.revision, c.hover, look),
+                    |ui| ui.surf_lab(&c.lab, &g.tas, c.hover, look),
                 );
             } else if c.board.open && !c.visible && !c.picker.open {
                 self.leaderboard(c, look);

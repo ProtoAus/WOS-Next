@@ -303,7 +303,7 @@ impl Times {
 impl Game {
     /// After the saves of the map: a crash may have left one more.
     pub fn open_runs(&mut self, map: &str, disk: bool, c: &mut Console) {
-        self.tas.open(map, disk);
+        self.tas.open(map);
         self.record.open(map, disk);
         let r = &self.record;
         self.times.open(map, r.map_bytes, r.dir.clone());
@@ -319,14 +319,13 @@ impl Game {
 
     /// Before the map goes: until all is written, and what became of it.
     pub fn last_times(&mut self, c: &mut Console) -> bool {
-        self.tas.finish(c, &mut self.finder, true);
         self.record.writer.finish();
         self.new_times(c)
     }
     /// Once a frame: what the disk threads have finished. Whether a run with a
     /// time is on the disk since the last call.
     pub fn new_times(&mut self, c: &mut Console) -> bool {
-        self.tas.finish(c, &mut self.finder, false);
+        self.poll_tas(c);
         let mut kept = false;
         if let Some(loading) = &self.times.loading
             && let Ok(files) = loading.try_recv()

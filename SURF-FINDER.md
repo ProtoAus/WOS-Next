@@ -1,9 +1,18 @@
-# Surf Finder
+# SurfLab
 
-On a supported timed map, **tap Tab** or type `surfline menu` in the console.
-Choose **Main**, a **Stage** or a **Bonus** on the left. Click **Find line**
-or press **F**. Try `surfline 5` on Garden for a short example with several
-ramp transfers. You don't need a demo or an online account.
+On a supported timed map, press **F6** or type `surflab` in the console.
+`surfline menu` opens the same window. **Tab** is just the leaderboard.
+You can change the SurfLab shortcut in Key bindings.
+
+Choose **Main**, a **Stage** or a **Bonus** with the mouse or Up/Down.
+Choose a camera, then click **Find line** or press **Enter**. Try `surfline 5`
+on Garden for a short example with several ramp transfers. You don't need a
+demo or an online account. Reopen SurfLab to check progress or cancel.
+
+Below **Find line**, SurfLab shows up to three of the fastest public WOS TAS
+times for the selected route. **F5** refreshes them. Open **Tab → WOS TAS**
+for the full standings and replays. These times are separate from the line
+being tested; browsing them never posts a run.
 
 * **Main** starts at the beginning and tries to continue across actual stage
   transitions. The search is bounded, so on a long course you may see only
@@ -14,14 +23,15 @@ ramp transfers. You don't need a demo or an online account.
   are ramp entries. Cyan trails are candidates; red crosses show some of the
   alternatives the search discarded. The overlay is visible through walls.
 * A **green** line reached a finish and replayed from rest. Main and stage
-  finishes are checked with the recording checker. A **Local** bonus finish
+  finishes are checked with the recording checker. A bonus finish
   is replayed against the bonus timer, not certified as a recording. An
   **amber partial** line only got partway. No result is posted automatically.
 
 ## Watch or ride
 
-Tap Tab again. Click a camera button or press **C** in the pinned menu to
-cycle views. The result loops, with a rider animated from its movement.
+In SurfLab, click a camera or press **C** to cycle views. During playback,
+**F** switches spectator cameras without opening a menu. The result loops,
+with a rider animated from its movement.
 
 | Camera | What you see |
 |---|---|
@@ -33,33 +43,39 @@ cycle views. The result loops, with a rider animated from its movement.
 
 Watching doesn't pause your real timer. In the four spectator views your
 movement keys don't steer your player. **Practise** (P) explicitly leaves
-your current attempt for a new unranked drill. **Hide** (H) removes the line;
-**Cancel** stops a search. **Pause** (Space), **0.5x** (M) and **Replay** (R)
-affect the guide only. These shortcuts apply in the pinned menu, not in play.
+your current attempt for a new unranked drill. In SurfLab, **H** hides the
+line or cancels a search. **Esc** closes the panel without stopping the guide.
 Selecting a different route and starting a search replaces the old guide.
 Changing maps discards the guide and stops its worker.
 
-## Submit a local TAS
+## Post a public TAS
 
-After a verified main or stage finish, click **Submit TAS** in the viewer
-or on Tab, or use `surfline submit`. This saves the line you just watched
-under its own route. **Tab → TAS** (T) shows the fastest ten distinct lines
-on each route. Click a row or press Enter to replay it. Run-up before the
-start marker doesn't count. Partial lines and bonus previews can't be submitted.
+After a full **Main** or **Bonus** finish, choose **Post to WOS** in the viewer
+or SurfLab, or enter
+`surfline submit`. Sign in through Steam in the WOS window. If needed, first
+[link your account](https://proto.bar/ftesurf/board/link). The game attaches
+the sampled `.rec` for that run to the [WOS TAS form](https://play.proto.bar/tasup/).
+Check the account, then click **Upload and check** to submit. Your Steam name
+and a downloadable replay will be public if WOS publishes it. Close the window
+before confirming to cancel. WOS can also hold the submission for review or
+refuse it. No stage, partial line or downloaded replay can be submitted.
 
-The viewer shares the demo controls: drag the timeline to scrub, Space to
-pause, Up/Down for speed, F for cameras, R to replay and Esc to close. A TAS
-has no playable snapshot, so **Replay** and **Submit TAS** replace the save
-and takeover buttons. Use **Tab → Play** to return to your rider.
+**Tab → WOS TAS** (T) reads WOS's public standings for the selected Main or Bonus.
+Press F5 to refresh. Click a row or press Enter to watch its recording. Drag
+the timeline to scrub, Space to pause, Up/Down for speed, F for cameras, R to
+replay and Esc to close. TAS runs never enter Clean or Segmented times.
+Move the mouse to show the controls again. Use **SurfLab → Play** to return
+to your rider.
 
-TAS times are local to this computer, separate from Clean and Segmented.
-Nothing is uploaded. The game stores visual samples in `tas/<map>.tas`, not
-commands or a recording for the checker. `--factory` keeps them in memory
-until you leave the map.
+These actions use Python 3; the upload window also needs PyGObject and
+WebKitGTK 6 (`python-gobject` and `webkitgtk-6.0` on Arch). No cookies are
+saved by the game. `--offline` and `--factory` disable both reads and uploads.
+Old local `.tas` files are left alone and never imported or uploaded.
 
 ## Console examples
 
 ```text
+surflab
 surfline menu
 surfline main
 surfline 5

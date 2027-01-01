@@ -17,6 +17,26 @@ fn sent(c: &mut Console) -> Vec<String> {
 }
 
 #[test]
+fn idle_guide_controls_do_not_steal_the_first_click_or_hide_while_paused() {
+    use std::time::{Duration, Instant};
+    let mut c = Console::new("surf_test", false);
+    c.show_tas(true, 1.);
+    c.watch.can_submit = true;
+    c.watch.last_input = Some(Instant::now() - Duration::from_secs(5));
+    c.watch.idle(true);
+    assert!(!c.watch.hidden);
+    c.watch.idle(false);
+    assert!(c.watch.hidden);
+    let [x, y, w, h] = c.watch_layout().go;
+    button(&mut c, 6, 1, [x + w / 2., y + h / 2.]);
+    assert!(!c.watch.hidden && sent(&mut c).is_empty());
+    c.watch.idle(false);
+    assert!(!c.watch.hidden);
+    press(&mut c, 2, "F6");
+    assert_eq!(sent(&mut c), ["surfline menu"]);
+}
+
+#[test]
 fn keys_steer_the_replay_and_never_the_game_under_it() {
     let mut c = Console::new("surf_test", false);
     c.watch.show(true);

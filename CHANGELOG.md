@@ -4,9 +4,9 @@
 
 - **Surface sounds**: footsteps, jumps and hard landings now follow the floor material and water depth. Walls and ramps have distinct wood, metal and concrete sounds. Clips are preloaded and contact checks use the collision tree, not a scan of the map.
 
-- **Local TAS leaderboard**: choose **Submit TAS** after a checked Surf Finder finish. Tap Tab → **TAS** to replay your best lines. The TAS viewer now uses the demo timeline, speed and camera controls. Player times stay separate.
+- **[Public WOS TAS](SURF-FINDER.md#post-a-public-tas)**: use **Post to WOS** after a full Main or Bonus finish. Confirm on WOS with Steam. Tap Tab → **WOS TAS** for published runs and click a time to replay it with the demo controls. Player times stay separate.
 
-- **[Surf Finder](SURF-FINDER.md)**: tap Tab or enter `surfline menu` to try the main course, a stage or a bonus. Watch an animated rider, switch to the bot’s first-person view, or fly the camera yourself. Green means a replayed finish; amber means a partial route. **Play** returns to your rider; **Practise** starts a fresh unranked drill.
+- **[SurfLab](SURF-FINDER.md)**: press F6 or enter `surflab` to try the main course, a stage or a bonus. Tab stays focused on times. Playback controls hide when idle. Watch an animated rider, switch to the bot’s first-person view, or fly the camera yourself. Green means a replayed finish; amber means a partial route. **Play** returns to your rider; **Practise** starts a fresh unranked drill.
 
 - **Rider motion**: walking follows distance travelled, feet step through turns and adjust to uneven ground, and jumps ease into a taller surf stance. Duck to brace low. Normal jumps no longer end with a landing thump. Crash playback is interpolated and stays on the wreck through map-triggered resets until a fresh press.
 

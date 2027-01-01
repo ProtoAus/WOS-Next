@@ -57,11 +57,6 @@ impl Ui {
             };
             self.button(b.kinds[i], name, bg, fg);
         }
-        if let Some(r) = b.submit
-            && (b.tas || b.submission != crate::play::tas::Submission::Unavailable)
-        {
-            self.submit_button(r, b.submission, b.hover == Hit::Submit);
-        }
         let [left, top, ..] = b.list.rect;
         let right = left + width;
         // The hour only where the name keeps enough room.
@@ -84,7 +79,7 @@ impl Ui {
             b.names,
             SMALL,
             DIM,
-            if b.tas { "Local TAS" } else { "Player" },
+            if b.tas { "Steam name" } else { "Player" },
         );
         for (x, name) in names {
             self.align_right(x, b.names, SMALL, DIM, name);
@@ -124,59 +119,19 @@ impl Ui {
             }
         }
         self.bar(&b.list, b.hover == Hit::Rows);
-        if b.guide.stages > 0 {
-            let [x, y, w, h] = b.panel;
-            let buttons = b.guide_buttons();
-            let mut right = x + 12.;
-            for (r, hit, text) in &buttons {
-                let on = b.hover == *hit;
-                let primary = matches!(hit, Hit::Guide(0 | 2)) || b.guide.selected(*hit);
-                self.button(
-                    *r,
-                    text,
-                    if on {
-                        HOVER
-                    } else if primary {
-                        SELECTED
-                    } else {
-                        WELL
-                    },
-                    if primary || on { ICE } else { INK },
-                );
-                if r[1] + 45. >= y + h - 40. {
-                    right = r[0] + r[2] + 12.;
-                }
-            }
-            let tip = if !b.pinned {
-                "Tap Tab for Surf Finder controls."
-            } else if b.guide.shown.is_none() {
-                "Surf Finder    /    Pick a route, then F to find a line."
-            } else if b.guide.searching {
-                "Searching..."
-            } else {
-                "C   Camera"
-            };
-            if right < x + w - 72. {
-                self.clipped([right, y + h - 56.], SMALL, DIM, tip, x + w - right - 16.);
-            }
-        }
         let (tip, colour) = match (&b.note, b.lines.get(b.selected)) {
             (Some(note), _) => (note.as_str(), GOLD),
             _ if !b.pinned => ("Right-click for the pointer", DIM),
-            _ if b.hover == Hit::Submit => (
-                "Save the verified guide to Local TAS. Never submitted as a human time.",
-                ICE,
-            ),
             (_, Some(_)) if b.tas => (
-                "Local TAS   /   Click a line to replay   /   T for player times",
+                "WOS TAS   /   Click to replay   /   F5 refresh   /   T for player times",
                 ICE,
             ),
             _ if b.tas => (
-                "Find a verified line, then choose Submit TAS. Saved on this computer only.",
+                "Public WOS TAS   /   Main and Bonus courses only   /   F5 refresh",
                 DIM,
             ),
             (_, None) => (
-                "Left/Right stage   S clean or segmented   T local TAS   Esc closes",
+                "Left/Right stage   S clean or segmented   T public WOS TAS   Esc closes",
                 DIM,
             ),
             (_, Some(l)) if !l.playable => ("Only the time of this run was kept", DIM),

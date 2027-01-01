@@ -37,6 +37,7 @@ pub const ROWS: &[(&str, &str)] = &[
     ("Screenshot", "screenshot"),
     ("MENUS", ""),
     ("Map picker", "mapmenu"),
+    ("SurfLab", "surflab"),
     ("Key bindings", "keybinds"),
     ("Edit HUD", "hud_edit"),
     ("Quit game", "quit"),

@@ -1,268 +1,401 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The local tool-assisted leaderboard. Only the live worker's checked final
-//! line can be submitted. Saved visuals are never treated as human recordings,
-//! commands, personal bests, mission progress or evidence for a remote server.
-mod store;
+//! Public WOS TAS, not the player's times or the run inbox. A Steam sign-in
+//! and a separate confirmation on WOS are required to publish a Finder run.
+mod rec;
 #[cfg(test)]
 mod tests;
-use super::{
-    Game,
-    finder::{Finder, Target},
-};
+use super::{Game, finder::Target};
 use crate::console::Console;
 use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        mpsc::{self, Receiver},
-    },
+    collections::BTreeMap,
+    io::Write,
+    process::{Command, Stdio},
+    sync::mpsc::{self, Receiver, TryRecvError},
     thread,
+    time::{Duration, Instant},
 };
-use wosnext::{
-    Result, check,
-    commands::Map,
-    labfeed::{Batch, Phase},
-};
-
-pub type Leg = (usize, usize);
-
-#[derive(Clone)]
-pub struct Entry {
-    pub leg: Leg,
-    pub at: u64,
-    pub frame: Arc<Batch>,
-}
-impl Entry {
-    pub fn ticks(&self) -> usize {
-        self.frame.lead.len() - 1 - self.frame.zero
-    }
-    fn new(map: &Map, leg: Leg, at: u64, frame: Batch) -> Result<Self> {
-        let (track, n) = leg;
-        check(
-            track == 0 && (n == 0 || (map.stages > 1 && n <= map.stages as usize)),
-            "Not a supported TAS route.",
-        )?;
-        frame.validate()?;
-        check(
-            frame.phase == Phase::Verified
-                && frame.zero + 1 < frame.lead.len()
-                && frame.paths.is_empty()
-                && frame.pruned.is_empty(),
-            "Only complete verified lines can be submitted.",
-        )?;
-        Ok(Self {
-            leg,
-            at,
-            frame: Arc::new(frame),
-        })
-    }
-}
-
-const LIMIT: usize = 10;
-#[derive(Clone, Default)]
-struct List(Vec<Entry>);
-impl List {
-    fn insert(&mut self, line: Entry) -> Result<usize> {
-        let (leg, ticks) = (line.leg, line.ticks());
-        let rows = self.0.iter().filter(|e| e.leg == leg);
-        check(
-            !rows.clone().any(|e| {
-                e.ticks() == ticks
-                    && e.frame.lead == line.frame.lead
-                    && e.frame.zero == line.frame.zero
-            }),
-            "That TAS line is already on the board.",
-        )?;
-        let rank = rows.filter(|e| e.ticks() <= ticks).count() + 1;
-        check(rank <= LIMIT, "This line didn't beat the top ten.")?;
-        self.0.push(line);
-        self.0.sort_by_key(|e| (e.leg, e.ticks()));
-        if let Some((i, _)) = self
-            .0
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.leg == leg)
-            .nth(LIMIT)
-        {
-            self.0.remove(i);
-        }
-        Ok(rank)
-    }
-}
-
-type Response = std::result::Result<(List, Option<(Leg, usize)>), String>;
-#[derive(Default)]
-pub struct Board {
-    map: Option<&'static Map>,
-    path: Option<PathBuf>,
-    entries: List,
-    worker: Option<Receiver<Response>>,
-    pub revision: u64,
-    pub problem: bool,
-    writing: bool,
-}
-
-impl Board {
-    pub fn busy(&self) -> bool {
-        self.worker.is_some()
-    }
-    // Compare samples once on a new finish or list, never on the UI hot path.
-    pub(super) fn mark_saved(&self, finder: &mut Finder) {
-        if let (Some(target), Some(batch)) = (finder.target, finder.frame.as_ref())
-            && batch.phase == Phase::Verified
-        {
-            finder.saved = self
-                .rows(target.leg())
-                .any(|(_, entry)| entry.frame.zero == batch.zero && entry.frame.lead == batch.lead);
-        }
-    }
-    pub fn rows(&self, leg: Leg) -> impl Iterator<Item = (usize, &Entry)> {
-        self.entries
-            .0
-            .iter()
-            .enumerate()
-            .filter(move |(_, e)| e.leg == leg)
-    }
-    pub(super) fn open(&mut self, name: &str, disk: bool) {
-        let Some(map) = Map::named(name) else {
-            *self = Self::default();
-            return;
-        };
-        let path = disk.then(|| PathBuf::from("tas").join(format!("{}.tas", map.name)));
-        *self = Self {
-            map: Some(map),
-            path,
-            ..Self::default()
-        };
-        if let Some(path) = self.path.clone() {
-            self.problem = self
-                .start(move || Ok((store::load(map, &path)?, None)))
-                .is_err();
-        }
-    }
-    fn start(
-        &mut self,
-        f: impl FnOnce() -> Result<(List, Option<(Leg, usize)>)> + Send + 'static,
-    ) -> Result<()> {
-        let (tx, rx) = mpsc::sync_channel(1);
-        thread::Builder::new()
-            .name("tas-board".into())
-            .spawn(move || {
-                let _ = tx.send(f().map_err(|e| e.to_string()));
-            })?;
-        self.worker = Some(rx);
-        self.revision = self.revision.wrapping_add(1);
-        Ok(())
-    }
-    pub(super) fn finish(&mut self, c: &mut Console, finder: &mut Finder, wait: bool) {
-        let Some(rx) = &self.worker else {
-            return;
-        };
-        let answer = if wait {
-            rx.recv().ok()
-        } else {
-            match rx.try_recv() {
-                Ok(done) => Some(done),
-                Err(mpsc::TryRecvError::Empty) => return,
-                Err(mpsc::TryRecvError::Disconnected) => None,
-            }
-        };
-        self.worker = None;
-        self.revision = self.revision.wrapping_add(1);
-        let writing = std::mem::take(&mut self.writing);
-        let text = match answer.unwrap_or_else(|| Err("TAS board worker stopped.".into())) {
-            Ok((entries, posted)) => {
-                self.problem = false;
-                self.entries = entries;
-                self.mark_saved(finder);
-                let Some((leg, rank)) = posted else {
-                    return;
-                };
-                if c.board.open {
-                    c.board.tas_result(leg, rank);
-                }
-                let where_to = if self.path.is_some() {
-                    "Local TAS"
-                } else {
-                    "Session TAS"
-                };
-                format!(
-                    "{where_to}  /  {}  /  ranked #{rank}",
-                    crate::console::board::leg_name(leg)
-                )
-            }
-            Err(e) => {
-                self.problem |= !writing;
-                format!("TAS: {e}")
-            }
-        };
-        c.log(&text);
-        c.board_note(&text);
-    }
-}
+use wosnext::{Result, check, commands::Map, labfeed::Batch};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Submission {
     #[default]
     Unavailable,
     Ready,
-    Saving,
-    Saved,
+    Uploading,
+    Published,
+    Pending,
+}
+
+pub struct Entry {
+    pub id: usize,
+    pub player: String,
+    pub ticks: usize,
+    pub at: u64,
+}
+
+enum Request {
+    Board(usize),
+    Watch(usize, usize),
+    Upload(Vec<u8>),
+}
+enum Reply {
+    Rows(Vec<Entry>),
+    Watch(Batch),
+    Upload(Submission, usize),
+}
+type Answer = std::result::Result<Reply, String>;
+struct Job {
+    track: usize,
+    rx: Receiver<Answer>,
+    kind: Kind,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Board(usize),
+    Watch,
+    Upload,
+}
+
+type Leg = (usize, usize);
+struct Page {
+    when: Instant,
+    // Distinguish an empty board from a failed read (retry with F5).
+    rows: Option<Vec<Entry>>,
+}
+
+#[derive(Default)]
+pub struct Board {
+    map: Option<String>,
+    pub(crate) allowed: bool,
+    pages: BTreeMap<Leg, Page>,
+    job: Option<Job>,
+    // Only the exact live finish that was attached can receive a receipt.
+    attached: Option<Batch>,
+    pub revision: u64,
+}
+
+fn parse(text: &str) -> Result<Vec<Entry>> {
+    let mut rows = vec![];
+    let mut previous = 0;
+    for line in text.lines() {
+        let mut fields = line.splitn(4, '\t');
+        let mut next = || fields.next().ok_or("Incomplete WOS response.");
+        let id = next()?.parse()?;
+        let ticks = next()?.parse()?;
+        let at = next()?.parse()?;
+        let player = next()?.to_owned();
+        check(
+            id > 0
+                && ticks >= previous
+                && (1..=100_000).contains(&ticks)
+                && !player.is_empty()
+                && player.len() <= 256
+                && !player.chars().any(char::is_control)
+                && rows.len() < 100,
+            "Invalid WOS board.",
+        )?;
+        rows.push(Entry {
+            id,
+            player,
+            ticks,
+            at,
+        });
+        previous = ticks;
+    }
+    Ok(rows)
+}
+fn verdict(text: &str) -> Result<Reply> {
+    let (state, id) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
+    let status = match state {
+        "shown" => Submission::Published,
+        "held" => Submission::Pending,
+        "cancelled" => return Err("Upload cancelled.".into()),
+        "refused" => {
+            return Err("WOS did not accept this run. See the upload window for details.".into());
+        }
+        "unknown" => return Err("Result unknown. Check your WOS uploads before retrying.".into()),
+        _ => return Err("Could not open the WOS submission page.".into()),
+    };
+    let id = id.parse()?;
+    check(id > 0, "Missing WOS run ID.")?;
+    Ok(Reply::Upload(status, id))
+}
+
+fn request(map: &str, track: usize, op: Request) -> Result<Reply> {
+    let mut cmd = Command::new("/usr/bin/python3");
+    cmd.args(["-I", "-B", "-c", include_str!("tas/web.py")])
+        .arg(match op {
+            Request::Board(_) => "board",
+            Request::Watch(..) => "watch",
+            Request::Upload(_) => "upload",
+        })
+        .arg(map)
+        .arg(track.to_string());
+    if let Request::Board(stage) = op {
+        cmd.arg(stage.to_string());
+    }
+    if let Request::Watch(id, _) = op {
+        cmd.arg(id.to_string());
+    }
+    let upload = matches!(op, Request::Upload(_));
+    let mut child = cmd
+        .stdin(if upload {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| "Python 3 is needed for WOS TAS.")?;
+    if let Request::Upload(data) = &op {
+        let sent = child.stdin.take().unwrap().write_all(data);
+        if sent.is_err() {
+            let _ = child.wait();
+            return Err("Could not attach this TAS.".into());
+        }
+    }
+    let output = child.wait_with_output()?;
+    check(
+        output.status.success(),
+        if upload {
+            "WOS upload needs Python 3, PyGObject and WebKitGTK 6."
+        } else {
+            "WOS TAS request failed. Try again later."
+        },
+    )?;
+    match op {
+        Request::Board(_) => Ok(Reply::Rows(parse(std::str::from_utf8(&output.stdout)?)?)),
+        Request::Watch(_, ticks) => Ok(Reply::Watch(rec::decode(
+            &output.stdout,
+            map,
+            track,
+            ticks,
+        )?)),
+        Request::Upload(_) => verdict(std::str::from_utf8(&output.stdout)?),
+    }
+}
+impl Board {
+    pub(super) fn open(&mut self, name: &str) {
+        *self = Self {
+            // Public times aren't limited to the smaller list of maps the
+            // local search worker supports. Never send paths or arbitrary text.
+            map: ((1..=64).contains(&name.len())
+                && !name.starts_with('-')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+            .then(|| name.to_ascii_lowercase()),
+            ..Default::default()
+        };
+    }
+    pub fn rows(&self, leg: Leg) -> &[Entry] {
+        self.pages
+            .get(&leg)
+            .and_then(|p| p.rows.as_deref())
+            .unwrap_or_default()
+    }
+    pub fn empty(&self, leg: Leg) -> &'static str {
+        if !self.allowed {
+            "WOS TAS is offline."
+        } else if self.map.is_none() {
+            "Unsupported TAS course."
+        } else {
+            match self.pages.get(&leg) {
+                None => "Loading WOS TAS...",
+                Some(page) if page.rows.is_some() => "No public TAS times yet.",
+                Some(_) if leg.1 != 0 => "WOS stage times unavailable. F5 to retry.",
+                Some(_) => "WOS TAS unavailable. F5 to retry.",
+            }
+        }
+    }
+    // A deliberate replay or upload can supersede a background read, never
+    // another player action. Replacing its receiver discards a late page.
+    fn action(&self) -> Option<Kind> {
+        self.job
+            .as_ref()
+            .map(|j| j.kind)
+            .filter(|k| !matches!(k, Kind::Board(_)))
+    }
+    fn start(&mut self, track: usize, op: Request) -> Result<()> {
+        let map = self.map.clone().ok_or("Unsupported TAS course.")?;
+        check(self.allowed, "WOS TAS is offline.")?;
+        check(self.action().is_none(), "Wait for the WOS TAS request.")?;
+        let kind = match op {
+            Request::Board(stage) => Kind::Board(stage),
+            Request::Watch(..) => Kind::Watch,
+            Request::Upload(_) => Kind::Upload,
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("wos-tas".into())
+            .spawn(move || {
+                let _ = tx.send(request(&map, track, op).map_err(|e| e.to_string()));
+            })?;
+        self.job = Some(Job { track, rx, kind });
+        self.revision = self.revision.wrapping_add(1);
+        Ok(())
+    }
+    pub(super) fn refresh(&mut self) {
+        if self.job.is_none() {
+            self.pages.clear();
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+    fn selected(c: &Console) -> Option<usize> {
+        let b = &c.board;
+        let leg = b.legs.get(b.leg)?.leg;
+        (b.tas && b.pinned && leg.1 == 0).then_some(leg.0)
+    }
+    // A preview is not permission to play a replay. Only Tab owns selected().
+    fn requested(c: &Console) -> Option<Leg> {
+        Self::selected(c)
+            .map(|track| (track, 0))
+            .or_else(|| c.lab.tas_leg())
+    }
+    fn fetch(&mut self, c: &Console) {
+        if self.allowed
+            && self.map.is_some()
+            && self.job.is_none()
+            && let Some(leg) = Self::requested(c)
+            && self
+                .pages
+                .get(&leg)
+                .is_none_or(|p| p.rows.is_some() && p.when.elapsed() >= Duration::from_secs(60))
+            && self.start(leg.0, Request::Board(leg.1)).is_err()
+        {
+            self.store(leg, None);
+        }
+    }
+    fn store(&mut self, leg: Leg, rows: Option<Vec<Entry>>) {
+        self.pages.insert(
+            leg,
+            Page {
+                when: Instant::now(),
+                rows,
+            },
+        );
+        self.revision = self.revision.wrapping_add(1);
+    }
 }
 
 impl Game {
     pub fn submission(&self) -> Submission {
-        if self.tas.writing {
-            Submission::Saving
-        } else if self.finder.saved {
-            Submission::Saved
-        } else if self.finder.can_submit() && self.tas.map.is_some() && !self.tas.busy() {
-            Submission::Ready
-        } else {
-            Submission::Unavailable
+        if !self.tas.allowed || self.tas.map.is_none() || !self.finder.can_submit() {
+            return Submission::Unavailable;
         }
+        if let Some(receipt) = self.finder.receipt {
+            return receipt;
+        }
+        if let Some(kind) = self.tas.action() {
+            return if kind == Kind::Upload {
+                Submission::Uploading
+            } else {
+                Submission::Unavailable
+            };
+        }
+        Submission::Ready
     }
     pub(super) fn submit_tas(&mut self, c: &mut Console) -> Result<()> {
-        let board = &mut self.tas;
-        let map = board.map.ok_or("Unsupported TAS map.")?;
+        check(self.tas.allowed, "WOS TAS is offline.")?;
         check(
-            map.name.eq_ignore_ascii_case(&c.level) && !board.busy(),
-            "Wait for the TAS board.",
+            self.tas.action().is_none(),
+            "Wait for the current WOS request.",
         )?;
         check(
-            self.finder.can_submit(),
-            "Find a verified main or stage first.",
+            self.finder.receipt.is_none(),
+            "WOS has already received this TAS.",
         )?;
-        let leg = self.finder.target.ok_or("No route selected.")?.leg();
-        let line = self.finder.frame.as_ref().ok_or("No line selected.")?;
-        let line = Entry::new(map, leg, super::record::now(), line.clone())?;
-        if let Some(path) = board.path.clone() {
-            board.start(move || {
-                let (list, rank) = store::publish(map, &path, line)?;
-                Ok((list, Some((leg, rank))))
-            })?;
-        } else {
-            let mut updated = board.entries.clone();
-            board.start(move || {
-                let rank = updated.insert(line)?;
-                Ok((updated, Some((leg, rank))))
-            })?;
-        }
-        self.tas.writing = true;
-        c.board_note("Saving to the TAS leaderboard...");
+        check(
+            self.submission() == Submission::Ready,
+            "WOS accepts finished Main and Bonus runs only.",
+        )?;
+        let map = Map::named(&c.level).ok_or("Unsupported TAS course.")?;
+        check(
+            self.tas.map.as_deref() == Some(map.name),
+            "TAS map changed.",
+        )?;
+        let track = self.finder.target.ok_or("No course.")?.leg().0;
+        let frame = self.finder.frame.as_ref().ok_or("No line selected.")?;
+        let body = rec::encode(map.name, track, frame)?;
+        self.tas.start(track, Request::Upload(body))?;
+        self.tas.attached = Some(frame.clone());
+        c.board_note("Confirm the public upload in the WOS window.");
         Ok(())
     }
-    pub(super) fn watch_tas(&mut self, c: &mut Console, index: usize) {
-        let Some(e) = self.tas.entries.0.get(index) else {
+    pub(super) fn watch_tas(&mut self, c: &mut Console, id: usize) {
+        let Some(track) = Board::selected(c) else {
             return;
         };
-        let target = if e.leg.1 == 0 {
-            Target::Main
-        } else {
-            Target::Stage(e.leg.1)
+        let Some(entry) = self.tas.rows((track, 0)).iter().find(|r| r.id == id) else {
+            return;
         };
-        self.finder.show_line(target, (*e.frame).clone());
-        self.finder.saved = true;
-        c.board_done();
+        match self.tas.start(track, Request::Watch(id, entry.ticks)) {
+            Ok(()) => c.board_note("Loading public TAS replay..."),
+            Err(e) => c.board_note(&e.to_string()),
+        }
+    }
+    pub(super) fn poll_tas(&mut self, c: &mut Console) {
+        let Some(job) = &self.tas.job else {
+            if !self.quit {
+                self.tas.fetch(c);
+            }
+            return;
+        };
+        let result = match job.rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(_) => Err("WOS TAS worker stopped.".into()),
+        };
+        let Job { track, kind, .. } = self.tas.job.take().unwrap();
+        if let Kind::Board(stage) = kind {
+            let rows = match result {
+                Ok(Reply::Rows(rows)) => Some(rows),
+                _ => None,
+            };
+            self.tas.store((track, stage), rows);
+            return;
+        }
+        self.tas.revision = self.tas.revision.wrapping_add(1);
+        let attached = self.tas.attached.take();
+        let message = match result {
+            Ok(Reply::Rows(_)) => return,
+            Ok(Reply::Watch(frame)) => {
+                if !self.quit && Board::selected(c) == Some(track) {
+                    self.close_watch();
+                    self.finder.show_line(
+                        if track == 0 {
+                            Target::Main
+                        } else {
+                            Target::Bonus(track)
+                        },
+                        frame,
+                    );
+                    self.finder.public_replay = true;
+                    c.board_done();
+                }
+                return;
+            }
+            Ok(Reply::Upload(state, id)) => {
+                self.tas.refresh();
+                if self.finder.can_submit()
+                    && self.finder.target.is_some_and(|t| t.leg() == (track, 0))
+                    && self.finder.frame == attached
+                {
+                    self.finder.receipt = Some(state);
+                }
+                if c.board.open {
+                    c.board.tas_result((track, 0));
+                }
+                if state == Submission::Pending {
+                    format!("WOS TAS #{id} received. Waiting for review.")
+                } else {
+                    format!("WOS TAS #{id} published.")
+                }
+            }
+            Err(e) => format!("TAS: {e}"),
+        };
+        c.log(&message);
+        c.board_note(&message);
     }
 }

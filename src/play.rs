@@ -428,8 +428,9 @@ impl Game {
             let a = xyz.as_deref().unwrap_or_default();
             let good = a.iter().all(|x| x.abs() < 1e6);
             // What moves the player belongs to the game, not to a replay.
-            const STAYS: [&str; 12] = [
+            const STAYS: [&str; 13] = [
                 "surfline",
+                "refresh_tas",
                 "watch",
                 "demoline",
                 "viewer",
@@ -470,13 +471,17 @@ impl Game {
                     }
                 }
                 "surfline" if args == "submit" => {
-                    if c.watch.tas && !c.board.open && self.finder.can_submit() {
-                        c.finder_menu();
+                    if !c.board.open && self.finder.can_submit() {
+                        c.show_scores(true, true);
                     }
                     if let Err(e) = self.submit_tas(c) {
                         c.log(&format!("TAS: {e}"));
                         c.board_note(&e.to_string());
                     }
+                }
+                "refresh_tas" => {
+                    self.tas.refresh();
+                    c.board.note = None;
                 }
                 "watch_tas" => {
                     if let Ok(index) = args.parse() {
@@ -484,6 +489,17 @@ impl Game {
                     }
                 }
                 "surfline" => self.find_line(c, args),
+                "lab_find" => {
+                    if let Some((route, mode)) = args.split_once(' ') {
+                        self.find_line(c, route);
+                        if self.finder.active()
+                            && let Some(view) =
+                                finder::Mode::ALL.into_iter().find(|m| m.id() == mode)
+                        {
+                            self.finder.set_camera(view);
+                        }
+                    }
+                }
                 "guide_practice" => {
                     if let Some(target) = self.finder.target
                         && let Some(course) = self.course.as_mut()

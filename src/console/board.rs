@@ -2,7 +2,6 @@
 //! The times of this map, on the key of +showscores. Held, it is only a look
 //! and the mouse stays with the game. A short press, or a right click while it
 //! is held, keeps it open with the pointer. A page of the menus' window.
-mod guide;
 mod tas;
 use super::{
     Console,
@@ -11,7 +10,7 @@ use super::{
 };
 use crate::{
     course::Kind,
-    play::{Game, board::Row, saves::clock, tas::Submission},
+    play::{Game, board::Row, saves::clock},
     video::Event,
 };
 use std::time::{Duration, Instant};
@@ -23,14 +22,13 @@ const FOOTER: f32 = 40.;
 const ROW: f32 = 26.;
 /// Width of the list of stages.
 const SIDE: f32 = 176.;
-pub const KINDS: [&str; 3] = ["Clean", "Segmented", "TAS"];
+pub const KINDS: [&str; 3] = ["Clean", "Segmented", "WOS TAS"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Hit {
     Close,
     Kind(usize),
-    Guide(usize),
-    Submit,
+    Refresh,
     Leg(usize),
     Row(usize),
     /// An entry of a row's menu.
@@ -161,8 +159,6 @@ pub struct Board {
     pub panel: Rect,
     pub kinds: [Rect; 3],
     pub tas: bool,
-    pub submit: Option<Rect>,
-    pub submission: Submission,
     pub side: List,
     pub list: List,
     /// The line with the column names.
@@ -177,7 +173,6 @@ pub struct Board {
     pub(super) drag: Option<(Hit, f32)>,
     /// Why the last click did nothing.
     pub note: Option<String>,
-    pub guide: guide::Guide,
     /// Still reading the folder, or no courses here at all.
     pub empty: &'static str,
     /// So many lines are shown in the world.
@@ -253,19 +248,16 @@ impl Board {
         self.panel = panel;
         let (left, right) = (x + INSET, x + w - INSET);
         let top = y + HEAD;
-        let bottom = y + h - FOOTER - self.guide.height();
+        let bottom = y + h - FOOTER;
         self.side
             .place([left, top, SIDE - 14., (bottom - top).max(1.)]);
         let from = left + SIDE + 8.;
-        let width = ((right - from - 206.) * 0.5).clamp(83., 104.);
+        let width = ((right - from - 12.) / 3.).min(104.);
         self.kinds = [
             [from, top, width, 30.],
             [from + width + 6., top, width, 30.],
-            [from + 2. * width + 12., top, 61., 30.],
+            [from + 2. * width + 12., top, width, 30.],
         ];
-        let start = from + 2. * width + 80.;
-        self.submit =
-            (right - start >= 68.).then_some([start, top, (right - start).min(127.), 30.]);
         self.names = top + 52.;
         let rows = top + 60.;
         self.list
@@ -343,6 +335,9 @@ impl Board {
     fn pick_kind(&mut self, i: usize) {
         self.segmented = i == 1;
         self.tas = i == 2;
+        if self.tas && self.legs.get(self.leg).is_some_and(|l| l.leg.1 != 0) {
+            self.pick_leg(0);
+        }
         self.seen = None;
         self.menu = None;
         self.touch();
@@ -358,16 +353,6 @@ impl Board {
         }
         if inside(close(self.panel)) {
             return Hit::Close;
-        }
-        if let Some((_, hit, _)) = self
-            .guide_buttons()
-            .into_iter()
-            .find(|(r, _, _)| inside(*r))
-        {
-            return hit;
-        }
-        if self.submission == Submission::Ready && self.submit.is_some_and(inside) {
-            return Hit::Submit;
         }
         if let Some(i) = self.kinds.iter().position(|&r| inside(r)) {
             return Hit::Kind(i);
@@ -421,9 +406,7 @@ impl Board {
                 "right" => self.pick_leg(self.leg + 1),
                 "s" if e.clicks == 0 => self.pick_kind(usize::from(!self.segmented && !self.tas)),
                 "t" if e.clicks == 0 => self.pick_kind(if self.tas { 0 } else { 2 }),
-                _ if e.clicks == 0 && self.guide_key(key) != Hit::None => {
-                    done = self.guide_key(key)
-                }
+                "f5" if self.tas && e.clicks == 0 => done = Hit::Refresh,
                 "return" | "enter" | "keypadenter" if e.clicks == 0 => {
                     done = Hit::Row(self.selected);
                 }
@@ -518,8 +501,8 @@ impl Board {
             let now = g
                 .finder
                 .target
-                .filter(|_| self.tas)
-                .map_or(now, |t| t.leg());
+                .filter(|t| self.tas && t.leg().1 == 0)
+                .map_or(if self.tas { (track, 0) } else { now }, |t| t.leg());
             if let Some(i) = self.legs.iter().position(|l| l.leg == now)
                 && i != self.leg
             {
@@ -528,11 +511,6 @@ impl Board {
             self.side.show(self.leg);
         }
         let lines = &g.demolines;
-        let submission = g.submission();
-        if self.submission != submission {
-            self.submission = submission;
-            self.touch();
-        }
         let key = (
             g.times.revision,
             lines.revision,
@@ -599,7 +577,10 @@ impl Board {
 
 impl Console {
     /// The key of +showscores went down or up.
-    pub(super) fn show_scores(&mut self, down: bool, typed: bool) {
+    pub(crate) fn show_scores(&mut self, down: bool, typed: bool) {
+        if down && self.lab.open {
+            self.lab_close();
+        }
         let b = &mut self.board;
         if !down {
             // Let go: a short press keeps it.
@@ -672,6 +653,7 @@ impl Console {
         // The rest of the keys that mean the same everywhere.
         if e.kind == 2 && e.clicks == 0 {
             match bound.map(String::as_str) {
+                Some("surflab") => return self.actions.push_back("surfline menu".into()),
                 Some("quit") => return self.actions.push_back("quit".into()),
                 Some("screenshot") => return self.actions.push_back("screenshot".into()),
                 _ => {}
@@ -698,8 +680,7 @@ impl Console {
             (hit, _) => hit,
         };
         match hit {
-            Hit::Guide(i) => self.guide_action(i),
-            Hit::Submit => self.actions.push_back("surfline submit".into()),
+            Hit::Refresh => self.actions.push_back("refresh_tas".into()),
             Hit::Close => {
                 self.board.close();
                 self.release();
@@ -715,8 +696,8 @@ impl Console {
                     return;
                 };
                 let row = match l.replay {
-                    Replay::Tas(index) => {
-                        return self.actions.push_back(format!("watch_tas {index}"));
+                    Replay::Tas(id) => {
+                        return self.actions.push_back(format!("watch_tas {id}"));
                     }
                     Replay::Player(row) => row,
                 };

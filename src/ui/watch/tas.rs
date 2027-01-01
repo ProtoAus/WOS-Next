@@ -14,10 +14,12 @@ use wosnext::labfeed::Phase;
 impl Ui {
     pub(in crate::ui) fn submit_button(&mut self, r: Rect, status: Submission, hover: bool) {
         let label = match status {
-            Submission::Saving => "Saving...",
-            Submission::Saved => "Saved",
-            _ if r[2] < 100. => "Submit",
-            _ => "Submit TAS",
+            Submission::Uploading => "WOS...",
+            Submission::Published => "Public",
+            Submission::Pending => "Review",
+            Submission::Unavailable => return,
+            Submission::Ready if r[2] < 110. => "WOS...",
+            Submission::Ready => "Post to WOS",
         };
         let (bg, fg) = if status == Submission::Ready {
             (if hover { ICE } else { MINT }, WELL)
@@ -37,12 +39,12 @@ impl Ui {
         let cursor = f.cursor.min(end);
         let zero = b.zero as f32;
         let time = |at: f32| f64::from((at - zero).max(0.)) * STEP.as_secs_f64();
-        let (status, colour) = if matches!(target, Target::Bonus(_)) {
-            ("Preview", GOLD)
-        } else if b.phase != Phase::Verified {
+        let (status, colour) = if b.phase != Phase::Verified {
             ("Partial", GOLD)
-        } else if f.saved {
-            ("Saved TAS", GREEN)
+        } else if f.public_replay {
+            ("WOS TAS", GREEN)
+        } else if matches!(target, Target::Bonus(_)) {
+            ("Bonus TAS", GREEN)
         } else {
             ("Verified TAS", GREEN)
         };
@@ -78,16 +80,15 @@ impl Ui {
             clock(time(p * end))
         } else if c.watch.hover == Hit::Go {
             match g.submission() {
-                Submission::Ready => "Rank this line locally, separate from player times",
-                Submission::Saved => "Saved on this computer. Open Tab > TAS to replay it.",
-                Submission::Saving => "Saving to the local TAS board...",
-                Submission::Unavailable => {
-                    "Only verified main and stage finishes can be submitted."
-                }
+                Submission::Ready => "Public WOS TAS. Sign in with Steam and confirm on WOS.",
+                Submission::Published => "Published on WOS. Open Tab > TAS to see public times.",
+                Submission::Pending => "WOS received this run. Waiting for review.",
+                Submission::Uploading => "Confirm your public upload in the WOS window.",
+                Submission::Unavailable => "WOS ranks full Main and Bonus runs only.",
             }
             .into()
         } else if f.camera == crate::play::finder::Mode::Free {
-            "Hold right mouse to fly   /   F camera   /   Tab routes".into()
+            "Hold right mouse to fly   /   F camera   /   Esc closes".into()
         } else {
             "Space pause     F camera     Tab leaderboard     Esc close".into()
         };

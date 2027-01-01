@@ -67,10 +67,10 @@ impl Target {
 
 #[derive(Default)]
 pub struct Finder {
-    // Set only when a live worker exits successfully. Replaying a stored
-    // visual never grants permission to submit it again.
+    // Only the live worker can originate a submission, never a WOS download.
     fresh_finish: bool,
-    pub saved: bool,
+    pub public_replay: bool,
+    pub(super) receipt: Option<super::tas::Submission>,
     job: Option<job::Job>,
     pub target: Option<Target>,
     pub frame: Option<Batch>,
@@ -92,12 +92,12 @@ impl Finder {
     }
     pub fn can_submit(&self) -> bool {
         self.fresh_finish
-            && !self.saved
+            && !self.public_replay
             && self
                 .frame
                 .as_ref()
                 .is_some_and(|b| b.phase == Phase::Verified)
-            && matches!(self.target, Some(Target::Main | Target::Stage(_)))
+            && matches!(self.target, Some(Target::Main | Target::Bonus(_)))
     }
     pub fn show_line(&mut self, target: Target, batch: Batch) {
         *self = Self {
@@ -151,12 +151,12 @@ impl Finder {
                 let ticks = frame.lead.len() - frame.zero - 1;
                 message = Some(if frame.phase == Phase::Verified {
                     let kind = if matches!(target, Target::Bonus(_)) {
-                        "local bonus replay"
+                        "replayed bonus finish"
                     } else {
                         "verified finish"
                     };
                     format!(
-                        "{}: {kind}, {:.3} s. Tab > Practise to ride it.",
+                        "{}: {kind}, {:.3} s. Open SurfLab to practise.",
                         target.label(),
                         ticks as f64 * 0.015
                     )
@@ -196,7 +196,7 @@ impl Game {
                 Map::named(&c.level).is_some() && self.course.is_some(),
                 "Surf Finder needs a supported timed map.",
             )?;
-            c.finder_menu();
+            c.finder_menu(self);
             return Ok(());
         }
         if arg.starts_with("camera ")
@@ -240,7 +240,7 @@ impl Game {
             Err(e) => {
                 let text = format!("Surf Finder: {e}");
                 c.log(&text);
-                c.board_note(&text);
+                c.lab.message(&text);
                 self.saves.news(&text, true);
             }
             Ok(()) => {
@@ -250,12 +250,14 @@ impl Game {
                 let text = match self.finder.target {
                     None => "Guide hidden.".into(),
                     Some(target) if self.finder.searching() => {
-                        format!("Searching {} from rest. Tab for cameras.", target.label())
+                        format!(
+                            "Searching {} from rest. Open SurfLab for cameras.",
+                            target.label()
+                        )
                     }
                     _ => "Guide playback updated.".into(),
                 };
                 c.log(&format!("Surf Finder: {text}"));
-                c.board_note(&text);
             }
         }
     }
@@ -283,18 +285,15 @@ impl Game {
         }
         let (text, error) = match result {
             Ok(None) => return,
-            Ok(Some(text)) => {
-                self.tas.mark_saved(&mut self.finder);
-                (text, false)
-            }
+            Ok(Some(text)) => (text, false),
             Err(e) => {
                 self.finder = Finder::default();
                 (e.to_string(), true)
             }
         };
         c.log(&format!("Surf Finder: {text}"));
-        c.board_note(&text);
         if error {
+            c.lab.message(&text);
             self.saves.news(&text, true);
         }
     }
