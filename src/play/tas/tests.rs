@@ -124,6 +124,20 @@ fn rows_require_a_positive_id_and_bounded_ordered_course_times() {
     }
 }
 #[test]
+#[ignore = "public WOS TAS read only: listed run and visual samples"]
+fn live_public_line_samples() {
+    let map = "surf_sandtrap2";
+    for leg in [(0, 0), (1, 0)] {
+        let Reply::Rows(rows) = request(map, leg, Request::Board).unwrap() else {
+            panic!()
+        };
+        let first = &rows[0];
+        let batch = public_run(map, leg, first.id, first.ticks).unwrap();
+        assert_eq!(batch.lead.len(), first.ticks + 1);
+    }
+}
+
+#[test]
 fn preview_is_read_only_and_never_borrows_another_routes_times() {
     let mut c = Console::new("surf_garden", false);
     c.lab.routes = vec![Target::Main, Target::Stage(5), Target::Bonus(3)];

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Public WOS TAS, not the player's times or the run inbox. A Steam sign-in
 //! and a separate confirmation on WOS are required to publish a Finder run.
-mod rec;
+pub(super) mod rec;
 #[cfg(test)]
 mod tests;
 use super::{Game, finder::Target};
@@ -171,6 +171,13 @@ fn request(map: &str, leg: Leg, op: Request) -> Result<Reply> {
         Request::Upload(_) => verdict(std::str::from_utf8(&output.stdout)?),
     }
 }
+pub(super) fn public_run(map: &str, leg: Leg, id: usize, ticks: usize) -> Result<Batch> {
+    let Reply::Watch(batch) = request(map, leg, Request::Watch(id, ticks))? else {
+        return Err("No WOS TAS recording.".into());
+    };
+    Ok(batch)
+}
+
 impl Board {
     pub(super) fn open(&mut self, name: &str) {
         *self = Self {

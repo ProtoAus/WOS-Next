@@ -165,11 +165,16 @@ impl Ui {
         }
         self.bar(&b.list, b.hover == Hit::Rows);
         let (tip, colour) = match (&b.note, b.lines.get(b.selected)) {
-            _ if ranked => (b.summary.as_str(), ICE),
             (Some(note), _) => (note.as_str(), GOLD),
+            _ if ranked
+                && matches!(b.hover, Hit::Row(i) if b.lines.get(i).is_some_and(|l| l.recording.is_some())) =>
+            {
+                ("Right-click for demoline   /   F5 refresh", ICE)
+            }
+            _ if ranked => (b.summary.as_str(), ICE),
             _ if !b.pinned => ("Right-click for the pointer", DIM),
             (_, Some(_)) if b.tas => (
-                "WOS TAS   /   Click to replay   /   F5 refresh   /   T for player times",
+                "Click to replay   /   Right-click for demoline   /   F5 refresh",
                 ICE,
             ),
             _ if b.tas => (

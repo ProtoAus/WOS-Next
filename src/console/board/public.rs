@@ -73,7 +73,7 @@ impl Console {
         };
         if !front && !g.quit {
             let manual = std::mem::take(&mut b.refresh);
-            let inspect = opening || b.ranked_seen.is_none_or(|(i, _, _)| i != b.leg);
+            let inspect = opening || b.ranked_seen.is_none_or(|(i, ..)| i != b.leg);
             let refresh = showing
                 && (manual
                     || (inspect
@@ -127,7 +127,12 @@ fn time(ms: u64) -> String {
 impl Board {
     fn sync_ranked(&mut self, g: &Game, browser: &Browser, leg: (usize, usize)) {
         let page = browser.ranked_page(&self.map_id, leg);
-        let key = (self.leg, g.times.revision, page.map(|(at, _)| at));
+        let key = (
+            self.leg,
+            g.times.revision,
+            g.demolines.revision,
+            page.map(|(at, _)| at),
+        );
         if self.ranked_seen == Some(key) {
             return;
         }
@@ -143,6 +148,7 @@ impl Board {
                     self.summary.push_str(&format!("   /   WR {}", time(wr)));
                     self.lines.extend(page.rows.iter().map(|row| Line {
                         replay: Replay::Ranked(row.rank),
+                        recording: row.recording,
                         player: row.name.clone(),
                         avatar: row.avatar.clone(),
                         time: time(row.ms),
@@ -154,7 +160,7 @@ impl Board {
                         parts: String::new(),
                         date: Default::default(),
                         playable: false,
-                        demoline: None,
+                        demoline: row.recording.and_then(|r| r.colour(&g.demolines, leg)),
                     }));
                 }
                 if page.total > self.lines.len() {

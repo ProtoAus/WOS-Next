@@ -7,6 +7,7 @@ use std::{
 
 #[derive(Clone, Debug)]
 pub struct Row {
+    pub recording: Option<crate::play::demoline::Recording>,
     pub rank: u32,
     pub ms: u64,
     pub name: String,
@@ -27,6 +28,9 @@ pub struct Board {
 struct Entry {
     rank: u32,
     ms: u32,
+    replay: u32,
+    parent: u32,
+    ticks: u32,
     name: [u8; 257],
     avatar: [u8; 13],
 }
@@ -111,6 +115,10 @@ fn mapdl(data: Vec<u8>) -> Result<Vec<u8>, String> {
         return Err("Invalid catalogue".into());
     }
     Ok(data)
+}
+
+pub fn replay(id: u32) -> Result<Vec<u8>, String> {
+    get(&format!("https://play.proto.bar/api/replay/{id}"), 32 << 20)
 }
 
 pub fn catalogue() -> Result<Vec<u8>, String> {
@@ -201,7 +209,18 @@ impl Request {
             if !avatar.is_empty() && !handle(avatar) {
                 return Err("Invalid portrait handle".into());
             }
+            use crate::play::demoline::Recording;
+            let recording = match (entry.replay, entry.parent) {
+                (0, 0) => None,
+                (id, parent) => Some(Recording::Ranked {
+                    id: id.max(parent),
+                    parent: parent != 0,
+                    ticks: entry.ticks,
+                    ms: entry.ms.into(),
+                }),
+            };
             rows.push(Row {
+                recording,
                 rank: entry.rank,
                 ms: entry.ms.into(),
                 name: display_name(text(&entry.name)?),
@@ -424,6 +443,48 @@ mod tests {
             assert_eq!(page.rows[0].avatar.as_deref(), Some("abcdef123456"));
             assert_eq!(page.rows[1].avatar, None);
             assert_eq!((page.rows[1].rank, page.rows[1].ms), (2, 123));
+        }
+    }
+
+    #[test]
+    fn public_replay_ids_are_optional_and_never_inferred_from_rank() {
+        use crate::play::demoline::Recording::Ranked;
+        let r = Request::new("surf_test", 2, 3, 0, 0).unwrap();
+        let parse = |fields: &str| {
+            r.parse(
+                PAGE.replace("\"r\":1", &format!("\"r\":1,{fields}"))
+                    .as_bytes(),
+            )
+            .unwrap()
+            .rows[0]
+                .recording
+        };
+        assert!(matches!(
+            parse(r#""ticks":8,"rep":32,"run":0"#),
+            Some(Ranked {
+                id: 32,
+                parent: false,
+                ticks: 8,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(r#""ticks":8,"rep":0,"run":46"#),
+            Some(Ranked {
+                id: 46,
+                parent: true,
+                ticks: 8,
+                ..
+            })
+        ));
+        for invalid in [
+            r#""rep":0,"run":0"#,
+            r#""rep":-1"#,
+            r#""rep":true"#,
+            r#""rep":4294967296"#,
+            r#""rep":"45""#,
+        ] {
+            assert_eq!(parse(&format!("\"ticks\":8,{invalid}")), None);
         }
     }
 

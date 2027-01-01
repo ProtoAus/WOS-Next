@@ -72,7 +72,7 @@ impl File {
     }
     /// To find a run of the list again.
     pub fn which(&self, time: &Time, tick: u32) -> Which {
-        Which {
+        Which::Local {
             created: self.head.start.created,
             ticks: self.head.ticks,
             tick,
@@ -110,7 +110,7 @@ pub struct Row {
 
 #[derive(Default)]
 pub struct Times {
-    map: String,
+    pub(super) map: String,
     map_bytes: u64,
     loading: Option<Receiver<Vec<File>>>,
     pub files: Vec<File>,
@@ -314,6 +314,7 @@ impl Times {
 impl Game {
     /// After the saves of the map: a crash may have left one more.
     pub fn open_runs(&mut self, map: &str, disk: bool, c: &mut Console) {
+        self.demolines = Default::default();
         self.tas.open(map);
         self.record.open_map(map, disk, self.surf.is_some());
         let r = &self.record;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::{Board, Game, Line, Replay, behind, clock, date};
-use crate::telemetry::STEP;
+use crate::{play::demoline::Recording, telemetry::STEP};
 
 fn duration(ticks: usize) -> f64 {
     ticks as f64 * STEP.as_secs_f64()
@@ -25,16 +25,23 @@ impl Board {
         let best = rows.first().map_or(0, |e| e.ticks);
         self.lines = rows
             .iter()
-            .map(|e| Line {
-                replay: Replay::Tas(e.id),
-                player: e.player.clone(),
-                avatar: None,
-                time: clock(duration(e.ticks)),
-                behind: behind(duration(e.ticks - best)),
-                parts: String::new(),
-                date: date(e.at),
-                playable: true,
-                demoline: None,
+            .map(|e| {
+                let recording = Recording::Tas {
+                    id: e.id,
+                    ticks: e.ticks,
+                };
+                Line {
+                    replay: Replay::Tas(e.id),
+                    recording: Some(recording),
+                    player: e.player.clone(),
+                    avatar: None,
+                    time: clock(duration(e.ticks)),
+                    behind: behind(duration(e.ticks - best)),
+                    parts: String::new(),
+                    date: date(e.at),
+                    playable: true,
+                    demoline: recording.colour(&g.demolines, leg),
+                }
             })
             .collect();
         self.empty = g.tas.empty(leg);

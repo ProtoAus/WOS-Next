@@ -80,6 +80,7 @@ pub fn display_alias<'a, 'b>(raw: &'a str, roster: impl Iterator<Item = &'b str>
 
 #[derive(Clone)]
 pub struct Rank {
+    pub recording: Option<crate::play::demoline::Recording>,
     pub rank: u32,
     pub ms: u64,
     pub name: String,
@@ -96,6 +97,7 @@ impl Rank {
             .map(|c| if c.is_ascii() { c } else { '?' })
             .collect();
         Self {
+            recording: None,
             rank,
             ms,
             name,

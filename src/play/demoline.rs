@@ -3,6 +3,8 @@
 //! leaderboard, shown a little ahead of the player and with the speeds of that
 //! run. Each run is flown again once, unseen, in the time a frame can spare.
 pub mod marks;
+mod public;
+pub use public::{Choice, Recording};
 
 use super::{
     Game, V,
@@ -34,13 +36,16 @@ const NEAR: usize = 24;
 
 /// A run in the list, the same after the list has changed.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Which {
-    pub created: u64,
-    pub ticks: u32,
-    pub tick: u32,
-    pub leg: (usize, usize),
-    /// When it was over.
-    pub at: u64,
+pub enum Which {
+    Local {
+        created: u64,
+        ticks: u32,
+        tick: u32,
+        leg: (usize, usize),
+        /// When it was over.
+        at: u64,
+    },
+    Public(Recording, (usize, usize)),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -74,6 +79,8 @@ pub struct Demolines {
     pub lines: Vec<Demoline>,
     pub revision: u64,
     slot: Option<Slot>,
+    // Serial public reads, independent of watch playback and the mover.
+    download: Option<public::Download>,
     /// The player was put somewhere else: then the way begins anew.
     epoch: u64,
 }
@@ -85,7 +92,10 @@ fn off(a: V, b: V) -> f32 {
 
 impl Demoline {
     pub fn ready(&self) -> bool {
-        self.flying.is_none()
+        match self.which {
+            Which::Local { .. } => self.flying.is_none(),
+            Which::Public(..) => !self.points.is_empty(),
+        }
     }
 
     /// The ticks shown now.
@@ -168,6 +178,9 @@ impl Demolines {
         self.revision = self.revision.wrapping_add(1);
     }
     pub fn clear(&mut self) {
+        if let Some(job) = &mut self.download {
+            job.cancelled = true;
+        }
         self.lines.clear();
         self.touch();
     }
@@ -281,9 +294,9 @@ impl Game {
     /// Once a frame, after the ticks. `quiet`: a menu has the keys. Returns what
     /// went wrong with one of them.
     pub fn demoline_frame(&mut self, eye: V, quiet: bool) -> Option<String> {
-        let mut failed = None;
+        let mut failed = self.demolines.poll_public(&self.times.map);
         let lines = &mut self.demolines.lines;
-        if let Some(i) = lines.iter().position(|l| !l.ready()) {
+        if let Some(i) = lines.iter().position(|l| l.flying.is_some()) {
             let mut line = lines.remove(i);
             let until = Instant::now() + if quiet { QUIET } else { SLICE };
             let done = self.aside(|g| line.fly(g, until));

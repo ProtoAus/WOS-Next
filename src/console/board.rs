@@ -11,7 +11,12 @@ use super::{
 };
 use crate::{
     course::Kind,
-    play::{Game, board::Row, saves::clock},
+    play::{
+        Game,
+        board::Row,
+        demoline::{Choice, Recording},
+        saves::clock,
+    },
     video::Event,
 };
 use std::time::{Duration, Instant};
@@ -140,11 +145,12 @@ pub struct Leg {
 pub enum Replay {
     Player(Row),
     Tas(usize),
-    /// Read-only public placement; never a local file or TAS id.
+    /// Public placement, not the id of the recording.
     Ranked(u32),
 }
 pub struct Line {
     pub replay: Replay,
+    pub recording: Option<Recording>,
     pub player: String,
     pub avatar: Option<String>,
     pub time: String,
@@ -171,7 +177,8 @@ pub struct Board {
     pub(super) map_id: String,
     public_revision: Option<u64>,
     refresh: bool,
-    ranked_seen: Option<(usize, u64, Option<Instant>)>,
+    ranked_seen: Option<(usize, u64, u64, Option<Instant>)>,
+    pub line_request: Option<Choice>,
     pub tas: bool,
     pub side: List,
     pub list: List,
@@ -311,22 +318,33 @@ impl Board {
 
     /// Beside the pointer, inside the window.
     pub(crate) fn open_menu(&mut self, i: usize, [x, y]: [f32; 2]) {
-        if self.tas || self.ranked() {
-            return;
-        }
         self.select(i);
         self.hover = Hit::Row(i);
         self.note = None;
-        let Some(l) = self.lines.get(i).filter(|l| l.playable) else {
+        let Some(l) = self.lines.get(i) else { return };
+        if self.ranked() != matches!(l.replay, Replay::Ranked(_))
+            || self.tas != matches!(l.replay, Replay::Tas(_))
+        {
             return;
-        };
-        let mut offers = vec![Offer::Watch];
-        offers.push(match l.demoline {
-            Some(_) => Offer::Hide,
-            None => Offer::Show,
-        });
+        }
+        let mut offers = vec![];
+        if l.playable {
+            offers.push(Offer::Watch);
+        }
+        if l.playable || l.recording.is_some() {
+            offers.push(if l.demoline.is_some() {
+                Offer::Hide
+            } else {
+                Offer::Show
+            });
+        } else {
+            self.note = Some("Only the time was kept. No recording is available.".into());
+        }
         if self.demolines > usize::from(l.demoline.is_some()) {
             offers.push(Offer::HideAll);
+        }
+        if offers.is_empty() {
+            return;
         }
         let h = offers.len() as f32 * Menu::ROW + 2. * Menu::EDGE;
         let [left, top, w, height] = self.panel;
@@ -345,6 +363,12 @@ impl Board {
         self.hover = Hit::None;
     }
     fn pick_leg(&mut self, i: usize) {
+        if i != self.leg {
+            self.lines.clear();
+            self.list.n = 0;
+            self.seen = None;
+            self.ranked_seen = None;
+        }
         self.leg = i.min(self.legs.len().saturating_sub(1));
         self.side.show(self.leg);
         (self.selected, self.list.first) = (0, 0);
@@ -539,10 +563,11 @@ impl Board {
             }
             self.side.show(self.leg);
         }
+        let lines = &g.demolines;
+        self.demolines = lines.lines.len();
         if self.ranked() {
             return;
         }
-        let lines = &g.demolines;
         let key = (
             g.times.revision,
             lines.revision,
@@ -594,6 +619,7 @@ impl Board {
                     date: date(row.time.at),
                     playable: f.playable && g.times.same_map(f),
                     replay: Replay::Player(row),
+                    recording: None,
                 }
             })
             .collect();
@@ -604,7 +630,6 @@ impl Board {
         } else {
             "No times here yet."
         };
-        self.demolines = lines.lines.len();
         self.finish_list();
     }
     fn finish_list(&mut self) {
@@ -710,6 +735,20 @@ impl Console {
                     let Some(l) = self.board.lines.get(line) else {
                         return;
                     };
+                    if let Some(recording) = l.recording {
+                        let place = match l.replay {
+                            Replay::Ranked(rank) => rank as usize,
+                            _ => line + 1,
+                        };
+                        self.board.line_request = Some(Choice {
+                            recording,
+                            leg: self.board.legs[self.board.leg].leg,
+                            place,
+                            player: l.player.clone(),
+                            map: self.level.clone(),
+                        });
+                        return;
+                    }
                     let Replay::Player(row) = l.replay else {
                         return;
                     };

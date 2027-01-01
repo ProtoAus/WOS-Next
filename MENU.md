@@ -16,6 +16,9 @@ Public lookups are on by default in ordinary desktop play, including configured 
 
 ### Local and ranked times
 
+- Tap **Tab**, right-click a recorded time on **Clean**, **Segmented**, **WOS TAS** or **WOS ranked**, then choose **Show demoline**. The line follows your position and labels the player's place, speed and energy at movement events. Compare up to eight together. Right-click again for **Hide demoline** or **Hide all demolines**.
+- Public lines load in the background only when selected, without interrupting play. On a ranked stage, the game can extract the stage from a saved full run. Times with no published recording cannot show a route. Public records need online access and might not contain every movement marker.
+
 - **Tab → WOS ranked** (W) loads the current public route first, then warms the map's stage and bonus records in the background without opening Maps. Visible riders get their public portraits or an initial when unavailable. F5 refreshes the selected route. The first 50 ranked clean times, WR and differences are public; the local clean PB is separate. Use the Maps leaderboard for more pages. Local clean, Segmented and WOS TAS remain separate tabs.
 - Maps with WOS v1 zones support local timing, R to restart, `main`, `stage N` and `bonus N`. The six [verified course layouts](REPLAYS.md) still use pinned BSPs and timer data. The newer public `surf_null` zone revision uses the local timer; it does not replace the original verification pin or an installed timer. Local layouts can record [automatic submissions](REPLAYS.md#local-timers-and-automatic-submissions) for a Next service that accepts the exact BSP, zones and rules. Otherwise times stay on this computer. Local timers support ordered required linear checkpoints but not every optional or unordered gate, within-stage checkpoint, filter, cancel zone or movement override. Unzoned maps remain free play.
 

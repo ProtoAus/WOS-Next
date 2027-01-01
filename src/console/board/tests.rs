@@ -216,6 +216,64 @@ fn a_right_click_on_a_row_offers_its_demoline() {
 }
 
 #[test]
+fn right_click_public_uses_exact_snapshot_and_does_not_start_watch() {
+    use super::{Recording, Replay};
+    for tas in [true, false] {
+        let (mut c, mut g) = game(2);
+        g.tas.allowed = true;
+        c.run("+showscores");
+        c.board.sync(&g);
+        c.board.has_ranked = true;
+        c.board.pick_kind(if tas { 2 } else { 3 });
+        let rec = if tas {
+            Recording::Tas { id: 39, ticks: 600 }
+        } else {
+            Recording::Ranked {
+                id: 39,
+                ticks: 600,
+                parent: false,
+                ms: 9000,
+            }
+        };
+        let l = &mut c.board.lines[1];
+        l.replay = if tas {
+            Replay::Tas(39)
+        } else {
+            Replay::Ranked(34)
+        };
+        l.recording = Some(rec);
+        l.player = "Guest".into();
+        l.playable = tas;
+        let point = middle(c.board.list.slot(1));
+        button(&mut c, 6, 3, point);
+        let m = c.board.menu.as_ref().unwrap();
+        assert_eq!(m.offers.last(), Some(&Offer::Show));
+        assert_eq!(m.offers.contains(&Offer::Watch), tas);
+        let show = middle(m.slot(usize::from(tas)));
+        button(&mut c, 6, 1, show);
+        assert!(c.board.open && c.actions.is_empty());
+        c.board.lines[1].player = "different row".into();
+        g.actions(&mut c);
+        let line = &g.demolines.lines[0];
+        assert_eq!(
+            (line.name.as_str(), line.place),
+            ("Guest", if tas { 2 } else { 34 })
+        );
+        assert!(g.watch.is_none() && !line.ready());
+        c.board.lines[1].demoline = rec.colour(&g.demolines, (0, 0));
+        // Hide all is offered when there is another line to remove.
+        c.board.demolines = 2;
+        button(&mut c, 6, 3, point);
+        let m = c.board.menu.as_ref().unwrap();
+        assert!(m.offers.ends_with(&[Offer::Hide, Offer::HideAll]));
+        let hide = middle(m.slot(usize::from(tas)));
+        button(&mut c, 6, 1, hide);
+        g.actions(&mut c);
+        assert!(g.demolines.lines.is_empty());
+    }
+}
+
+#[test]
 fn public_catalogue_entries_alone_do_not_enable_web_times() {
     use crate::console::browser::{Browser, catalogue::Map};
     let (mut c, g) = game(3);

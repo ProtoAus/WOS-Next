@@ -65,6 +65,7 @@ fn ranked_rows_and_local_pb_fit_the_smallest_window() {
     assert!(b.ranked() && b.kinds.iter().all(|k| k[2] > 0.));
     b.lines.push(Line {
         replay: Replay::Ranked(50),
+        recording: None,
         player: "W".repeat(64),
         avatar: Some("abc123def456".into()),
         time: "1193:02:47.295".into(),

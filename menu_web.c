@@ -107,7 +107,7 @@ int menu_map_get(const char *url, size_t limit, void *ctx,
 
 // Same layout as Page in src/menu_web.rs. Never expose the parser's pointers.
 struct Entry {
-  uint32_t rank, ms;
+  uint32_t rank, ms, replay, parent, ticks;
   char name[257], avatar[13];
 };
 struct Page {
@@ -202,6 +202,16 @@ static int read_page(json_object *obj, const char *map, const char *tier,
     previous = ms;
     out->rank = rank;
     out->ms = ms;
+    // Optional public replay handles. Older boards have times only. Never
+    // derive a handle from a player's name, rank or account identifier.
+    int64_t rep = number(row, "rep"), run = number(row, "run"), ticks = number(row, "ticks");
+    if (!strcmp(tier, "ranked") && ticks > 0 && ticks <= UINT32_MAX) {
+      out->ticks = ticks;
+      if (rep > 0 && rep <= UINT32_MAX)
+        out->replay = rep;
+      else if (leg && rep == 0 && run > 0 && run <= UINT32_MAX)
+        out->parent = run;
+    }
     memcpy(out->name, name, strlen(name) + 1);
     if (json_object_object_get_ex(row, "tr", &optional) &&
         !matches(row, "tr", tier))

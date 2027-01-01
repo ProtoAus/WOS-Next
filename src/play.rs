@@ -450,6 +450,11 @@ impl Game {
     }
     pub fn actions(&mut self, c: &mut Console) {
         self.local_consent(c);
+        if let Some(choice) = c.board.line_request.take()
+            && let Err(e) = self.public_demoline(choice)
+        {
+            c.board_note(&e.to_string());
+        }
         while let Some(action) = c.actions.pop_front() {
             let (cmd, args) = action.split_once(' ').unwrap_or((&action, ""));
             let mut p = self.player;

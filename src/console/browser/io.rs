@@ -93,7 +93,10 @@ fn fetch(cmd: Command) -> Reply {
                     rows: b
                         .rows
                         .into_iter()
-                        .map(|r| Rank::new(r.rank, r.ms, &r.name, r.avatar))
+                        .map(|r| Rank {
+                            recording: r.recording,
+                            ..Rank::new(r.rank, r.ms, &r.name, r.avatar)
+                        })
                         .collect(),
                     routes: b.routes,
                     total: b.total,
@@ -1016,6 +1019,13 @@ mod board_tests {
         assert!(main.ranked("surf_test", (0, 0)));
         let mut with_portrait = page().unwrap();
         with_portrait.rows[0].avatar = Some("123456abcdef".into());
+        let recording = crate::play::demoline::Recording::Ranked {
+            id: 112,
+            parent: false,
+            ticks: 800,
+            ms: 12000,
+        };
+        with_portrait.rows[0].recording = Some(recording);
         answers
             .send(Reply::Board(main.clone(), Ok(with_portrait)))
             .unwrap();
@@ -1029,6 +1039,8 @@ mod board_tests {
         );
         assert!(b.summary.contains("WR 0:12.000") && b.summary.contains("Local PB 0:32.000"));
         assert_eq!(b.lines[0].avatar.as_deref(), Some("123456abcdef"));
+        assert_eq!(b.lines[0].recording, Some(recording));
+        assert_eq!(b.lines[1].recording, None);
         let Command::Avatar(id) = requests.try_recv().unwrap() else {
             panic!()
         };
@@ -1062,7 +1074,11 @@ mod board_tests {
         assert!(requests.try_recv().is_err(), "no repeated requests");
         c.board_event(&Event::sample(0, 2, "Return"), "return");
         c.board.open_menu(0, [0., 0.]);
+        let menu = c.board.menu.take().unwrap();
+        assert_eq!(menu.offers, [crate::console::board::Offer::Show]);
+        c.board.open_menu(1, [0., 0.]);
         assert!(c.board.menu.is_none() && c.actions.is_empty());
+        assert!(c.board.note.as_ref().unwrap().contains("No recording"));
         for key in ["s", "s", "t", "w"] {
             c.event(&Event::sample(0, 2, key));
             frame(&mut c, &g);

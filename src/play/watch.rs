@@ -179,7 +179,8 @@ impl Watch {
     }
     /// Is it this run, whatever part of it?
     pub fn shows(&self, which: Which) -> bool {
-        (self.run.start.created, self.run.ticks) == (which.created, which.ticks)
+        matches!(which, Which::Local { created, ticks, .. }
+            if (self.run.start.created, self.run.ticks) == (created, ticks))
     }
     /// Jumps, landings and so on of some ticks, as far as they are prepared.
     pub fn marks(&self, from: f32, to: f32) -> impl Iterator<Item = &Mark> {

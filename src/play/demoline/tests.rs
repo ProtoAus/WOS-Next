@@ -25,7 +25,7 @@ fn time(seconds: f64, leg: (usize, usize)) -> Time {
 /// One that is all there.
 pub(crate) fn line(seconds: f64, leg: (usize, usize), points: Vec<Point>) -> Demoline {
     Demoline {
-        which: Which {
+        which: Which::Local {
             created: seconds as u64,
             ticks: 9,
             tick: 9,
