@@ -39,7 +39,7 @@ def check(send, game, log, keys, wait, words):
     click(1218, 401)  # sensitivity
     keys(11, 52, 2, 3, 6, 28)  # 0.125, Enter
     click(1218, 464)  # turn speed
-    keys(8, 3, 11, 52, 3, 6)  # 720.25, Apply without Enter
+    keys(5, 2, 10, 52, 3, 6)  # 419.25, Apply without Enter
     capture('number')
     click(1256, 856)
     keys(1)
@@ -71,7 +71,7 @@ def check(send, game, log, keys, wait, words):
     if any(line.startswith('bindslot ') for line in lines):
         raise RuntimeError('redundant binding column saved')
     for line in ('bind k "+forward"', 'bind w "+forward"', 'bind s "+back"',
-                 'seta sensitivity "0.125"', 'seta cl_yawspeed "720.25"'):
+                 'seta sensitivity "0.125"', 'seta cl_yawspeed "419.25"'):
         if lines.count(line) != 1:
             raise RuntimeError(f'expected one {line!r} in {cfg}')
     cfg.rename(log.parent / cfg.name)

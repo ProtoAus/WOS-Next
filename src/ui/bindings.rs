@@ -41,8 +41,8 @@ impl Ui {
             Mode::Number(edit) if active => Some(edit),
             _ => None,
         };
-        let value = editor.and_then(Number::value).unwrap_or(b.values[i]);
-        let fill = (value / s.max).clamp(0., 1.) * w;
+        let value = editor.and_then(|edit| edit.value(s)).unwrap_or(b.values[i]);
+        let fill = s.fraction(value) * w;
         let tint = if active || hot { MINT } else { ICE };
         self.rect(x, mid - 5., w, 10., 5., WELL);
         self.rect(x, mid - 5., fill, 10., 5., tint);
@@ -186,12 +186,15 @@ impl Ui {
             }
         }
         self.scrollbar(l.track, b.thumb(), b.hover == Hit::Scroll);
+        let range;
         let (tip, colour) = if !b.note.is_empty() {
             (b.note.as_str(), GOLD)
         } else if editing {
             ("Press a key, mouse button or wheel. Esc cancels.", GOLD)
-        } else if matches!(b.mode, Mode::Number(_)) {
-            ("Enter confirms the number   Esc cancels editing", GOLD)
+        } else if let (Mode::Number(_), Some(i)) = (&b.mode, b.focus) {
+            let s = &SETTINGS[i];
+            range = format!("{} to {}   Enter confirms   Esc cancels", s.min, s.max);
+            (range.as_str(), GOLD)
         } else if b.tuning {
             ("Drag a slider or click its number to type a value.", DIM)
         } else {

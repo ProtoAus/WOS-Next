@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The tracks cover common play settings. Typing isn't quantized to a slider
-//! step or limited to the track: both console variables accept 0..=32000.
+//! Menu limits apply to drags, arrow keys and exact entry. Existing console
+//! values outside the tracks are left alone until the player edits them.
 use super::{Bindings, Event, Mode, Rect};
 use crate::console::window::TEXT;
 
@@ -8,6 +8,7 @@ pub struct Setting {
     pub var: &'static str,
     pub label: &'static str,
     pub unit: &'static str,
+    pub min: f32,
     pub max: f32,
     /// Slider and arrow-key increments per unit. Exact entry ignores this.
     scale: f32,
@@ -17,17 +18,25 @@ pub const SETTINGS: [Setting; 2] = [
         var: "sensitivity",
         label: "Sensitivity",
         unit: "Mouse multiplier",
-        max: 5.,
+        min: 0.,
+        max: 1.,
         scale: 100.,
     },
     Setting {
         var: "cl_yawspeed",
         label: "Turn speed",
         unit: "Degrees / second",
-        max: 360.,
+        min: 20.,
+        max: 420.,
         scale: 1.,
     },
 ];
+
+impl Setting {
+    pub fn fraction(&self, value: f32) -> f32 {
+        ((value - self.min) / (self.max - self.min)).clamp(0., 1.)
+    }
+}
 
 pub struct Slider {
     pub row: Rect,
@@ -51,11 +60,11 @@ pub struct Number {
     pub cursor: Option<usize>,
 }
 impl Number {
-    pub fn value(&self) -> Option<f32> {
+    pub fn value(&self, setting: &Setting) -> Option<f32> {
         self.text
             .parse()
             .ok()
-            .filter(|n| (0.0..=32000.).contains(n))
+            .filter(|n| (setting.min..=setting.max).contains(n))
     }
     fn insert(&mut self, input: &str) {
         let old = if self.cursor.is_none() {
@@ -134,12 +143,14 @@ impl Bindings {
         let Mode::Number(edit) = &self.mode else {
             return true;
         };
-        let Some(value) = edit.value() else {
-            self.note = "Enter a number from 0 to 32000.".into();
+        let i = self.focus.unwrap();
+        let s = &SETTINGS[i];
+        let Some(value) = edit.value(s) else {
+            self.note = format!("Enter a number from {} to {}.", s.min, s.max);
             self.touch();
             return false;
         };
-        self.adjust(self.focus.unwrap(), value);
+        self.adjust(i, value);
         self.browse();
         true
     }
@@ -153,11 +164,12 @@ impl Bindings {
         let (start, width) = self.slider(i).span();
         let frac = ((x - start) / width.max(1.)).clamp(0., 1.);
         let s = &SETTINGS[i];
-        self.adjust(i, (frac * s.max * s.scale).round() / s.scale);
+        let value = s.min + frac * (s.max - s.min);
+        self.adjust(i, (value * s.scale).round() / s.scale);
     }
     pub(super) fn nudge(&mut self, i: usize, direction: f32) {
-        let scale = SETTINGS[i].scale;
-        let step = (self.values[i] * scale).round() + direction;
-        self.adjust(i, (step / scale).clamp(0., 32000.));
+        let s = &SETTINGS[i];
+        let step = (self.values[i] * s.scale).round() + direction;
+        self.adjust(i, (step / s.scale).clamp(s.min, s.max));
     }
 }

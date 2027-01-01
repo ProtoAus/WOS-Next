@@ -163,19 +163,21 @@ fn slider_drag_tracks_outside_and_stays_in_the_draft() {
     let c = &mut Console::new("surf_live", false);
     start(c);
     wheel(c, 1.);
-    for (i, setting) in SETTINGS.iter().enumerate() {
+    for (i, (min, mid, max)) in [(0., 0.5, 1.), (20., 220., 420.)].into_iter().enumerate() {
         let slider = c.bindings.slider(i);
         let (x, w) = slider.span();
         let y = slider.track[1] + 16.;
         pointer(c, 6, x, y);
-        assert_eq!(c.bindings.values[i], 0.);
+        assert_eq!(c.bindings.values[i], min);
+        assert_eq!(SETTINGS[i].fraction(min), 0.);
         pointer(c, 5, x + w + 300., y - 100.);
-        assert_eq!(c.bindings.values[i], setting.max);
+        assert_eq!(c.bindings.values[i], max);
+        assert_eq!(SETTINGS[i].fraction(max), 1.);
         pointer(c, 7, x + w / 2., y);
-        assert_eq!(c.bindings.values[i], setting.max / 2.);
+        assert_eq!(c.bindings.values[i], mid);
+        assert_eq!(SETTINGS[i].fraction(mid), 0.5);
         assert!(c.bindings.drag.is_none());
     }
-    assert_eq!(c.bindings.values, [2.5, 180.]);
     tap(c, "Escape");
     start(c);
     assert_eq!(c.bindings.values, [0.5, 60.]);
@@ -183,7 +185,35 @@ fn slider_drag_tracks_outside_and_stays_in_the_draft() {
 }
 
 #[test]
-fn exact_values_cross_slider_limits_and_apply_together() {
+fn arrows_and_typed_numbers_share_the_slider_limits() {
+    let c = &mut Console::new("surf_live", false);
+    start(c);
+    wheel(c, 1.);
+    for (i, min, max, invalid) in [
+        (0, 0., 1., "1.01"),
+        (1, 20., 420., "19.9"),
+        (1, 20., 420., "420.1"),
+    ] {
+        for (value, key) in [(min, "Left"), (max, "Right")] {
+            click(c, c.bindings.slider(i).number);
+            c.event(&Event::sample(0, 4, &value.to_string()));
+            tap(c, "Return");
+            tap(c, key);
+            assert_eq!(c.bindings.values[i], value);
+        }
+        click(c, c.bindings.slider(i).number);
+        c.event(&Event::sample(0, 4, invalid));
+        click(c, c.bindings.layout.apply);
+        assert!(c.bindings.open && !c.bindings.note.is_empty());
+        tap(c, "Escape");
+        assert_eq!(c.bindings.values[i], max);
+    }
+    apply(c);
+    assert_eq!([c.num("sensitivity"), c.num("cl_yawspeed")], [1., 420.]);
+}
+
+#[test]
+fn exact_values_keep_their_precision_and_apply_together() {
     let c = &mut Console::new("surf_live", false);
     let original = c.binds.clone();
     start(c);
@@ -193,17 +223,17 @@ fn exact_values_cross_slider_limits_and_apply_together() {
     tap(c, "Left");
     c.event(&Event::sample(0, 4, "3"));
     click(c, c.bindings.slider(1).number);
-    c.event(&Event::sample(0, 4, "720.25"));
+    c.event(&Event::sample(0, 4, "419.25"));
     assert_eq!(c.num("sensitivity"), 0.5);
     assert_eq!(c.num("cl_yawspeed"), 60.);
     click(c, c.bindings.layout.apply);
     assert!(!c.captured() && c.dirty);
     assert_eq!(c.num("sensitivity"), 0.1235);
-    assert_eq!(c.num("cl_yawspeed"), 720.25);
+    assert_eq!(c.num("cl_yawspeed"), 419.25);
     assert_eq!(c.binds, original);
     assert!(c.bind_columns.is_empty(), "look settings rewrote key slots");
     start(c);
-    assert_eq!(c.bindings.values, [0.1235, 720.25]);
+    assert_eq!(c.bindings.values, [0.1235, 419.25]);
     assert!(!c.bindings.tuning);
 }
 

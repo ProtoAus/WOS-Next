@@ -128,7 +128,7 @@ For manual loopback games use `--lobby` instead of `--lan-lobby`. Use a separate
 
 ## Key bindings
 
-Press **K** in play (default) or **F2** in the browser. The menu opens on movement keys. **Scroll up** or click the blue hint to reveal **Sensitivity** (mouse) and **Turn speed** (turn keys and buttons, in degrees per second). Drag a slider or click its number to type an exact value, including decimals. Enter accepts the number and Esc cancels the edit. **Apply** or **Ctrl+Enter** saves both settings and key changes.
+Press **K** in play (default) or **F2** in the browser. The menu opens on movement keys. **Scroll up** or click the blue hint to reveal **Sensitivity** (mouse, 0 to 1) and **Turn speed** (turn keys and buttons, 20 to 420 degrees per second). Drag a slider or click its number to type an exact value, including decimals. Enter accepts the number and Esc cancels the edit. **Apply** or **Ctrl+Enter** saves both settings and key changes.
 
 ## Story Mode and Events
 
