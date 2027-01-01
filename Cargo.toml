@@ -30,6 +30,11 @@ required-features = ["checker"]
 debug = 1
 overflow-checks = true
 
+# Separate from release: reuse optimized Rust code between local edits.
+[profile.iterate]
+inherits = "release"
+incremental = true
+
 # Keep symbols in the development release build. Packaging is opt-in.
 [profile.distribution]
 inherits = "release"

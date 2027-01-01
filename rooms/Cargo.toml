@@ -31,3 +31,8 @@ tokio = { version = "=1.55.1", features = ["rt", "time", "sync", "macros"] }
 
 [profile.release]
 overflow-checks = true
+
+# Keep the same fast edit loop as the standalone desktop workspace.
+[profile.iterate]
+inherits = "release"
+incremental = true

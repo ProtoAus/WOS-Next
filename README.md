@@ -6,7 +6,7 @@ For a resumable free-camera tour of your maps, run `./wosnext --photo-queue`. Cl
 
 ## Build on Linux
 
-Install Git, Rust with Cargo, Python 3, GCC, Make, binutils and `glslc`, plus the development packages for SDL3, FreeType, libpng 1.6, libzip, liblzma, zstd and zlib.
+Install Git, Rust with Cargo, Python 3, GCC, GNU Make, binutils and `glslc`, plus the development packages for SDL3, FreeType, libpng 1.6, libzip, liblzma, zstd and zlib. Native builds use `ccache` for C when installed unless you set `CC`.
 
 ```sh
 git clone https://github.com/ProtoAus/WOS-Next.git
@@ -14,17 +14,7 @@ cd WOS-Next
 cargo build --release --locked
 ```
 
-## Play
-
-Put your maps in `maps/`. Replace `surf_anubis` below with an installed map name, without the `.bsp` extension.
-
-| To | Run |
-|---|---|
-| Browse maps and customise your rider | `./wosnext` |
-| Practise offline | `./wosnext surf_anubis` |
-| Try two players on one PC | `bash rooms/play.sh duo surf_anubis` |
-
-The browser opens on **Lobbies**. Choose **Maps** to see installed maps or **Rider** (F4) to customise your robot. Joining from the browser requires a connected lobby. For a second computer, [set up a private lobby](MENU.md#different-computers-on-a-trusted-lan).
+For repeated edits, `cargo build --profile iterate --locked` reuses optimized Rust code and writes to `target/iterate/` without replacing the release build.
 
 [Menu and controls](MENU.md) · [Rooms and live sessions](rooms/README.md) · [Record and verify runs](REPLAYS.md) · [Patch notes](CHANGELOG.md)
 
