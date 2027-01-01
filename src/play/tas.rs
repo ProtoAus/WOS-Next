@@ -34,7 +34,7 @@ pub struct Entry {
 }
 
 enum Request {
-    Board(usize),
+    Board,
     Watch(usize, usize),
     Upload(Vec<u8>),
 }
@@ -45,13 +45,13 @@ enum Reply {
 }
 type Answer = std::result::Result<Reply, String>;
 struct Job {
-    track: usize,
+    leg: Leg,
     rx: Receiver<Answer>,
     kind: Kind,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
-    Board(usize),
+    Board,
     Watch,
     Upload,
 }
@@ -68,6 +68,8 @@ pub struct Board {
     map: Option<String>,
     pub(crate) allowed: bool,
     pages: BTreeMap<Leg, Page>,
+    // Per-map high water marks for the optional prompt, not public standings.
+    finishes: BTreeMap<Leg, usize>,
     job: Option<Job>,
     // Only the exact live finish that was attached can receive a receipt.
     attached: Option<Batch>,
@@ -110,6 +112,7 @@ fn verdict(text: &str) -> Result<Reply> {
         "shown" => Submission::Published,
         "held" => Submission::Pending,
         "cancelled" => return Err("Upload cancelled.".into()),
+        "unsupported" => return Err("WOS stage uploads unavailable. Nothing sent.".into()),
         "refused" => {
             return Err("WOS did not accept this run. See the upload window for details.".into());
         }
@@ -121,19 +124,17 @@ fn verdict(text: &str) -> Result<Reply> {
     Ok(Reply::Upload(status, id))
 }
 
-fn request(map: &str, track: usize, op: Request) -> Result<Reply> {
+fn request(map: &str, leg: Leg, op: Request) -> Result<Reply> {
     let mut cmd = Command::new("/usr/bin/python3");
     cmd.args(["-I", "-B", "-c", include_str!("tas/web.py")])
         .arg(match op {
-            Request::Board(_) => "board",
+            Request::Board => "board",
             Request::Watch(..) => "watch",
             Request::Upload(_) => "upload",
         })
         .arg(map)
-        .arg(track.to_string());
-    if let Request::Board(stage) = op {
-        cmd.arg(stage.to_string());
-    }
+        .arg(leg.0.to_string())
+        .arg(leg.1.to_string());
     if let Request::Watch(id, _) = op {
         cmd.arg(id.to_string());
     }
@@ -165,13 +166,8 @@ fn request(map: &str, track: usize, op: Request) -> Result<Reply> {
         },
     )?;
     match op {
-        Request::Board(_) => Ok(Reply::Rows(parse(std::str::from_utf8(&output.stdout)?)?)),
-        Request::Watch(_, ticks) => Ok(Reply::Watch(rec::decode(
-            &output.stdout,
-            map,
-            track,
-            ticks,
-        )?)),
+        Request::Board => Ok(Reply::Rows(parse(std::str::from_utf8(&output.stdout)?)?)),
+        Request::Watch(_, ticks) => Ok(Reply::Watch(rec::decode(&output.stdout, map, leg, ticks)?)),
         Request::Upload(_) => verdict(std::str::from_utf8(&output.stdout)?),
     }
 }
@@ -215,14 +211,14 @@ impl Board {
         self.job
             .as_ref()
             .map(|j| j.kind)
-            .filter(|k| !matches!(k, Kind::Board(_)))
+            .filter(|k| *k != Kind::Board)
     }
-    fn start(&mut self, track: usize, op: Request) -> Result<()> {
+    fn start(&mut self, leg: Leg, op: Request) -> Result<()> {
         let map = self.map.clone().ok_or("Unsupported TAS course.")?;
         check(self.allowed, "WOS TAS is offline.")?;
         check(self.action().is_none(), "Wait for the WOS TAS request.")?;
         let kind = match op {
-            Request::Board(stage) => Kind::Board(stage),
+            Request::Board => Kind::Board,
             Request::Watch(..) => Kind::Watch,
             Request::Upload(_) => Kind::Upload,
         };
@@ -230,9 +226,9 @@ impl Board {
         thread::Builder::new()
             .name("wos-tas".into())
             .spawn(move || {
-                let _ = tx.send(request(&map, track, op).map_err(|e| e.to_string()));
+                let _ = tx.send(request(&map, leg, op).map_err(|e| e.to_string()));
             })?;
-        self.job = Some(Job { track, rx, kind });
+        self.job = Some(Job { leg, rx, kind });
         self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
@@ -242,16 +238,13 @@ impl Board {
             self.revision = self.revision.wrapping_add(1);
         }
     }
-    fn selected(c: &Console) -> Option<usize> {
+    fn selected(c: &Console) -> Option<Leg> {
         let b = &c.board;
-        let leg = b.legs.get(b.leg)?.leg;
-        (b.tas && b.pinned && leg.1 == 0).then_some(leg.0)
+        (b.tas && b.pinned).then_some(b.legs.get(b.leg)?.leg)
     }
     // A preview is not permission to play a replay. Only Tab owns selected().
     fn requested(c: &Console) -> Option<Leg> {
-        Self::selected(c)
-            .map(|track| (track, 0))
-            .or_else(|| c.lab.tas_leg())
+        Self::selected(c).or_else(|| c.lab.tas_leg())
     }
     fn fetch(&mut self, c: &Console) {
         if self.allowed
@@ -262,7 +255,7 @@ impl Board {
                 .pages
                 .get(&leg)
                 .is_none_or(|p| p.rows.is_some() && p.when.elapsed() >= Duration::from_secs(60))
-            && self.start(leg.0, Request::Board(leg.1)).is_err()
+            && self.start(leg, Request::Board).is_err()
         {
             self.store(leg, None);
         }
@@ -296,6 +289,30 @@ impl Game {
         }
         Submission::Ready
     }
+    // Only called on a worker's terminal event, never replay, pause or retry.
+    pub(super) fn offer_tas(&mut self, c: &mut Console) {
+        let (Some(target), Some(frame)) = (self.finder.target, self.finder.frame.as_ref()) else {
+            return;
+        };
+        if !self.finder.can_submit() {
+            return;
+        }
+        let ticks = frame.lead.len() - frame.zero - 1;
+        let best = self.tas.finishes.entry(target.leg()).or_insert(usize::MAX);
+        if ticks >= *best {
+            return;
+        }
+        *best = ticks;
+        if c.on("tas_prompt") && !self.quit && self.submission() == Submission::Ready {
+            if !c.board.open {
+                c.show_scores(true, true);
+            }
+            if let Err(e) = self.submit_tas(c) {
+                c.log(&format!("TAS: {e}"));
+                c.board_note(&e.to_string());
+            }
+        }
+    }
     pub(super) fn submit_tas(&mut self, c: &mut Console) -> Result<()> {
         check(self.tas.allowed, "WOS TAS is offline.")?;
         check(
@@ -308,29 +325,29 @@ impl Game {
         )?;
         check(
             self.submission() == Submission::Ready,
-            "WOS accepts finished Main and Bonus runs only.",
+            "Finish a Main, Stage or Bonus search before posting.",
         )?;
         let map = Map::named(&c.level).ok_or("Unsupported TAS course.")?;
         check(
             self.tas.map.as_deref() == Some(map.name),
             "TAS map changed.",
         )?;
-        let track = self.finder.target.ok_or("No course.")?.leg().0;
+        let leg = self.finder.target.ok_or("No course.")?.leg();
         let frame = self.finder.frame.as_ref().ok_or("No line selected.")?;
-        let body = rec::encode(map.name, track, frame)?;
-        self.tas.start(track, Request::Upload(body))?;
+        let body = rec::encode(map.name, leg, frame)?;
+        self.tas.start(leg, Request::Upload(body))?;
         self.tas.attached = Some(frame.clone());
         c.board_note("Confirm the public upload in the WOS window.");
         Ok(())
     }
     pub(super) fn watch_tas(&mut self, c: &mut Console, id: usize) {
-        let Some(track) = Board::selected(c) else {
+        let Some(leg) = Board::selected(c) else {
             return;
         };
-        let Some(entry) = self.tas.rows((track, 0)).iter().find(|r| r.id == id) else {
+        let Some(entry) = self.tas.rows(leg).iter().find(|r| r.id == id) else {
             return;
         };
-        match self.tas.start(track, Request::Watch(id, entry.ticks)) {
+        match self.tas.start(leg, Request::Watch(id, entry.ticks)) {
             Ok(()) => c.board_note("Loading public TAS replay..."),
             Err(e) => c.board_note(&e.to_string()),
         }
@@ -347,13 +364,13 @@ impl Game {
             Err(TryRecvError::Empty) => return,
             Err(_) => Err("WOS TAS worker stopped.".into()),
         };
-        let Job { track, kind, .. } = self.tas.job.take().unwrap();
-        if let Kind::Board(stage) = kind {
+        let Job { leg, kind, .. } = self.tas.job.take().unwrap();
+        if kind == Kind::Board {
             let rows = match result {
                 Ok(Reply::Rows(rows)) => Some(rows),
                 _ => None,
             };
-            self.tas.store((track, stage), rows);
+            self.tas.store(leg, rows);
             return;
         }
         self.tas.revision = self.tas.revision.wrapping_add(1);
@@ -361,16 +378,15 @@ impl Game {
         let message = match result {
             Ok(Reply::Rows(_)) => return,
             Ok(Reply::Watch(frame)) => {
-                if !self.quit && Board::selected(c) == Some(track) {
+                if !self.quit && Board::selected(c) == Some(leg) {
+                    let target = match leg {
+                        (0, 0) => Target::Main,
+                        (0, stage) => Target::Stage(stage),
+                        (bonus, 0) => Target::Bonus(bonus),
+                        _ => return,
+                    };
                     self.close_watch();
-                    self.finder.show_line(
-                        if track == 0 {
-                            Target::Main
-                        } else {
-                            Target::Bonus(track)
-                        },
-                        frame,
-                    );
+                    self.finder.show_line(target, frame);
                     self.finder.public_replay = true;
                     c.board_done();
                 }
@@ -379,13 +395,13 @@ impl Game {
             Ok(Reply::Upload(state, id)) => {
                 self.tas.refresh();
                 if self.finder.can_submit()
-                    && self.finder.target.is_some_and(|t| t.leg() == (track, 0))
+                    && self.finder.target.is_some_and(|t| t.leg() == leg)
                     && self.finder.frame == attached
                 {
                     self.finder.receipt = Some(state);
                 }
                 if c.board.open {
-                    c.board.tas_result((track, 0));
+                    c.board.tas_result(leg);
                 }
                 if state == Submission::Pending {
                     format!("WOS TAS #{id} received. Waiting for review.")

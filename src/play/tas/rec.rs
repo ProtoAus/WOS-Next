@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! WOS sampled .rec interchange. Neither commands nor local player state
 //! are imported from a public recording. Playback only consumes bounded poses.
+use super::Leg;
 use std::fmt::Write;
 use wosnext::{
     Result, check,
     labfeed::{self, Batch, Dot, Phase},
 };
 
-pub(super) fn encode(name: &str, track: usize, b: &Batch) -> Result<Vec<u8>> {
+fn valid((track, stage): Leg) -> bool {
+    track <= 99 && stage <= 63 && (track == 0 || stage == 0)
+}
+
+pub(super) fn encode(name: &str, (track, stage): Leg, b: &Batch) -> Result<Vec<u8>> {
+    check(valid((track, stage)), "Unsupported WOS route.")?;
     b.validate()?;
     check(
         b.phase == Phase::Verified
@@ -17,8 +23,10 @@ pub(super) fn encode(name: &str, track: usize, b: &Batch) -> Result<Vec<u8>> {
             && b.pruned.is_empty(),
         "Not a finished TAS.",
     )?;
+    // Both Main and Stage 1 start at segment 0; leg distinguishes them.
+    let segment = stage.saturating_sub(1);
     let mut out = format!(
-        "FTESURF-REC 5\nmap {name}\ntrack {track}\nstartseg 0\nleg 0\ntickrate 0.015\nmovetickrate 0.015\nclock sampled\nflags 0\nbegin\n"
+        "FTESURF-REC 5\nmap {name}\ntrack {track}\nstartseg {segment}\nleg {stage}\ntickrate 0.015\nmovetickrate 0.015\nclock sampled\nflags 0\nbegin\n"
     );
     for (i, p) in b.lead.iter().enumerate() {
         let time = (i as i64 - b.zero as i64) as f64 * 0.015;
@@ -44,9 +52,11 @@ pub(super) fn encode(name: &str, track: usize, b: &Batch) -> Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
-pub(super) fn decode(data: &[u8], name: &str, track: usize, ticks: usize) -> Result<Batch> {
+pub(super) fn decode(data: &[u8], name: &str, (track, stage): Leg, ticks: usize) -> Result<Batch> {
     const BAD: &str = "Invalid WOS TAS recording.";
     check(data.len() <= 8 << 20 && (1..=100_000).contains(&ticks), BAD)?;
+    check(valid((track, stage)), BAD)?;
+    let (mut leg, mut start) = (None, None);
     let mut rows = std::str::from_utf8(data)?.lines();
     check(
         rows.next().is_some_and(|s| s.starts_with("FTESURF-REC ")),
@@ -70,7 +80,11 @@ pub(super) fn decode(data: &[u8], name: &str, track: usize, ticks: usize) -> Res
                 check(course.is_none(), BAD)?;
                 course = Some(value.ok_or(BAD)?.parse::<usize>()?);
             }
-            Some("leg" | "startseg") => check(value == Some("0"), BAD)?,
+            Some(field @ ("leg" | "startseg")) => {
+                let slot = if field == "leg" { &mut leg } else { &mut start };
+                check(slot.is_none(), BAD)?;
+                *slot = Some(value.ok_or(BAD)?.parse::<usize>()?);
+            }
             Some("movetickrate" | "tickrate") => {
                 let dt = value.ok_or(BAD)?.parse::<f64>()?;
                 if dt != 0. {
@@ -85,7 +99,9 @@ pub(super) fn decode(data: &[u8], name: &str, track: usize, ticks: usize) -> Res
         started
             && rate
             && map.is_some_and(|s| s.eq_ignore_ascii_case(name))
-            && course.unwrap_or(0) == track,
+            && course.unwrap_or(0) == track
+            && leg.unwrap_or(0) == stage
+            && start.unwrap_or(0) == stage.saturating_sub(1),
         BAD,
     )?;
     let mut lead: Vec<Dot> = vec![];

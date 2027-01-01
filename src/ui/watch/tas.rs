@@ -84,7 +84,7 @@ impl Ui {
                 Submission::Published => "Published on WOS. Open Tab > TAS to see public times.",
                 Submission::Pending => "WOS received this run. Waiting for review.",
                 Submission::Uploading => "Confirm your public upload in the WOS window.",
-                Submission::Unavailable => "WOS ranks full Main and Bonus runs only.",
+                Submission::Unavailable => "Requires a finished search and an online connection.",
             }
             .into()
         } else if f.camera == crate::play::finder::Mode::Free {

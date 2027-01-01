@@ -127,7 +127,7 @@ impl Ui {
                 ICE,
             ),
             _ if b.tas => (
-                "Public WOS TAS   /   Main and Bonus courses only   /   F5 refresh",
+                "Public WOS TAS   /   Left/Right to change course or stage   /   F5 refresh",
                 DIM,
             ),
             (_, None) => (

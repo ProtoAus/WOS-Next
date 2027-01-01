@@ -29,13 +29,14 @@ def read(path, limit):
         return data
 
 
-def board(name, track, leg):
-    if leg < 0 or (leg and track):
+def course(name, track, leg):
+    if not 0 <= leg <= 63 or (leg and track):
         raise ValueError('bad stage')
-    query = f'api/board?map={name}&track={track}'
-    if leg:
-        query += f'&leg={leg}'
-    doc = json.loads(read(query, 1 << 20))
+    return f'board?map={name}&track={track}' + (f'&leg={leg}' if leg else '')
+
+
+def standings(name, track, leg):
+    doc = json.loads(read('api/' + course(name, track, leg), 1 << 20))
     # Old servers can ignore an unknown parameter and return Main. A stage
     # preview must be explicitly identified by both the page and its runs.
     if doc.get('leg', 0) != leg:
@@ -46,11 +47,25 @@ def board(name, track, leg):
     for r in rows:
         if (r['map'], r['track'], r.get('leg', 0), r['state']) != (name, track, leg, 'shown'):
             raise ValueError('wrong course')
+    return rows
+
+
+def board(name, track, leg):
+    for r in standings(name, track, leg):
         who = ' '.join(r['name'].split())[:64] or 'Surfer'
         print(int(r['id']), int(r['ticks']), int(r['uploaded']), who, sep='\t')
 
 
-def upload(name, track, data):
+def upload(name, track, leg, data):
+    if leg:
+        # Older servers ignore leg in URLs. Don't offer a Main form instead.
+        try:
+            standings(name, track, leg)
+        except (OSError, ValueError, KeyError, TypeError):
+            print('unsupported')
+            return
+        finally:
+            signal.alarm(0)
     import gi
     gi.require_version('Gtk', '4.0')
     gi.require_version('WebKit', '6.0')
@@ -58,7 +73,7 @@ def upload(name, track, data):
 
     # The file is the exact Finder replay supplied over stdin, never a path.
     # FormData, authentication, confirmation and verdict stay on the WOS site.
-    route = 'Main' if not track else f'Bonus {track}'
+    route = f'Stage {leg}' if leg else f'Bonus {track}' if track else 'Main'
     title = f'{name}  /  {route}'
     win = Gtk.Window(title='World of Surf  /  Public TAS', default_width=980, default_height=740)
     layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -79,7 +94,8 @@ def upload(name, track, data):
     result = 'cancelled'
     sending = False
     post = ROOT + 'upload'
-    home = ROOT + f'board?map={name}&track={track}'
+    home = ROOT + course(name, track, leg)
+    filename = f'{name}-stage-{leg}.rec' if leg else f'{name}-{track}.rec'
     rec = base64.b64encode(data).decode('ascii')
     attach = '''(() => {
         if (![HOME,ROOT].includes(location.href)) return 'skip';
@@ -93,7 +109,7 @@ def upload(name, track, data):
         return form.elements.rec.files.length === 1 ? 'ready' : 'error';
     })()'''
     for token, value in [('HOME', home), ('ROOT', ROOT), ('POST', post),
-                         ('FILENAME', f'{name}-{track}.rec'), ('REPLAY', rec)]:
+                         ('FILENAME', filename), ('REPLAY', rec)]:
         attach = attach.replace(token, json.dumps(value))
 
     def done(message):
@@ -179,13 +195,13 @@ def main(action, name, route):
     if action == 'board':
         board(name, track, int(sys.argv[4]))
     elif action == 'watch':
-        rid = int(sys.argv[4])
+        rid = int(sys.argv[5])
         sys.stdout.buffer.write(read(f'run/{rid}.rec', 8 << 20))
     elif action == 'upload':
         data = sys.stdin.buffer.read((8 << 20) + 1)
         if not data.startswith(b'FTESURF-REC ') or len(data) > 8 << 20 or not data.isascii():
             raise ValueError('bad replay')
-        upload(name, track, data)
+        upload(name, track, int(sys.argv[4]), data)
     else:
         raise ValueError('bad action')
 

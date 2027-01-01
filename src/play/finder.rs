@@ -97,7 +97,7 @@ impl Finder {
                 .frame
                 .as_ref()
                 .is_some_and(|b| b.phase == Phase::Verified)
-            && matches!(self.target, Some(Target::Main | Target::Bonus(_)))
+            && self.target.is_some()
     }
     pub fn show_line(&mut self, target: Target, batch: Batch) {
         *self = Self {
@@ -295,6 +295,8 @@ impl Game {
         if error {
             c.lab.message(&text);
             self.saves.news(&text, true);
+        } else {
+            self.offer_tas(c);
         }
     }
 }

@@ -50,7 +50,7 @@ Changing maps discards the guide and stops its worker.
 
 ## Post a public TAS
 
-After a full **Main** or **Bonus** finish, choose **Post to WOS** in the viewer
+After a **Main**, **Stage** or **Bonus** finish, choose **Post to WOS** in the viewer
 or SurfLab, or enter
 `surfline submit`. Sign in through Steam in the WOS window. If needed, first
 [link your account](https://proto.bar/ftesurf/board/link). The game attaches
@@ -58,9 +58,18 @@ the sampled `.rec` for that run to the [WOS TAS form](https://play.proto.bar/tas
 Check the account, then click **Upload and check** to submit. Your Steam name
 and a downloadable replay will be public if WOS publishes it. Close the window
 before confirming to cancel. WOS can also hold the submission for review or
-refuse it. No stage, partial line or downloaded replay can be submitted.
+refuse it. No partial line or downloaded replay can be submitted.
 
-**Tab → WOS TAS** (T) reads WOS's public standings for the selected Main or Bonus.
+Choose a stage in F6 **before** searching. A stage runs to the next start
+or, for the last stage, the map finish. Stage 1 and Main rank separately.
+The game creates the `.rec` automatically; there's no file to find or convert.
+It never posts automatically. For an automatic prompt, set `tas_prompt 1`
+in the console. It opens the form on a new best for that route since loading
+the map. You still confirm on WOS; `tas_prompt 0` (default) turns it off.
+If WOS doesn't support stage uploads yet, the game won't send the recording
+or put your time on Main instead.
+
+**Tab → WOS TAS** (T) reads WOS's public standings for the selected Main, Stage or Bonus.
 Press F5 to refresh. Click a row or press Enter to watch its recording. Drag
 the timeline to scrub, Space to pause, Up/Down for speed, F for cameras, R to
 replay and Esc to close. TAS runs never enter Clean or Segmented times.

@@ -144,6 +144,21 @@ fn it_opens_at_the_stage_being_flown() {
 }
 
 #[test]
+fn tas_tab_keeps_the_selected_stage() {
+    let (mut c, mut g) = game(1);
+    g.course.as_mut().unwrap().arm(0, 3);
+    c.show_scores(true, true);
+    c.board.sync(&g);
+    press(&mut c, 2, "T");
+    c.board.sync(&g);
+    assert!(c.board.tas);
+    assert_eq!(c.board.legs[c.board.leg].leg, (0, 3));
+    press(&mut c, 2, "Left");
+    c.board.sync(&g);
+    assert_eq!(c.board.legs[c.board.leg].leg, (0, 2));
+}
+
+#[test]
 fn dates_are_words() {
     let [day, hour] = date(1_798_600_000);
     assert!(day.ends_with(" Dec 2026"), "{day}");

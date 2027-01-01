@@ -36,33 +36,47 @@ fn finish() -> Batch {
 #[test]
 fn sampled_rec_keeps_the_course_clock_and_real_post_step_poses() {
     let b = finish();
-    for track in [0, 3] {
-        let data = rec::encode("surf_garden", track, &b).unwrap();
+    for leg in [(0, 0), (0, 1), (0, 5), (3, 0)] {
+        let data = rec::encode("surf_garden", leg, &b).unwrap();
         let text = std::str::from_utf8(&data).unwrap();
+        let stage = leg.1;
+        assert!(text.contains(&format!(
+            "startseg {}\nleg {stage}\n",
+            stage.saturating_sub(1)
+        )));
         assert!(text.contains("begin\n-0.030 0 3 4 65 0 -20 5 40 0 0 0 0 0\n"));
         assert!(text.ends_with("end 7 10 2 0\n"));
-        let read = rec::decode(&data, "surf_garden", track, 7).unwrap();
+        let read = rec::decode(&data, "surf_garden", leg, 7).unwrap();
         assert_eq!(read.lead.len(), 8);
         for (sample, original) in read.lead.iter().zip(&b.lead[2..]) {
             assert_eq!(sample.pos, original.pos);
             assert_eq!(sample.vel, original.vel);
         }
-        assert!(rec::decode(&data, "surf_anubis", track, 7).is_err());
-        assert!(rec::decode(&data, "surf_garden", track + 1, 7).is_err());
-        assert!(rec::decode(&data, "surf_garden", track, 17).is_err());
+        assert!(rec::decode(&data, "surf_anubis", leg, 7).is_err());
+        for wrong in [(0, 0), (0, 1), (0, 5), (3, 0)] {
+            assert_eq!(
+                rec::decode(&data, "surf_garden", wrong, 7).is_ok(),
+                wrong == leg
+            );
+        }
+        assert!(rec::decode(&data, "surf_garden", leg, 17).is_err());
         for bad in [
-            text.replace("leg 0", "leg 2"),
+            text.replace(&format!("leg {stage}"), "leg 2"),
+            text.replace("startseg ", "startseg 9"),
+            text.replace("begin", "leg 0\nbegin"),
             text.replace(" 65 ", " NaN "),
             text.replace("0.015", "0.01"),
             text.replace("end ", "truncated "),
         ] {
-            assert!(rec::decode(bad.as_bytes(), "surf_garden", track, 7).is_err());
+            assert!(rec::decode(bad.as_bytes(), "surf_garden", leg, 7).is_err());
         }
     }
+    assert!(rec::encode("surf_garden", (1, 1), &b).is_err());
+    assert!(rec::encode("surf_garden", (0, 64), &b).is_err());
     assert!(
         rec::encode(
             "surf_garden",
-            0,
+            (0, 0),
             &Batch {
                 phase: Phase::Partial,
                 ..b
@@ -145,9 +159,9 @@ fn late_preview_reply_belongs_to_the_original_stage() {
     c.lab.routes = vec![Target::Bonus(5)];
     let (tx, rx) = mpsc::channel();
     g.tas.job = Some(Job {
-        track: 0,
+        leg: (0, 5),
         rx,
-        kind: Kind::Board(5),
+        kind: Kind::Board,
     });
     assert!(g.tas.action().is_none());
     let before = g.tas.revision;
@@ -182,7 +196,7 @@ fn stale_uploads_and_cancellations_never_make_a_local_time() {
     for reply in [verdict("cancelled"), verdict("held 4"), verdict("shown 17")] {
         let (tx, rx) = mpsc::channel();
         g.tas.job = Some(Job {
-            track: 1,
+            leg: (0, 1),
             rx,
             kind: Kind::Upload,
         });
@@ -191,6 +205,6 @@ fn stale_uploads_and_cancellations_never_make_a_local_time() {
         g.poll_tas(&mut c);
         assert!(g.finder.receipt.is_none());
         assert!(g.tas.rows((0, 0)).is_empty());
-        assert!(g.tas.rows((1, 0)).is_empty());
+        assert!(g.tas.rows((0, 1)).is_empty());
     }
 }

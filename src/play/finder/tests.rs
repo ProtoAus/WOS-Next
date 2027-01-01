@@ -110,7 +110,40 @@ fn menu_and_camera_commands_leave_player_untouched() {
     assert_eq!(g.player, old);
 }
 #[test]
-fn only_live_whole_course_finishes_can_open_a_public_tas_upload() {
+fn prompts_are_optional_and_best_times_are_per_stage_per_map() {
+    let mut g = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
+    let mut c = Console::new("no_local_search_worker", false);
+    g.tas.open("surf_garden");
+    g.tas.allowed = true;
+    g.finder.show_line(Target::Main, line());
+    g.finder.fresh_finish = true;
+    assert!(!c.on("tas_prompt"));
+    g.offer_tas(&mut c);
+    assert!(!c.board.open);
+    c.run("tas_prompt 1");
+    assert!(c.on("tas_prompt"));
+    g.offer_tas(&mut c);
+    assert!(!c.board.open, "equal time does not prompt");
+    // No local map: observe the prompt action, without any network job.
+    g.finder.target = Some(Target::Stage(1));
+    g.offer_tas(&mut c);
+    assert!(c.board.open);
+    c.board.open = false;
+    g.tas.open("surf_anubis");
+    g.offer_tas(&mut c);
+    assert!(!c.board.open, "offline on this map");
+    g.tas.open("surf_garden");
+    g.tas.allowed = true;
+    g.offer_tas(&mut c);
+    assert!(c.board.open, "a new map session has no best yet");
+    c.board.open = false;
+    g.finder.show_line(Target::Stage(2), line());
+    g.offer_tas(&mut c);
+    assert!(!c.board.open, "watching is not searching");
+}
+
+#[test]
+fn only_live_finishes_can_open_a_public_tas_upload() {
     use crate::{course::Kind, play::tas::Submission, video::Event};
     let mut g = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
     g.course = Some(fixture());
@@ -119,14 +152,14 @@ fn only_live_whole_course_finishes_can_open_a_public_tas_upload() {
     g.finder.show_line(Target::Stage(2), line());
     assert_eq!(g.submission(), Submission::Unavailable);
     g.finder.fresh_finish = true;
-    assert!(!g.finder.can_submit());
+    assert!(g.finder.can_submit());
     g.finder.target = Some(Target::Bonus(1));
     assert!(g.finder.can_submit());
     assert_eq!(g.submission(), Submission::Unavailable); // network off
     assert!(g.submit_tas(&mut c).is_err());
     g.tas.allowed = true;
     assert_eq!(g.submission(), Submission::Ready);
-    g.finder.target = Some(Target::Main);
+    g.finder.target = Some(Target::Stage(2));
     g.finder_frame(&mut c, 0.);
     assert!(c.watch.tas && c.watch.open && !g.watching());
     assert_eq!(g.submission(), Submission::Ready);

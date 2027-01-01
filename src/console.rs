@@ -17,7 +17,7 @@ use std::{
 };
 use suggestions::Suggestions;
 const COMMANDS: &str = "kill exit unbindall key_listboundkeys alias differences host_writeconfig mounts mapmenu photos keybinds hud_edit bindslot maps map spots spot stage bonus main course surflab surfline restart noclip thirdperson firstperson freecam quit toggleconsole clear echo help find cvarlist cmdlist bind unbind bindlist exec writeconfig toggle incrementvar set seta screenshot getpos setpos setang viewpos savepos loadpos rewind save_menu sl_save sl_load sl_goto sl_next sl_prev sl_first sl_last sl_del sl_delall run_keep perf +showscores +sl_hold +forward +back +moveleft +moveright +jump +duck +speed +left +right +moveup +movedown";
-const VARS: &str = "rider_shell 4806251 rider_trim 3201519 rider_model 1 rider_gear 0 rider_crash 2 rider_breakage 1 rider_crashcam 1 cam_idealdist 128 rider_probe 0 developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 vid_vsync 0 r_lowlatency 1 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 r_cubeparallax 1 r_waterreflect 1 r_waterrate 144 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0 hud_timer_split 4 save_line 1 run_record 1 run_send 1 run_line 1 name Player zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_fps_x 0 hud_fps_y 0 hud_net_x 0 hud_net_y 1 hud_frametime_x 1 hud_frametime_y 0 hud_budget_x -1 hud_budget_y -1 hud_pipeline_x -1 hud_pipeline_y -1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0";
+const VARS: &str = "rider_shell 4806251 rider_trim 3201519 rider_model 1 rider_gear 0 rider_crash 2 rider_breakage 1 rider_crashcam 1 cam_idealdist 128 rider_probe 0 developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 vid_vsync 0 r_lowlatency 1 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 r_cubeparallax 1 r_waterreflect 1 r_waterrate 144 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0 hud_timer_split 4 save_line 1 run_record 1 run_send 1 tas_prompt 0 run_line 1 name Player zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_fps_x 0 hud_fps_y 0 hud_net_x 0 hud_net_y 1 hud_frametime_x 1 hud_frametime_y 0 hud_budget_x -1 hud_budget_y -1 hud_pipeline_x -1 hud_pipeline_y -1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0";
 const BINDS: &str = "w +forward s +back a +moveleft d +moveright space +jump ctrl +duck shift +speed q +left e +right mouse1 +left mouse2 +right mwheelup +jump mwheeldown +jump v noclip r restart t rewind tab +showscores f6 surflab z save_menu 1 sl_save 2 +sl_hold 4 sl_del f9 screenshot f10 quit ` toggleconsole";
 const SOURCE: &[(&str, &str)] = &[
     ("cl_maxfps", "fps_max"),
@@ -155,6 +155,9 @@ fn description(k: &str) -> &'static str {
         }
         "run_record" => {
             "Keep your input with each finished run in runs/ on this computer: mouse, bound keys, view. It stays there unless you set up a sender (run_send)."
+        }
+        "tas_prompt" => {
+            "Open the WOS confirmation form for a new SurfLab best this map session. Never auto-post. 0 off, 1 on."
         }
         "run_send" => {
             "Let ./sender, if you put one there, send new best times: 1 on, 0 off. Without it nothing is sent."
@@ -637,6 +640,7 @@ impl Console {
             | "zone_draw"
             | "run_record"
             | "run_send"
+            | "tas_prompt"
             | "zone_bonus"
             | "zonetype_start_draw"
             | "zonetype_end_draw"
@@ -774,6 +778,7 @@ impl Console {
                 | "zone_draw"
                 | "run_record"
                 | "run_send"
+                | "tas_prompt"
                 | "zone_bonus"
                 | "zonetype_start_draw"
                 | "zonetype_end_draw"
@@ -979,7 +984,7 @@ impl Console {
                     self.log("photos [local | online | drafts]  Open the 4K map checklist");
                     self.log("Practice: course | main | stage <n> | bonus <n> | !r | !m | !s <n> | !b <n>");
                     self.log("SurfLab: surflab or surfline menu. Pick a route and press Enter to find a line. Tab opens the leaderboard.");
-                    self.log("Public WOS TAS: Tab > TAS. After a Main or Bonus finish use surfline submit, then confirm on WOS.");
+                    self.log("Public WOS TAS: Tab > TAS. Use surfline submit after a finish, or tas_prompt 1 for new bests. Confirm on WOS.");
                     self.log("Saves: save_menu | sl_save | sl_load | sl_next | sl_prev | sl_del | rewind");
                     self.log(
                         "hud_edit | find hud | bind v noclip | exec name | writeconfig | toggle r_wireframe",

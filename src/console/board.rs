@@ -335,9 +335,6 @@ impl Board {
     fn pick_kind(&mut self, i: usize) {
         self.segmented = i == 1;
         self.tas = i == 2;
-        if self.tas && self.legs.get(self.leg).is_some_and(|l| l.leg.1 != 0) {
-            self.pick_leg(0);
-        }
         self.seen = None;
         self.menu = None;
         self.touch();
@@ -501,8 +498,8 @@ impl Board {
             let now = g
                 .finder
                 .target
-                .filter(|t| self.tas && t.leg().1 == 0)
-                .map_or(if self.tas { (track, 0) } else { now }, |t| t.leg());
+                .filter(|_| self.tas)
+                .map_or(now, |t| t.leg());
             if let Some(i) = self.legs.iter().position(|l| l.leg == now)
                 && i != self.leg
             {
