@@ -2,6 +2,7 @@
 //! Native full-screen map menu. Discovery, room membership, and online
 //! rankings are distinct: no remote display name becomes a console action.
 mod catalogue;
+mod editions;
 mod io;
 pub mod layout;
 pub mod story;
@@ -102,6 +103,7 @@ pub enum Hit {
     Lookup,
     Person(usize),
     Map(usize),
+    Edition(bool),
     Load,
     Retry,
     Roster,
@@ -115,6 +117,7 @@ pub enum Hit {
 #[derive(Default)]
 struct View {
     id: String,
+    family: String,
     first: usize,
     route: Route,
     offset: usize,
@@ -140,6 +143,8 @@ pub struct Browser {
     rider_people: bool,
     yaw: f32,
     pub maps: Vec<Map>,
+    /// Explicit Maps choices only. A filter or missing file never changes them.
+    picks: std::collections::BTreeMap<String, bool>,
     pub visible: Vec<usize>,
     pub first: usize,
     pub selected_index: usize,
@@ -192,6 +197,7 @@ impl Browser {
             revision: 1,
             hover: Hit::None,
             maps: vec![],
+            picks: Default::default(),
             visible: vec![],
             first: 0,
             selected_index: 0,
@@ -323,6 +329,9 @@ impl Browser {
             self.rail,
             self.roster,
         );
+        if self.build_switch().is_some() {
+            self.layout.with_editions();
+        }
         self.keep_mission();
         self.first = self
             .first
@@ -366,6 +375,10 @@ impl Browser {
         if self.page < 2 {
             self.views[self.page] = View {
                 id: self.selected().map(|m| m.id.clone()).unwrap_or_default(),
+                family: self
+                    .selected()
+                    .map(|m| m.family().to_owned())
+                    .unwrap_or_default(),
                 first: self.first,
                 route: self.route,
                 offset: self.offset,
@@ -398,19 +411,10 @@ impl Browser {
                 self.visible.sort_unstable();
                 self.visible.dedup();
             } else {
-                for (i, m) in self.maps.iter().enumerate() {
-                    if self.installed && !m.installed
-                        || self.tier != 0 && m.tier as usize != self.tier % 11
-                        || !m.id.contains(&self.query)
-                    {
-                        continue;
+                for i in 0..self.maps.len() {
+                    if let Some(build) = self.listed_build(i) {
+                        self.visible.push(build);
                     }
-                    if self.classes != 0
-                        && crate::maps::compat::course(&m.id) != (self.classes == 1)
-                    {
-                        continue;
-                    }
-                    self.visible.push(i)
                 }
             }
             self.roster = v.roster;
@@ -420,6 +424,16 @@ impl Browser {
                 self.route = v.route;
                 self.offset = v.offset;
                 self.board_first = v.board_first;
+            } else if self.page == 1
+                && !v.family.is_empty()
+                && let Some(i) = self
+                    .visible
+                    .iter()
+                    .position(|&i| self.maps[i].family() == v.family)
+            {
+                // The other edition may have different stages and pages.
+                self.selected_index = i;
+                self.first = v.first;
             }
         }
         self.refresh_key(true);
@@ -560,18 +574,21 @@ impl Browser {
         }
         self.restore();
     }
+    fn reset_map(&mut self) {
+        self.target = None;
+        self.route = (0, 0);
+        self.roster = self.page == 0;
+        self.offset = 0;
+        self.route_first = 0;
+        self.board_first = 0;
+        self.refresh_key(true);
+        self.relayout();
+    }
     fn select(&mut self, i: usize) {
         let i = i.min(self.visible.len().saturating_sub(1));
         if i != self.selected_index {
-            self.target = None;
             self.selected_index = i;
-            self.route = (0, 0);
-            self.roster = self.page == 0;
-            self.offset = 0;
-            self.route_first = 0;
-            self.board_first = 0;
-            self.refresh_key(true);
-            self.relayout();
+            self.reset_map();
         }
         self.first = self
             .first
@@ -711,6 +728,13 @@ impl Browser {
             }
             if has(l.installed) {
                 return Hit::Installed;
+            }
+            if self.build_switch().is_some() {
+                for css in [false, true] {
+                    if has(l.edition(css)) {
+                        return Hit::Edition(css);
+                    }
+                }
             }
         }
         let [x, y, w, h] = l.list;
@@ -912,6 +936,7 @@ impl Browser {
                 self.board_first = 0;
                 self.relayout()
             }
+            Hit::Edition(css) => self.choose_build(css),
             Hit::Source => {
                 self.source = (self.source + 1) % 3;
                 self.offset = 0;
@@ -1048,6 +1073,14 @@ impl Browser {
                 }
                 "home" => self.select(0),
                 "end" => self.select(self.visible.len()),
+                "left" | "right"
+                    if e.ctrl & 1 != 0
+                        && !self.drawer()
+                        && !self.looking
+                        && self.build_switch().is_some() =>
+                {
+                    return self.act(Hit::Edition(key == "right"), 0);
+                }
                 "left" | "right" if !self.roster => {
                     let i = self
                         .routes

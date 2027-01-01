@@ -56,6 +56,25 @@ pub fn row([x, y, w, h]: Rect, i: usize, n: usize) -> Rect {
     ]
 }
 impl Layout {
+    /// Reserve the middle of the action strip for the two build buttons.
+    pub(super) fn with_editions(&mut self) {
+        let end = self.roster[0] + self.roster[2];
+        let w = (end - self.play[0]).max(0.);
+        self.play[2] = self.play[2].min((w * 0.36).round());
+        self.roster[2] = self.roster[2].min((w * 0.28).round());
+        self.roster[0] = end - self.roster[2];
+    }
+    pub fn edition(&self, css: bool) -> Rect {
+        let [x, y, w, h] = self.play;
+        let left = x + w + 5.;
+        let width = (self.roster[0] - left - 3.).min(213. * self.scale);
+        let split = (width * if width < 150. * self.scale { 0.5 } else { 0.61 }).round();
+        if css {
+            [left + split, y, width - split - 3., h]
+        } else {
+            [left, y, split - 3., h]
+        }
+    }
     pub fn new(screen: [f32; 2], maps: bool, rail: bool, roster: bool) -> Self {
         let [w, h] = screen;
         let scale = (w / 1680.).min(h / 950.).clamp(0.84, 1.55);

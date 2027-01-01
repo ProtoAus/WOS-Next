@@ -31,6 +31,167 @@ fn rider(name: &str, map: &str) -> Player {
 fn middle([x, y, w, h]: Rect) -> [f32; 2] {
     [x + w * 0.5, y + h * 0.5]
 }
+fn editions(mom: bool, css: bool) -> Vec<Map> {
+    use catalogue::Edition;
+    vec![
+        Map {
+            installed: true,
+            ..Map::new("surf_abc")
+        },
+        Map {
+            public: true,
+            installed: mom,
+            tier: 1,
+            stages: Some(5),
+            edition: Some(Edition::Momentum("surf_boreas_css".into())),
+            ..Map::new("surf_boreas")
+        },
+        Map {
+            public: true,
+            installed: css,
+            tier: 3,
+            stages: Some(1),
+            edition: Some(Edition::Css("surf_boreas".into())),
+            ..Map::new("surf_boreas_css")
+        },
+    ]
+}
+
+#[test]
+fn editions_switch_the_real_load_board_and_route_but_not_the_lobby() {
+    let mut b = Browser::new(false);
+    b.replace_maps(editions(true, true));
+    b.go(1);
+    assert_eq!(b.visible, [0, 1]);
+    b.select(1);
+    assert_eq!(b.build_switch(), Some(false));
+    b.change_route(4);
+    b.offset = 50;
+    b.board_first = 3;
+    for screen in [
+        [720., 480.],
+        [1024., 768.],
+        [1280., 800.],
+        [1920., 1200.],
+        [3840., 2160.],
+    ] {
+        b.resize(screen);
+        for css in [false, true] {
+            let r = b.layout.edition(css);
+            assert!(
+                r[0] >= b.layout.play[0] + b.layout.play[2]
+                    && r[0] + r[2] <= b.layout.roster[0]
+                    && r[2] >= 30.,
+                "{screen:?}: {r:?}"
+            );
+            assert_eq!(b.hit(middle(r)), Hit::Edition(css));
+        }
+    }
+    b.act(Hit::Edition(true), 1);
+    assert_eq!(b.visible, [0, 2]);
+    assert_eq!(b.key.as_ref().unwrap().map, "surf_boreas_css");
+    assert_eq!(b.routes, [(0, 0), (0, 1)]);
+    assert_eq!((b.route, b.offset, b.board_first), ((0, 0), 0, 0));
+    b.act(Hit::Source, 1);
+    assert_eq!(b.build_switch(), Some(true));
+    b.replace_maps(editions(true, true));
+    assert_eq!(b.build_switch(), Some(true));
+    b.presence(
+        Connection::Online,
+        vec![
+            rider("Mint", "surf_boreas"),
+            rider("Blue", "surf_boreas_css"),
+            rider("Extra", "a_private"),
+        ],
+    );
+    assert_eq!(
+        b.playing(b.selected().unwrap()).next().unwrap().name,
+        "Blue"
+    );
+    b.act(Hit::Person(0), 1);
+    assert_eq!(b.visible.len(), 3);
+    assert_eq!(b.build_switch(), None);
+    assert_eq!(b.selected().unwrap().id, "surf_boreas");
+    b.go(1);
+    assert_eq!(b.selected().unwrap().id, "surf_boreas_css");
+    let mut c = Console::new("", false);
+    c.browser = Some(Box::new(b));
+    c.picker.open = true;
+    c.browser_event(&Event::sample(0, 2, "return"), "return");
+    assert_eq!(
+        c.actions.pop_front().as_deref(),
+        Some("map surf_boreas_css")
+    );
+}
+#[test]
+fn editions_fallback_only_while_required() {
+    let mut b = Browser::new(false);
+    b.replace_maps(editions(false, true));
+    b.go(1);
+    b.select(1);
+    assert_eq!(b.build_switch(), Some(true));
+    b.replace_maps(editions(true, true));
+    assert_eq!(b.build_switch(), Some(false));
+    b.text("BOREAS_CSS", false, false);
+    assert_eq!(b.build_switch(), Some(true));
+    b.text("", true, true);
+    assert_eq!(b.build_switch(), Some(false));
+    b.act(Hit::Tier(3), 1);
+    assert_eq!(b.build_switch(), Some(true));
+    b.act(Hit::Edition(false), 1);
+    assert_eq!(b.build_switch(), Some(true));
+    b.act(Hit::Tier(0), 1);
+    assert_eq!(b.build_switch(), Some(false));
+    b.act(Hit::Edition(true), 1);
+    b.classes = 1;
+    b.refilter();
+    assert_eq!(b.build_switch(), Some(false));
+    b.classes = 0;
+    b.refilter();
+    assert_eq!(b.build_switch(), Some(true));
+    b.replace_maps(editions(true, false));
+    b.act(Hit::Installed, 1);
+    assert_eq!(b.build_switch(), Some(false));
+    b.act(Hit::Installed, 1);
+    assert_eq!(b.build_switch(), Some(true));
+    let mut e = Event::sample(0, 2, "left");
+    e.ctrl = 1;
+    b.input(&e, "left", [0.; 2]);
+    assert_eq!(b.build_switch(), Some(false));
+}
+
+#[test]
+#[cfg(feature = "menu-web")]
+#[ignore = "opt-in anonymous public catalogue and local maps"]
+fn editions_live_catalogue() {
+    let data = crate::menu_web::catalogue().unwrap();
+    for remote in [None, Some(data.as_slice())] {
+        let mut b = Browser::new(false);
+        b.replace_maps(super::catalogue::load(remote).unwrap());
+        b.go(1);
+        let pairs = b.maps.iter().filter(|m| m.is_css()).count();
+        eprintln!(
+            "remote={} maps={} pairs={pairs} rows={}",
+            remote.is_some(),
+            b.maps.len(),
+            b.visible.len()
+        );
+        assert_eq!(b.visible.len() + pairs, b.maps.len());
+        if remote.is_some() {
+            assert!(pairs > 0);
+        }
+        for &i in &b.visible {
+            let m = &b.maps[i];
+            if m.is_css() {
+                let other = b
+                    .maps
+                    .binary_search_by(|p| p.id.as_str().cmp(m.family()))
+                    .unwrap();
+                assert!(m.installed && !b.maps[other].installed);
+            }
+        }
+    }
+}
 #[test]
 fn lobby_first_filters_and_exact_target() {
     let mut b = catalogue();

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **One map, two builds**: Maps groups linked Momentum and CS:S versions together. Momentum is selected by default unless only CS:S is installed. Switch beside Play or press Ctrl+Left / Ctrl+Right. Times and lobby joins still use the exact build.
+
 - **Story Mode and Events**: earn medals on the six timed courses and take on a new set of weekly challenges. Clean finishes count straight away, even while older times are loading. With `--menu-web` you can also view the original WOS ladders and public profiles. Those results stay separate from your Next times. See [Story Mode and Events](MENU.md#story-mode-and-events).
 
 - **Browse and join maps** from the [native menu](MENU.md). Lobby players on matching maps can see one another, chat and change their robot colours and equipment. Update the directory relay and clients together (WSR5). Classic practice rooms still use WSR1.

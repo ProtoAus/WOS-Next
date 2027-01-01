@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Only the local regular-file catalogue can mark a map playable. Legacy
-//! aliases are useful for artwork, never for joining rooms or reading times.
+//! aliases group Maps rows and artwork, never room membership or times.
 use super::{Rank, Route};
 use crate::{maps, paths};
 use std::{collections::BTreeMap, path::Path};
@@ -12,6 +12,13 @@ pub struct Tile {
     height: u32,
     key: u32,
 }
+/// Store slugs, not vector positions: adding a room-only map can move every
+/// subsequent row. Both Map objects remain independent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Edition {
+    Momentum(String),
+    Css(String),
+}
 #[derive(Default)]
 pub struct Map {
     pub id: String,
@@ -20,6 +27,9 @@ pub struct Map {
     /// Routes from the pinned timer document, never catalogue claims.
     pub timed: Vec<(usize, usize)>,
     pub public: bool,
+    pub edition: Option<Edition>,
+    pub(super) momentum: bool,
+    pub(super) css: bool,
     pub tier: u8,
     pub stages: Option<u16>,
     pub bonuses: Option<u16>,
@@ -33,6 +43,15 @@ impl Map {
             id: name.to_ascii_lowercase(),
             name: name.into(),
             ..Self::default()
+        }
+    }
+    pub fn is_css(&self) -> bool {
+        matches!(self.edition, Some(Edition::Css(_)))
+    }
+    pub fn family(&self) -> &str {
+        match &self.edition {
+            Some(Edition::Css(parent)) => parent,
+            _ => &self.id,
         }
     }
     pub fn routes(&self) -> Vec<Route> {
@@ -65,6 +84,15 @@ fn count(s: &str) -> Option<u16> {
 }
 
 type Index = BTreeMap<String, Map>;
+fn alias(parents: &mut BTreeMap<String, String>, name: &str, parent: &str) {
+    let parent = parent.to_ascii_lowercase();
+    let old = parents
+        .entry(name.to_ascii_lowercase())
+        .or_insert_with(|| parent.clone());
+    if *old != parent {
+        old.clear();
+    }
+}
 fn read_metadata(text: &str, entries: &mut Index, parents: &mut BTreeMap<String, String>) {
     let mut stamps = BTreeMap::new();
     let mut layout: BTreeMap<u16, BTreeMap<u16, String>> = BTreeMap::new();
@@ -132,7 +160,7 @@ fn read_metadata(text: &str, entries: &mut Index, parents: &mut BTreeMap<String,
                 }
             }
             ["variant", parent, name] if valid(parent) && valid(name) => {
-                parents.insert(name.to_ascii_lowercase(), parent.to_ascii_lowercase());
+                alias(parents, name, parent);
             }
             _ => (),
         }
@@ -160,7 +188,10 @@ fn public_list(text: &str, entries: &mut Index, parents: &mut BTreeMap<String, S
     }
     for line in lines.take(32768).filter(|s| s.len() <= 512) {
         let v: Vec<_> = line.split_ascii_whitespace().collect();
-        if !(10..=11).contains(&v.len())
+        // Current MAPDL v1 adds zoned, enabled, mode_enabled and an
+        // optional Ahop bit after `of`. Older exports stop before/after `of`.
+        if !matches!(v.len(), 10 | 11 | 14 | 15)
+            || v.len() >= 14 && v[11..].iter().any(|s| !matches!(*s, "0" | "1"))
             || v[0] != "dl"
             || v[2] != "surf"
             || !valid(v[1])
@@ -171,23 +202,51 @@ fn public_list(text: &str, entries: &mut Index, parents: &mut BTreeMap<String, S
         let id = v[1].to_ascii_lowercase();
         let m = entries.entry(id.clone()).or_insert_with(|| Map::new(v[1]));
         m.public = true;
+        m.momentum = v[3].contains(['m', 'b']);
+        m.css = v[3].contains('k');
         if tier(v[4]) != 0 {
             m.tier = tier(v[4])
         }
-        if let Some(parent) = v.get(10).filter(|s| valid(s)) {
-            let parent = parent.to_ascii_lowercase();
-            let old = parents.entry(id).or_insert_with(|| parent.clone());
-            if *old != parent {
-                old.clear()
+        if let Some(&parent) = v.get(10) {
+            if parent == "-" {
+                // An explicit standalone entry supersedes stale local aliases.
+                parents.remove(&id);
+            } else if valid(parent) {
+                alias(parents, &id, parent);
             }
         }
     }
 }
-fn inherit_art(entries: &mut Index, parents: BTreeMap<String, String>) {
+
+/// Only accept unambiguous one-hop `of` or legacy `variant` declarations.
+/// A suffix alone is not evidence. Missing builds and conflicting pairs
+/// keep their own rows, without changing either build's public status.
+fn editions(entries: &mut Index, parents: &BTreeMap<String, String>) {
+    let mut pairs = BTreeMap::new();
+    for (child, root) in parents {
+        let (Some(mom), Some(css)) = (entries.get(root), entries.get(child)) else {
+            continue;
+        };
+        if parents.contains_key(root) || (mom.public && !mom.momentum) || (css.public && !css.css) {
+            continue;
+        }
+        pairs
+            .entry(root)
+            .and_modify(|c| *c = None)
+            .or_insert(Some(child));
+    }
+    for (root, child) in pairs {
+        if let Some(child) = child {
+            entries.get_mut(root).unwrap().edition = Some(Edition::Momentum(child.clone()));
+            entries.get_mut(child).unwrap().edition = Some(Edition::Css(root.clone()));
+        }
+    }
+}
+fn inherit_art(entries: &mut Index, parents: &BTreeMap<String, String>) {
     for (name, parent) in parents {
-        if let Some(p) = entries.get(&parent) {
+        if let Some(p) = entries.get(parent) {
             let (tile, photo) = (p.tile, p.photo.clone());
-            if let Some(m) = entries.get_mut(&name) {
+            if let Some(m) = entries.get_mut(name) {
                 m.tile = m.tile.or(tile);
                 if m.photo.is_none() {
                     m.photo = photo
@@ -210,7 +269,7 @@ pub fn load(remote: Option<&[u8]>) -> Result<Vec<Map>, String> {
             public_list(text, &mut entries, &mut parents)
         }
     }
-    inherit_art(&mut entries, parents);
+    inherit_art(&mut entries, &parents);
     entries.retain(|_, m| m.public);
     for (name, _) in maps::catalog().map_err(|_| "Could not scan maps/")? {
         let m = entries
@@ -224,6 +283,7 @@ pub fn load(remote: Option<&[u8]>) -> Result<Vec<Map>, String> {
             m.timed = course.legs();
         }
     }
+    editions(&mut entries, &parents);
     // Optional, public-data-only batch export. No fetching one board per map.
     let snapshot = file(&root.join("data/podium.tsv"), 8 << 20).or_else(|| {
         if paths::portable() {
@@ -315,6 +375,58 @@ fn extract(bytes: &[u8], t: Tile) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     #[test]
+    fn edition_links_require_an_unambiguous_catalogue_pair() {
+        let mut e = Index::new();
+        let mut parents = BTreeMap::new();
+        read_metadata(
+            "variant surf_e surf_e_fix\nvariant surf_stale surf_stale_css",
+            &mut e,
+            &mut parents,
+        );
+        public_list(
+            concat!(
+                "FTESURF-MAPDL 1\n",
+                "dl surf_a_css surf k 2 20 2026 0 0 2 surf_a 1 1 1\n",
+                "dl surf_a surf km 1 10 2026 0 1 2 - 1 1 1\n",
+                "dl surf_b surf m 1 10 2026 0 1 2\n",
+                "dl surf_b_ksf surf km 1 10 2026 0 1 2 surf_b\n",
+                "dl surf_c surf m 1 10 2026 0 1 2\n",
+                "dl surf_c_css surf k 1 10 2026 0 1 2\n",
+                "dl surf_d surf m 1 10 2026 0 1 2\n",
+                "dl surf_d_css surf k 1 10 2026 0 1 2 surf_d\n",
+                "dl surf_d_fix surf k 1 10 2026 0 1 2 surf_d\n",
+                "dl surf_f surf k 1 10 2026 0 1 2 surf_absent\n",
+                "dl surf_stale surf m 1 10 2026 0 1 2 - 1 1 1\n",
+                "dl surf_stale_css surf k 1 10 2026 0 1 2 - 1 1 1\n",
+                "dl surf_invalid surf k 1 10 2026 0 1 2 surf_b 1 1 x\n",
+            ),
+            &mut e,
+            &mut parents,
+        );
+        for slug in ["surf_e", "surf_e_fix"] {
+            e.insert(
+                slug.into(),
+                Map {
+                    installed: true,
+                    ..Map::new(slug)
+                },
+            );
+        }
+        editions(&mut e, &parents);
+        for (mom, css) in [
+            ("surf_a", "surf_a_css"),
+            ("surf_b", "surf_b_ksf"),
+            ("surf_e", "surf_e_fix"),
+        ] {
+            assert_eq!(e[mom].edition, Some(Edition::Momentum(css.into())));
+            assert_eq!(e[css].edition, Some(Edition::Css(mom.into())));
+        }
+        assert_eq!(e.values().filter(|m| m.edition.is_some()).count(), 6);
+        assert!(!e.contains_key("surf_invalid"));
+        assert!(!e["surf_e_fix"].public);
+        assert_eq!(e["surf_a_css"].tier, 2);
+    }
+    #[test]
     fn variants_only_inherit_art() {
         let mut e = Index::new();
         let mut aliases = BTreeMap::new();
@@ -328,7 +440,7 @@ mod tests {
             &mut e,
             &mut aliases,
         );
-        inherit_art(&mut e, aliases);
+        inherit_art(&mut e, &aliases);
         assert_eq!(e.len(), 2);
         assert_eq!(e["surf_b"].photo, e["surf_a"].photo);
         assert_eq!(e["surf_b"].stages, None);

@@ -242,6 +242,8 @@ impl Ui {
             "Enter  Browse maps     F2  Bindings     F3  HUD     F4  Rider     F5  Refresh     F10  Quit"
         } else if b.page == 0 {
             "Enter  Join map     F2  Bindings     F3  HUD     F4  Rider     F5  Refresh     F10  Quit"
+        } else if b.build_switch().is_some() {
+            "Ctrl + Left / Right  Map build     Enter  Play     Tab  Filter     F5  Refresh     F10  Quit"
         } else {
             "Enter  Play    Left / Right  Route    Tab  Filter    F2  Bindings    F3  HUD    F5  Refresh    F10  Quit"
         };
@@ -541,6 +543,9 @@ impl Ui {
             } else {
                 format!("Tier {}", m.tier)
             };
+            if catalog && m.edition.is_some() {
+                spec.push_str(if m.is_css() { "  /  CS:S" } else { "  /  MOM" });
+            }
             if !m.installed {
                 spec.push_str("  /  Not installed")
             } else if let Some(t) = m.stages {
@@ -704,6 +709,19 @@ impl Ui {
             self.menu_chip(b, Hit::Retry, l.play, &title, true);
         } else {
             self.menu_chip(b, Hit::Load, l.play, &title, can_play && !mismatched);
+        }
+        if let Some(active_css) = b.build_switch() {
+            for css in [false, true] {
+                let rect = l.edition(css);
+                let label = if css {
+                    "CS:S"
+                } else if rect[2] < 87. * s {
+                    "MOM"
+                } else {
+                    "Momentum"
+                };
+                self.menu_chip(b, Hit::Edition(css), rect, label, css == active_css);
+            }
         }
         if b.status == Connection::Online || b.roster {
             self.menu_chip(b, Hit::Roster, l.roster, &format!("{n} playing"), b.roster);
