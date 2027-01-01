@@ -143,7 +143,7 @@ fn description(k: &str) -> &'static str {
         "+sl_hold" => "Load the selected save and stay there while held.",
         "sl_goto" => "Select and load save <n>.",
         "surfline" => {
-            "Surf Finder: surfline menu | main | N | bonus N | camera first/chase/start/free/player | pause | slow | replay | off. Also on Tab."
+            "Surf Finder: surfline menu | main | N | bonus N | camera first/chase/start/free/player | pause | slow | replay | submit | off. Also on Tab."
         }
         "sl_next" | "sl_prev" | "sl_first" | "sl_last" => "Select another save and go there.",
         "sl_del" => "Remove the selected save, or save <n>.",
@@ -969,7 +969,7 @@ impl Console {
                     self.log("thirdperson | firstperson | freecam [front] | cam_idealdist 128 | rider_crashcam 1");
                     self.log("photos [local | online | drafts]  Open the 4K map checklist");
                     self.log("Practice: course | main | stage <n> | bonus <n> | !r | !m | !s <n> | !b <n>");
-                    self.log("Surf Finder: surfline menu or tap Tab. Pick Main, a stage or a bonus. F to find a line, C to change view.");
+                    self.log("Surf Finder: surfline menu or tap Tab. F to find a line, C to change view, T for local TAS. Submit TAS or surfline submit saves a checked finish.");
                     self.log("Saves: save_menu | sl_save | sl_load | sl_next | sl_prev | sl_del | rewind");
                     self.log(
                         "hud_edit | find hud | bind v noclip | exec name | writeconfig | toggle r_wireframe",

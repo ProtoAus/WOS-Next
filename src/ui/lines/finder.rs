@@ -15,6 +15,11 @@ impl Ui {
         let (colour, status, detail) = if let Some(b) = &f.frame {
             self.lab_paths(view, b, f.cursor);
             if b.final_line() {
+                // Spectators already have the demo transport. Keep the compact
+                // HUD only when riding alongside a line.
+                if c.watch.tas {
+                    return;
+                }
                 let elapsed = (b.lead.len() - 1 - b.zero) as f32 * 0.015;
                 let at = (f.cursor as usize).min(b.lead.len() - 1);
                 progress = f.cursor / b.lead.len() as f32;
@@ -29,11 +34,9 @@ impl Ui {
                     (GOLD, "Partial  /  no finish".into())
                 };
                 let state = if f.paused {
-                    "Paused"
-                } else if f.slow {
-                    "0.5x"
+                    "Paused".to_string()
                 } else {
-                    "1x"
+                    format!("{}x", f.speed())
                 };
                 (
                     col,

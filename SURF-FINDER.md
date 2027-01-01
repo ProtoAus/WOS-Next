@@ -16,7 +16,7 @@ ramp transfers. You don't need a demo or an online account.
 * A **green** line reached a finish and replayed from rest. Main and stage
   finishes are checked with the recording checker. A **Local** bonus finish
   is replayed against the bonus timer, not certified as a recording. An
-  **amber partial** line only got partway. No result is a leaderboard entry.
+  **amber partial** line only got partway. No result is posted automatically.
 
 ## Watch or ride
 
@@ -28,7 +28,7 @@ cycle views. The result loops, with a rider animated from its movement.
 | Chase | Follow the guide from behind (default). |
 | First person | See the guide's actual look direction and eye height, including crouch. The guide model is hidden. |
 | Start | A stationary camera looking along the approach. |
-| Free | Look with the mouse, move with WASD, rise with jump and descend with crouch. |
+| Free | Hold right mouse to look around, move with WASD, rise with jump and descend with crouch. |
 | Play | Return to your own rider with the line still visible. |
 
 Watching doesn't pause your real timer. In the four spectator views your
@@ -38,6 +38,24 @@ your current attempt for a new unranked drill. **Hide** (H) removes the line;
 affect the guide only. These shortcuts apply in the pinned menu, not in play.
 Selecting a different route and starting a search replaces the old guide.
 Changing maps discards the guide and stops its worker.
+
+## Submit a local TAS
+
+After a verified main or stage finish, click **Submit TAS** in the viewer
+or on Tab, or use `surfline submit`. This saves the line you just watched
+under its own route. **Tab → TAS** (T) shows the fastest ten distinct lines
+on each route. Click a row or press Enter to replay it. Run-up before the
+start marker doesn't count. Partial lines and bonus previews can't be submitted.
+
+The viewer shares the demo controls: drag the timeline to scrub, Space to
+pause, Up/Down for speed, F for cameras, R to replay and Esc to close. A TAS
+has no playable snapshot, so **Replay** and **Submit TAS** replace the save
+and takeover buttons. Use **Tab → Play** to return to your rider.
+
+TAS times are local to this computer, separate from Clean and Segmented.
+Nothing is uploaded. The game stores visual samples in `tas/<map>.tas`, not
+commands or a recording for the checker. `--factory` keeps them in memory
+until you leave the map.
 
 ## Console examples
 
@@ -56,6 +74,7 @@ surfline back
 surfline step
 surfline slow
 surfline replay
+surfline submit
 surfline off
 ```
 

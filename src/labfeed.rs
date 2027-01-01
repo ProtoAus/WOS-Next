@@ -48,7 +48,7 @@ impl Dot {
         }
     }
 }
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Batch {
     pub phase: Phase,
     pub width: u32,

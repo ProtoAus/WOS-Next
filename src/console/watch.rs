@@ -113,6 +113,9 @@ pub const SPEEDS: [f32; 7] = [0.1, 0.25, 0.5, 1., 2., 4., 8.];
 
 pub struct Bar {
     pub open: bool,
+    /// A Finder line uses the same controls but has no playable snapshot.
+    pub tas: bool,
+    pub can_submit: bool,
     /// The right button is held: the mouse turns the free camera.
     pub look: bool,
     pub hover: Hit,
@@ -131,6 +134,8 @@ impl Default for Bar {
     fn default() -> Self {
         Self {
             open: false,
+            tas: false,
+            can_submit: false,
             look: false,
             hover: Hit::None,
             pointed: None,
@@ -150,7 +155,7 @@ impl Bar {
     }
     /// A run is shown, or no longer.
     pub fn show(&mut self, open: bool) {
-        if self.open != open {
+        if self.open != open || self.tas {
             *self = Self {
                 open,
                 pads: self.pads,
@@ -161,6 +166,16 @@ impl Bar {
 }
 
 impl Console {
+    pub(crate) fn show_tas(&mut self, visible: bool, rate: f32) {
+        if visible != self.watch.tas {
+            self.release();
+            self.watch.show(visible);
+            self.watch.tas = visible;
+        }
+        if visible {
+            self.watch.speed = SPEEDS.iter().position(|&s| s == rate).unwrap_or(3);
+        }
+    }
     pub fn watch_layout(&self) -> Layout {
         Layout::new(self.screen(), &self.watch.pads, self.watch.hours)
     }
@@ -211,6 +226,12 @@ impl Console {
                         Hit::Slower => self.change_speed(false),
                         Hit::Faster => self.change_speed(true),
                         Hit::Camera => send(self, "camera"),
+                        Hit::Go if self.watch.tas => {
+                            if self.watch.can_submit {
+                                self.actions.push_back("surfline submit".into());
+                            }
+                        }
+                        Hit::Save if self.watch.tas => send(self, "replay"),
                         Hit::Go => send(self, "go"),
                         Hit::Save => send(self, "save"),
                         Hit::Line => {
@@ -261,6 +282,9 @@ impl Console {
             "up" => return self.change_speed(true),
             "down" => return self.change_speed(false),
             "f" => return self.actions.push_back("viewer camera".into()),
+            "return" | "keypadenter" | "r" if self.watch.tas => {
+                return self.actions.push_back("viewer replay".into());
+            }
             "return" | "keypadenter" => {
                 return self.actions.push_back("viewer go".into());
             }
@@ -295,6 +319,8 @@ impl Console {
             return;
         };
         match cmd.as_str() {
+            "sl_save" | "savepos" | "sl_load" | "loadpos" | "+sl_hold" | "rewind"
+                if self.watch.tas => {}
             // The save keys work as in the game: one more, or back to the last.
             "sl_save" | "savepos" => self.actions.push_back("viewer save".into()),
             "sl_load" | "loadpos" => self.actions.push_back("sl_load".into()),

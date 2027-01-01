@@ -537,7 +537,10 @@ impl Game {
     /// Once a frame. Returns how far the view turned, for the mouse display:
     /// degrees of yaw and pitch.
     pub fn watch_frame(&mut self, c: &mut Console, elapsed: Duration) -> Option<[f32; 2]> {
-        c.watch.show(self.watch.is_some());
+        // The Finder shares the bar, not the demo or its simulation.
+        if !c.watch.tas || self.watch.is_some() {
+            c.watch.show(self.watch.is_some());
+        }
         c.watch.hours = (self.watch.as_ref()).is_some_and(|w| w.time.seconds >= 3600.);
         c.watch.own = self.watch.as_ref().is_some_and(|w| w.own());
         let mut w = self.watch.take()?;

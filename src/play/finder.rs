@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Ephemeral coaching. Nothing here injects a command into the player's run.
+//! Practice guides. Nothing here injects a command into the player's run.
 mod camera;
 mod job;
 #[cfg(test)]
 mod tests;
+mod transport;
 use super::{Game, watch::Camera};
 use crate::console::Console;
 pub use camera::Mode;
@@ -66,6 +67,10 @@ impl Target {
 
 #[derive(Default)]
 pub struct Finder {
+    // Set only when a live worker exits successfully. Replaying a stored
+    // visual never grants permission to submit it again.
+    fresh_finish: bool,
+    pub saved: bool,
     job: Option<job::Job>,
     pub target: Option<Target>,
     pub frame: Option<Batch>,
@@ -75,7 +80,7 @@ pub struct Finder {
     pub(crate) avatar: crate::rider::Guide,
     pub cursor: f32,
     pub paused: bool,
-    pub slow: bool,
+    speed_index: Option<usize>,
     last: Option<f32>,
 }
 impl Finder {
@@ -84,6 +89,15 @@ impl Finder {
     }
     pub fn searching(&self) -> bool {
         self.job.is_some()
+    }
+    pub fn can_submit(&self) -> bool {
+        self.fresh_finish
+            && !self.saved
+            && self
+                .frame
+                .as_ref()
+                .is_some_and(|b| b.phase == Phase::Verified)
+            && matches!(self.target, Some(Target::Main | Target::Stage(_)))
     }
     pub fn show_line(&mut self, target: Target, batch: Batch) {
         *self = Self {
@@ -112,7 +126,7 @@ impl Finder {
         )?;
         match arg {
             "pause" => self.paused = !self.paused,
-            "slow" => self.slow = !self.slow,
+            "slow" => self.set_speed(if self.speed() == 0.5 { 1. } else { 0.5 }),
             "replay" => {
                 self.paused = false;
                 self.cursor = 0.;
@@ -151,6 +165,7 @@ impl Finder {
                 });
                 let (mode, free) = (self.camera, self.free);
                 self.show_line(target, frame);
+                self.fresh_finish = true;
                 self.camera = mode;
                 self.free = free;
             } else {
@@ -164,8 +179,7 @@ impl Finder {
             && b.final_line()
             && !self.paused
         {
-            self.cursor =
-                (self.cursor + dt / 0.015 * if self.slow { 0.5 } else { 1. }) % b.lead.len() as f32;
+            self.cursor = (self.cursor + dt / 0.015 * self.speed()) % b.lead.len() as f32;
         }
         Ok(None)
     }
@@ -246,6 +260,13 @@ impl Game {
         }
     }
     pub fn finder_frame(&mut self, c: &mut Console, t: f32) {
+        self.update_finder(c, t);
+        if !self.watching() {
+            self.finder.sync_transport(c);
+            c.watch.can_submit = self.submission() == super::tas::Submission::Ready;
+        }
+    }
+    fn update_finder(&mut self, c: &mut Console, t: f32) {
         if !self.finder.active() {
             return;
         }
@@ -262,7 +283,10 @@ impl Game {
         }
         let (text, error) = match result {
             Ok(None) => return,
-            Ok(Some(text)) => (text, false),
+            Ok(Some(text)) => {
+                self.tas.mark_saved(&mut self.finder);
+                (text, false)
+            }
             Err(e) => {
                 self.finder = Finder::default();
                 (e.to_string(), true)

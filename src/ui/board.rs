@@ -47,7 +47,8 @@ impl Ui {
         }
         self.bar(&b.side, b.hover == Hit::Legs);
         for (i, name) in KINDS.iter().enumerate() {
-            let (bg, fg) = if b.segmented == (i == 1) {
+            let active = if b.tas { 2 } else { usize::from(b.segmented) };
+            let (bg, fg) = if active == i {
                 (SELECTED, ICE)
             } else if b.hover == Hit::Kind(i) {
                 (HOVER, INK)
@@ -55,6 +56,11 @@ impl Ui {
                 (WELL, DIM)
             };
             self.button(b.kinds[i], name, bg, fg);
+        }
+        if let Some(r) = b.submit
+            && (b.tas || b.submission != crate::play::tas::Submission::Unavailable)
+        {
+            self.submit_button(r, b.submission, b.hover == Hit::Submit);
         }
         let [left, top, ..] = b.list.rect;
         let right = left + width;
@@ -73,7 +79,13 @@ impl Ui {
             (ends[3] + hour, "Date"),
         ];
         self.label(left + PAD, b.names, SMALL, DIM, "#");
-        self.label(left + PAD + RANK, b.names, SMALL, DIM, "Player");
+        self.label(
+            left + PAD + RANK,
+            b.names,
+            SMALL,
+            DIM,
+            if b.tas { "Local TAS" } else { "Player" },
+        );
         for (x, name) in names {
             self.align_right(x, b.names, SMALL, DIM, name);
         }
@@ -151,7 +163,22 @@ impl Ui {
         let (tip, colour) = match (&b.note, b.lines.get(b.selected)) {
             (Some(note), _) => (note.as_str(), GOLD),
             _ if !b.pinned => ("Right-click for the pointer", DIM),
-            (_, None) => ("Left/Right stage   S clean or segmented   Esc closes", DIM),
+            _ if b.hover == Hit::Submit => (
+                "Save the verified guide to Local TAS. Never submitted as a human time.",
+                ICE,
+            ),
+            (_, Some(_)) if b.tas => (
+                "Local TAS   /   Click a line to replay   /   T for player times",
+                ICE,
+            ),
+            _ if b.tas => (
+                "Find a verified line, then choose Submit TAS. Saved on this computer only.",
+                DIM,
+            ),
+            (_, None) => (
+                "Left/Right stage   S clean or segmented   T local TAS   Esc closes",
+                DIM,
+            ),
             (_, Some(l)) if !l.playable => ("Only the time of this run was kept", DIM),
             _ => (
                 "Click to watch   Right-click for its demoline   S clean or segmented",

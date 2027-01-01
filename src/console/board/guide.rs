@@ -45,7 +45,7 @@ impl Board {
             camera: f.camera,
             searching: f.searching(),
             paused: f.paused,
-            slow: f.slow,
+            slow: f.speed() == 0.5,
         };
         if self.guide != guide {
             let resize = self.guide.height() != guide.height();

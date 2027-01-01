@@ -3,6 +3,7 @@
 //! and the mouse stays with the game. A short press, or a right click while it
 //! is held, keeps it open with the pointer. A page of the menus' window.
 mod guide;
+mod tas;
 use super::{
     Console,
     picker::Rect,
@@ -10,7 +11,7 @@ use super::{
 };
 use crate::{
     course::Kind,
-    play::{Game, board::Row, saves::clock},
+    play::{Game, board::Row, saves::clock, tas::Submission},
     video::Event,
 };
 use std::time::{Duration, Instant};
@@ -22,13 +23,14 @@ const FOOTER: f32 = 40.;
 const ROW: f32 = 26.;
 /// Width of the list of stages.
 const SIDE: f32 = 176.;
-pub const KINDS: [&str; 2] = ["Clean", "Segmented"];
+pub const KINDS: [&str; 3] = ["Clean", "Segmented", "TAS"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Hit {
     Close,
     Kind(usize),
     Guide(usize),
+    Submit,
     Leg(usize),
     Row(usize),
     /// An entry of a row's menu.
@@ -132,8 +134,13 @@ pub struct Leg {
     pub name: String,
     pub best: Option<String>,
 }
+#[derive(Clone, Copy)]
+pub enum Replay {
+    Player(Row),
+    Tas(usize),
+}
 pub struct Line {
-    pub row: Row,
+    pub replay: Replay,
     pub player: String,
     pub time: String,
     pub behind: String,
@@ -152,7 +159,10 @@ pub struct Board {
     since: Option<Instant>,
     pub revision: u64,
     pub panel: Rect,
-    pub kinds: [Rect; 2],
+    pub kinds: [Rect; 3],
+    pub tas: bool,
+    pub submit: Option<Rect>,
+    pub submission: Submission,
     pub side: List,
     pub list: List,
     /// The line with the column names.
@@ -173,7 +183,7 @@ pub struct Board {
     /// So many lines are shown in the world.
     demolines: usize,
     // What the lines were made from.
-    seen: Option<(u64, u64, usize, bool)>,
+    seen: Option<(u64, u64, usize, bool, bool, u64)>,
     // Go to the leg being flown, at the next look.
     fresh: bool,
 }
@@ -247,8 +257,15 @@ impl Board {
         self.side
             .place([left, top, SIDE - 14., (bottom - top).max(1.)]);
         let from = left + SIDE + 8.;
-        let width = 104.;
-        self.kinds = [0., 1.].map(|i| [from + i * (width + 6.), top, width, 30.]);
+        let width = ((right - from - 206.) * 0.5).clamp(83., 104.);
+        self.kinds = [
+            [from, top, width, 30.],
+            [from + width + 6., top, width, 30.],
+            [from + 2. * width + 12., top, 61., 30.],
+        ];
+        let start = from + 2. * width + 80.;
+        self.submit =
+            (right - start >= 68.).then_some([start, top, (right - start).min(127.), 30.]);
         self.names = top + 52.;
         let rows = top + 60.;
         self.list
@@ -272,6 +289,7 @@ impl Board {
         *self = Self {
             revision: self.revision.wrapping_add(1),
             segmented: self.segmented,
+            tas: self.tas,
             ..Self::default()
         };
     }
@@ -283,6 +301,9 @@ impl Board {
 
     /// Beside the pointer, inside the window.
     pub(crate) fn open_menu(&mut self, i: usize, [x, y]: [f32; 2]) {
+        if self.tas {
+            return;
+        }
         self.select(i);
         self.hover = Hit::Row(i);
         self.note = None;
@@ -319,8 +340,12 @@ impl Board {
         (self.selected, self.list.first) = (0, 0);
         self.note = None;
     }
-    fn pick_kind(&mut self, segmented: bool) {
-        self.segmented = segmented;
+    fn pick_kind(&mut self, i: usize) {
+        self.segmented = i == 1;
+        self.tas = i == 2;
+        self.seen = None;
+        self.menu = None;
+        self.touch();
         (self.selected, self.list.first) = (0, 0);
         self.note = None;
     }
@@ -340,6 +365,9 @@ impl Board {
             .find(|(r, _, _)| inside(*r))
         {
             return hit;
+        }
+        if self.submission == Submission::Ready && self.submit.is_some_and(inside) {
+            return Hit::Submit;
         }
         if let Some(i) = self.kinds.iter().position(|&r| inside(r)) {
             return Hit::Kind(i);
@@ -391,7 +419,8 @@ impl Board {
                 "end" => self.select(self.list.n),
                 "left" => self.pick_leg(self.leg.saturating_sub(1)),
                 "right" => self.pick_leg(self.leg + 1),
-                "s" if e.clicks == 0 => self.pick_kind(!self.segmented),
+                "s" if e.clicks == 0 => self.pick_kind(usize::from(!self.segmented && !self.tas)),
+                "t" if e.clicks == 0 => self.pick_kind(if self.tas { 0 } else { 2 }),
                 _ if e.clicks == 0 && self.guide_key(key) != Hit::None => {
                     done = self.guide_key(key)
                 }
@@ -434,7 +463,7 @@ impl Board {
                             }
                         }
                         Hit::Leg(i) => self.pick_leg(i),
-                        Hit::Kind(i) => self.pick_kind(i == 1),
+                        Hit::Kind(i) => self.pick_kind(i),
                         Hit::Row(i) => {
                             self.select(i);
                             done = Hit::Row(i);
@@ -486,6 +515,11 @@ impl Board {
                 (0, false) => (0, 0),
                 _ => (track, 0),
             };
+            let now = g
+                .finder
+                .target
+                .filter(|_| self.tas)
+                .map_or(now, |t| t.leg());
             if let Some(i) = self.legs.iter().position(|l| l.leg == now)
                 && i != self.leg
             {
@@ -494,8 +528,25 @@ impl Board {
             self.side.show(self.leg);
         }
         let lines = &g.demolines;
-        let key = (g.times.revision, lines.revision, self.leg, self.segmented);
+        let submission = g.submission();
+        if self.submission != submission {
+            self.submission = submission;
+            self.touch();
+        }
+        let key = (
+            g.times.revision,
+            lines.revision,
+            self.leg,
+            self.segmented,
+            self.tas,
+            g.tas.revision,
+        );
         if self.seen == Some(key) {
+            return;
+        }
+        self.seen = Some(key);
+        if self.tas {
+            self.sync_tas(g, self.legs[self.leg].leg);
             return;
         }
         let kind = [Kind::Clean, Kind::Segmented][usize::from(self.segmented)];
@@ -522,7 +573,7 @@ impl Board {
                     },
                     date: date(row.time.at),
                     playable: f.playable && g.times.same_map(f),
-                    row,
+                    replay: Replay::Player(row),
                 }
             })
             .collect();
@@ -533,13 +584,15 @@ impl Board {
         } else {
             "No times here yet."
         };
-        self.list.n = self.lines.len();
         self.demolines = lines.lines.len();
+        self.finish_list();
+    }
+    fn finish_list(&mut self) {
+        self.list.n = self.lines.len();
         self.menu = None;
         self.select(self.selected);
         self.list.scroll(self.list.first);
         self.side.scroll(self.side.first);
-        self.seen = Some(key);
         self.touch();
     }
 }
@@ -566,7 +619,7 @@ impl Console {
         self.hud.close();
         b.layout(self.windows.menu);
         b.open = true;
-        b.fresh = !self.watch.open;
+        b.fresh = !self.watch.open || self.watch.tas;
         b.since = Some(Instant::now());
         b.touch();
         if typed {
@@ -633,7 +686,10 @@ impl Console {
                     let Some(l) = self.board.lines.get(line) else {
                         return;
                     };
-                    let ((track, stage), row) = (l.row.time.leg, l.row);
+                    let Replay::Player(row) = l.replay else {
+                        return;
+                    };
+                    let (track, stage) = row.time.leg;
                     let place = line + 1;
                     let run = format!("{} {} {track} {stage} {place}", row.file, row.tick);
                     return self.actions.push_back(format!("demoline {run}"));
@@ -643,15 +699,28 @@ impl Console {
         };
         match hit {
             Hit::Guide(i) => self.guide_action(i),
+            Hit::Submit => self.actions.push_back("surfline submit".into()),
             Hit::Close => {
                 self.board.close();
                 self.release();
             }
             Hit::Row(i) => {
-                let Some(l) = self.board.lines.get(i) else {
+                // A second input can arrive before the new tab has drawn.
+                let Some(l) = self
+                    .board
+                    .lines
+                    .get(i)
+                    .filter(|l| self.board.tas == matches!(l.replay, Replay::Tas(_)))
+                else {
                     return;
                 };
-                let ((track, stage), row) = (l.row.time.leg, l.row);
+                let row = match l.replay {
+                    Replay::Tas(index) => {
+                        return self.actions.push_back(format!("watch_tas {index}"));
+                    }
+                    Replay::Player(row) => row,
+                };
+                let (track, stage) = row.time.leg;
                 self.actions
                     .push_back(format!("watch {} {} {track} {stage}", row.file, row.tick));
                 self.board.note = None;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! The viewer's bar: what is shown, the buttons and the timeline.
+mod tas;
 use super::{
     CARD, DIM, GOLD, ICE, INK, Ui, WELL, alpha,
     bindings::legend,
@@ -9,7 +10,7 @@ use crate::{
     console::{
         Console,
         board::{date, leg_name},
-        watch::Hit,
+        watch::{Hit, Layout},
     },
     course::Kind,
     play::{Game, saves::clock},
@@ -25,11 +26,17 @@ fn speed(v: f32) -> String {
 
 impl Ui {
     pub(super) fn watch(&mut self, c: &Console, g: &Game) {
-        let Some(w) = &g.watch else { return };
+        // The pinned leaderboard owns the pointer and already has playback
+        // controls. Don't let an inactive second bar peek through it.
+        if c.board.pinned || (g.watch.is_none() && !c.watch.tas) {
+            return;
+        }
         let l = c.watch_layout();
         let [x, y, width, h] = l.panel;
         // What was saved, or why not.
-        if let Some((text, bad)) = g.saves.note() {
+        if !c.watch.tas
+            && let Some((text, bad)) = g.saves.note()
+        {
             let w = self.width(SMALL, text) + 28.;
             let left = (x + (width - w) * 0.5).round();
             self.rect(left, y - 40., w, 30., CARD, alpha(WELL, 0.94));
@@ -37,6 +44,15 @@ impl Ui {
             self.label(left + 14., y - 20., SMALL, colour, text);
         }
         self.rect(x, y, width, h, CARD, alpha(WELL, 0.94));
+        let close = if c.watch.hover == Hit::Close {
+            [0.75, 0.24, 0.31, 1.]
+        } else {
+            HOVER
+        };
+        self.button(l.close, "X", close, INK);
+        let Some(w) = &g.watch else {
+            return self.tas_viewer(c, g, &l);
+        };
         let base = l.close[1] + 20.;
         let mut left = x + 14.;
         let room = l.slower[0] - 12. - left;
@@ -65,14 +81,6 @@ impl Ui {
         left += must;
         let room = (l.slower[0] - 12. - left).max(0.);
         self.clipped([left, base], SMALL, DIM, &rest, room);
-        let close = if c.watch.hover == Hit::Close {
-            [0.75, 0.24, 0.31, 1.]
-        } else {
-            HOVER
-        };
-        self.button(l.close, "X", close, INK);
-        let bg = |hit| if c.watch.hover == hit { ICE } else { HOVER };
-        let fg = |hit| if c.watch.hover == hit { WELL } else { INK };
         if let Some(done) = w.loading() {
             let [a, b, w, h] = l.line;
             self.rect(a, b, w, h, 4., HOVER);
@@ -81,28 +89,37 @@ impl Ui {
             self.align_right(x + width - 14., b + 11., SMALL, DIM, &text);
             return;
         }
+        self.transport(
+            c,
+            &l,
+            w.playing,
+            w.speed,
+            if w.camera.is_some() {
+                "First person"
+            } else {
+                "Free camera"
+            },
+        );
+        self.demo_timeline(c, &l, w);
+    }
+    fn transport(&mut self, c: &Console, l: &Layout, playing: bool, rate: f32, camera: &str) {
+        let bg = |hit| if c.watch.hover == hit { ICE } else { HOVER };
+        let fg = |hit| if c.watch.hover == hit { WELL } else { INK };
+        let base = l.close[1] + 20.;
         for (r, hit, text) in [
             (l.slower, Hit::Slower, "-"),
             (l.faster, Hit::Faster, "+"),
-            (
-                l.camera,
-                Hit::Camera,
-                if w.camera.is_some() {
-                    "First person"
-                } else {
-                    "Free camera"
-                },
-            ),
+            (l.camera, Hit::Camera, camera),
         ] {
             self.button(r, text, bg(hit), fg(hit));
         }
         let [a, _, b, _] = l.speed;
-        self.text(a + b * 0.5, base, SMALL, INK, &speed(w.speed), false, true);
+        self.text(a + b * 0.5, base, SMALL, INK, &speed(rate), false, true);
         // Play and pause as shapes: the font has no such signs.
         let [a, b, bw, bh] = l.play;
         self.rect(a, b, bw, bh, 6., bg(Hit::Play));
         let (mx, my) = (a + bw * 0.5, b + bh * 0.5);
-        if w.playing {
+        if playing {
             for dx in [-5., 2.] {
                 self.rect(mx + dx, my - 6., 3., 12., 0., fg(Hit::Play));
             }
@@ -120,10 +137,21 @@ impl Ui {
             }
         }
         let [lx, ly, lw, lh] = l.line;
+        self.rect(lx, ly + lh * 0.5 - 3., lw, 6., 3., HOVER);
+    }
+    fn viewer_cursor(&mut self, l: &Layout, now: f32, [time, all]: [f64; 2]) {
+        let [x, _, width, _] = l.panel;
+        let mid = l.line[1] + 0.5 * l.line[3];
+        self.rect(now - 6., mid - 6., 12., 12., 6., INK);
+        let text = format!("{} / {}", clock(time), clock(all));
+        self.align_right(x + width - 14., mid + 5., SMALL, INK, &text);
+    }
+    fn demo_timeline(&mut self, c: &Console, l: &Layout, w: &crate::play::watch::Watch) {
+        let [_, y, _, h] = l.panel;
+        let [lx, ly, lw, lh] = l.line;
         let mid = ly + lh * 0.5;
         let at = |t: f64| lx + lw * w.along(t);
         let now = at(w.at);
-        self.rect(lx, mid - 3., lw, 6., 3., HOVER);
         // What of the run is prepared, as long as it is not all of it.
         for [from, to] in w.prepared() {
             let (from, to) = (at(from), at(to));
@@ -139,10 +167,9 @@ impl Ui {
         for &cut in &w.cuts {
             self.rect(at(cut).round(), mid - 6., 2., 12., 0., GOLD);
         }
-        self.rect(now - 6., mid - 6., 12., 12., 6., INK);
-        let [time, all] = w.clock();
-        let text = format!("{} / {}", clock(time), clock(all));
-        self.align_right(x + width - 14., mid + 5., SMALL, INK, &text);
+        self.viewer_cursor(l, now, w.clock());
+        let bg = |hit| if c.watch.hover == hit { ICE } else { HOVER };
+        let fg = |hit| if c.watch.hover == hit { WELL } else { INK };
         for (r, hit, text) in [
             (l.go, Hit::Go, "Play from here"),
             (l.save, Hit::Save, "Save here"),

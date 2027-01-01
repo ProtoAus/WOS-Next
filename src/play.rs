@@ -11,6 +11,7 @@ mod history;
 mod history_tests;
 pub mod record;
 pub mod saves;
+pub mod tas;
 // Serialize tests that activate the single native collision world.
 #[cfg(test)]
 pub(crate) static MOVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -76,6 +77,7 @@ pub struct Game {
     /// Lines of runs to fly along.
     pub demolines: demoline::Demolines,
     pub finder: finder::Finder,
+    pub tas: tas::Board,
     /// The rewind key was pressed in a clean run: once more, and it is no longer.
     asked: Option<std::time::Instant>,
     /// The way of the last watched run, and its number.
@@ -207,6 +209,7 @@ impl Game {
             watch: None,
             demolines: Default::default(),
             finder: Default::default(),
+            tas: Default::default(),
             run_line: None,
             asked: None,
             warped: false,
@@ -466,6 +469,20 @@ impl Game {
                         }
                     }
                 }
+                "surfline" if args == "submit" => {
+                    if c.watch.tas && !c.board.open && self.finder.can_submit() {
+                        c.finder_menu();
+                    }
+                    if let Err(e) = self.submit_tas(c) {
+                        c.log(&format!("TAS: {e}"));
+                        c.board_note(&e.to_string());
+                    }
+                }
+                "watch_tas" => {
+                    if let Ok(index) = args.parse() {
+                        self.watch_tas(c, index);
+                    }
+                }
                 "surfline" => self.find_line(c, args),
                 "guide_practice" => {
                     if let Some(target) = self.finder.target
@@ -506,6 +523,7 @@ impl Game {
                         c.board_failed(&e.to_string());
                     }
                 }
+                "viewer" if c.watch.tas && !self.watching() => self.finder.transport(args),
                 "viewer" if args == "close" => {
                     self.close_watch();
                     c.watch.show(false);

@@ -110,6 +110,59 @@ fn menu_and_camera_commands_leave_player_untouched() {
     assert_eq!(g.player, old);
 }
 #[test]
+fn the_shared_viewer_only_posts_a_fresh_verified_finish_to_tas() {
+    use crate::{course::Kind, play::tas::Submission, video::Event};
+    let mut g = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
+    g.course = Some(fixture());
+    let mut c = Console::new("surf_anubis", false);
+    g.open_runs("surf_anubis", false, &mut c);
+    g.finder.show_line(Target::Stage(2), line());
+    assert_eq!(g.submission(), Submission::Unavailable);
+    g.finder.fresh_finish = true;
+    g.finder.target = Some(Target::Bonus(1));
+    assert!(!g.finder.can_submit());
+    g.finder.target = Some(Target::Stage(2));
+    g.finder_frame(&mut c, 0.);
+    assert!(c.watch.tas && c.watch.open && !g.watching());
+    assert_eq!(g.submission(), Submission::Ready);
+    let player = g.player;
+    let click = |c: &mut Console, [x, y, w, h]: [f32; 4]| {
+        for kind in [6, 7] {
+            let mut e = Event::sample(0, kind, "");
+            (e.key, e.x, e.y) = (1, x + w / 2., y + h / 2.);
+            c.event(&e);
+        }
+    };
+    let bar = c.watch_layout();
+    click(&mut c, bar.line);
+    click(&mut c, bar.faster);
+    g.actions(&mut c);
+    assert!(g.finder.paused);
+    assert!((g.finder.cursor - 0.5).abs() < 0.01);
+    assert_eq!(g.finder.speed(), 2.);
+    click(&mut c, bar.go);
+    g.actions(&mut c);
+    assert_eq!(g.submission(), Submission::Saving);
+    c.board.sync(&g);
+    g.last_times(&mut c);
+    c.board.sync(&g);
+    assert!(c.board.open && c.board.tas);
+    assert_eq!(g.submission(), Submission::Saved);
+    assert!(g.times.rows((0, 2), Kind::Clean).is_empty());
+    assert!(g.times.rows((0, 2), Kind::Segmented).is_empty());
+    assert_eq!(c.board.lines.len(), 1);
+    assert_eq!(c.board.lines[0].time, "0:00.015");
+    let e = Event::sample(0, 2, "Return");
+    c.event(&e);
+    g.actions(&mut c);
+    assert!(!c.board.open && !g.finder.paused && !g.finder.fresh_finish);
+    assert_eq!(g.player, player);
+    g.finder.transport("close");
+    g.finder_frame(&mut c, 0.1);
+    assert!(!c.watch.open && !c.watch.tas);
+}
+
+#[test]
 fn name_and_worker_selection_agree() {
     for (arg, target) in [
         ("main", Target::Main),
