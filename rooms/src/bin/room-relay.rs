@@ -50,6 +50,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
     let relay = if directory { relay.directory() } else { relay };
     let relay = if public { relay.allow_guests()? } else { relay };
+    let relay = if scope == Scope::Internet
+        && let Some(socket) = std::env::var_os("WOS_LINKED_SOCKET").filter(|s| !s.is_empty())
+    {
+        relay.allow_linked(Path::new(&socket))?
+    } else {
+        relay
+    };
     #[cfg(target_os = "linux")]
     if service {
         return service::run(&relay, revision, size, public).await;

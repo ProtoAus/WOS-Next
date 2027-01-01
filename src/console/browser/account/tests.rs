@@ -15,6 +15,91 @@ fn separate_placements_for_local_layouts() {
 }
 
 #[test]
+fn records_pipe_streams_the_full_budget_then_stops_at_the_terminal() {
+    let mut input = String::from("pin 00112233\nlinked 0123abcd4567\n");
+    for _ in 0..256 {
+        input.push_str("row next surf_example 0 0 1500 1 clean\n");
+    }
+    for i in 0..MAX_RECORDS - 256 {
+        input.push_str(&format!(
+            "row momentum surf_example_{i} 0 0 1234 42 clean\n"
+        ));
+    }
+    input.push_str("done\nunlinked\n");
+    assert!(input.len() > 2 << 20);
+    let (tx, rx) = mpsc::sync_channel(128);
+    let reader = std::thread::spawn(move || forward_records(input.as_bytes(), &tx));
+    let mut a = Account::default();
+    a.remember = true;
+    for line in rx {
+        a.line(&line);
+        if a.rows.len() == 5257 {
+            assert!(!a.complete && a.status.contains("Loading"));
+        }
+    }
+    assert!(reader.join().unwrap());
+    assert_eq!(a.rows.len(), MAX_RECORDS);
+    assert_eq!(a.rows.last().unwrap().map, "surf_example_204999");
+    assert_eq!(a.linked.as_deref(), Some("0123abcd4567"));
+    assert!(a.pin.is_none() && a.complete && !a.skipped_rows);
+    assert!(a.status.contains("separately"));
+}
+
+#[test]
+fn records_pipe_rejects_long_or_cut_lines_and_reports_overflow() {
+    for input in [format!("{}\ndone\n", "a".repeat(257)), "done".into()] {
+        let (tx, rx) = mpsc::sync_channel(2);
+        assert!(!forward_records(input.as_bytes(), &tx));
+        assert!(rx.try_recv().is_err());
+    }
+    let mut a = Account::default();
+    a.line("linked 0123abcd4567");
+    for _ in 0..=MAX_RECORDS {
+        a.line("row ranked example 0 0 1500 1 clean");
+    }
+    a.line("done");
+    assert_eq!(a.rows.len(), MAX_RECORDS);
+    assert!(a.status.contains("Partial") && a.status.contains("F5"));
+}
+
+#[test]
+fn a_stalled_refresh_keeps_its_link_and_rows_but_rejects_late_pages() {
+    let (tx, rx) = mpsc::sync_channel(2);
+    let mut a = Account::default();
+    a.worker = Some(rx);
+    a.expires = Some(Instant::now());
+    tx.send("linked 0123abcd4567".into()).unwrap();
+    tx.send("row ranked example 1 0 1500 1 clean".into())
+        .unwrap();
+    assert!(a.poll() && a.busy());
+    assert_eq!(a.rows.len(), 1);
+    a.expires = Some(Instant::now());
+    assert!(a.poll() && !a.busy());
+    assert!(tx.send("done".into()).is_err());
+    assert!(a.status.contains("F5") && !a.can_link());
+    assert_eq!(a.linked.as_deref(), Some("0123abcd4567"));
+    assert_eq!(a.rows.len(), 1);
+}
+
+#[test]
+fn mixed_or_stale_records_never_switch_owners_or_reopen_sign_in() {
+    for end in ["partial", "board-down", "done", "linked 111122223333"] {
+        let mut a = Account::default();
+        a.line("linked 0123abcd4567");
+        a.line("row forged example 0 0 1500 1 clean");
+        a.line("row ksf example 0 0 1500 1 clean");
+        a.line(end);
+        a.line("row ranked unrelated 0 0 1500 1 clean");
+        a.line("unlinked");
+        a.line("done");
+        assert_eq!(a.rows.len(), 1);
+        assert_eq!(a.rows[0].source, "WOS ksf");
+        assert_eq!(a.linked.as_deref(), Some("0123abcd4567"));
+        assert!(a.status.contains("F5") && !a.can_link());
+    }
+}
+
+#[test]
 fn personal_scroll_is_smooth_clamped_and_drag_matches_thumb() {
     let mut c = Console::new("", false);
     let mut b = Browser::new(false);

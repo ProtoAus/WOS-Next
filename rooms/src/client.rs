@@ -82,6 +82,7 @@ impl Playback {
 pub struct Member {
     id: u32,
     name: String,
+    roster: Option<String>,
     samples: VecDeque<Playback>,
     segment: u64,
     activity: Activity,
@@ -93,6 +94,10 @@ impl Member {
     pub fn activity(&self) -> &Activity {
         &self.activity
     }
+    /// Relay-asserted, disposable seat label for private contact matching.
+    pub fn roster_label(&self) -> Option<&str> {
+        self.roster.as_deref()
+    }
     pub fn slot(&self) -> usize {
         self.id as usize % CAPACITY
     }
@@ -100,6 +105,7 @@ impl Member {
         Self {
             id,
             name,
+            roster: None,
             samples: VecDeque::with_capacity(6),
             segment: 0,
             activity: Activity::default(),
@@ -538,6 +544,15 @@ impl Client {
                     && a.epoch == self.activity.epoch
                 {
                     self.received_epoch = a.epoch;
+                }
+            }
+            ACTIVITY if self.directory && text.starts_with("seat ") => {
+                // Legacy clients ignore this non-map activity. Membership is
+                // ordered, and leaving drops the label along with the member.
+                if let Some(m) = self.members.iter_mut().find(|m| m.id == id)
+                    && m.roster.is_none()
+                {
+                    m.roster = directory::roster_label(&text[5..]).map(str::to_owned);
                 }
             }
             ACTIVITY if self.directory => {

@@ -14,6 +14,15 @@ pub(crate) const GUEST: &[u8; PROTOCOL.len()] = b"WSR6/visitor/map-browser!";
 pub(crate) const ACTIVITY: u8 = 6;
 pub(crate) const MAX_ACTIVITY: usize = 240;
 
+// A public random seat label, unrelated to a credential or persistent handle.
+pub(crate) fn roster_label(label: &str) -> Option<&str> {
+    (label.len() == 32
+        && label
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    .then_some(label)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Activity {
     pub map: String,

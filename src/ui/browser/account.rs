@@ -2,7 +2,11 @@
 //! Native Steam approval and the personal-records ledger. Only the visible
 //! slice is drawn; the same panel and scroll geometry drive pointer input.
 use super::*;
-use crate::console::browser::account::{Account, COPY_CODE, Panel, SignIn};
+use crate::console::browser::account::{
+    Account, COPY_CODE, EQUIP, Panel, SignIn, TABS, Tab,
+    profile::{Problem, Relation},
+};
+mod tabs;
 
 fn visible_count(range: std::ops::Range<usize>, total: usize) -> String {
     // The bitmap atlas is ASCII. A UTF-8 dash used to render as three '?'.
@@ -247,12 +251,14 @@ impl Ui {
             22. * s,
             INK,
             if linked {
-                "Personal records"
+                "My account"
             } else {
                 "Steam account"
             },
         );
-        let (indicator, tint) = if linked {
+        let (indicator, tint) = if a.profile_problem == Some(Problem::Unlinked) {
+            ("Check Steam link", GOLD)
+        } else if linked {
             ("Steam linked", MINT)
         } else if a.pin.is_some() {
             ("Waiting for approval", GOLD)
@@ -314,13 +320,18 @@ impl Ui {
                     );
                 }
             }
-            self.records_table(a, &panel);
+            self.account_tabs(a, &panel);
+            if a.tab == Tab::Records {
+                self.records_table(a, &panel);
+            } else {
+                self.profile_table(a, &panel);
+            }
         } else {
             self.steam_prompt(a, &panel);
         }
         self.rect(left, y + h - 71. * s, w - 48. * s, 1., 0., alpha(ICE, 0.14));
         let mut first = right;
-        for (i, rect) in panel.controls.iter().enumerate() {
+        for (i, rect) in panel.controls[..TABS].iter().enumerate() {
             let Some(r @ [bx, by, bw, bh]) = *rect else {
                 continue;
             };
@@ -351,9 +362,9 @@ impl Ui {
         }
         let hint = if linked {
             if a.upload {
-                "Auto-send on"
+                "Auto-send on     Tab  Switch view"
             } else {
-                "Auto-send off"
+                "Auto-send off     Tab  Switch view"
             }
         } else if a.pin.is_some() {
             "Ctrl+C  Copy code     F11  Hide or show"
@@ -658,6 +669,31 @@ mod tests {
     fn screenshot_range_uses_only_atlas_glyphs() {
         assert_eq!(visible_count(1485..1518, 2620), "1486 - 1518 of 2620");
         assert_eq!(visible_count(0..0, 0), "0 records");
+    }
+    #[test]
+    fn linked_tabs_share_hitboxes_and_render_at_small_and_large_sizes() {
+        let mut ui = crate::ui::tick_tests::blank();
+        let mut b = Browser::new(false);
+        b.account.fixture_profile();
+        for screen in [[720., 480.], [1280., 800.], [3840., 2160.]] {
+            b.resize(screen);
+            ui.resize(screen);
+            for tab in Tab::ALL {
+                b.account.tab = tab;
+                let p = b.records_panel();
+                assert_eq!(p.controls[EQUIP].is_some(), tab == Tab::Items);
+                for (i, r) in p.controls.iter().enumerate() {
+                    if let Some([x, y, w, h]) = *r {
+                        assert_eq!(p.hit([x + w * 0.5, y + h * 0.5]), Some(i));
+                        assert!(y + h <= p.list[1] || y >= p.list[1] + p.list[3]);
+                    }
+                }
+                ui.verts.clear();
+                ui.personal_records(&b, [0.94, 8., 0.]);
+                assert!(!ui.verts.is_empty());
+                assert!(ui.verts.iter().flatten().all(|v| v.is_finite()));
+            }
+        }
     }
     #[test]
     fn clipping_uses_matching_glyph_and_image_coordinates() {

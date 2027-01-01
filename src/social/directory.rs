@@ -83,12 +83,20 @@ impl Directory {
                     .contacts
                     .iter()
                     .find(|(name, _, _)| name == member.name());
+                let synced = member
+                    .roster_label()
+                    .and_then(|s| browser.account.friend_for_seat(s));
                 players.push(Player {
                     name: member.name().into(),
                     map: a.map.clone(),
                     route: a.route,
-                    avatar: profile.and_then(|p| p.2.clone()),
-                    friend: profile.is_some_and(|p| p.1),
+                    avatar: synced
+                        .map(str::to_owned)
+                        .or_else(|| profile.and_then(|p| p.2.clone())),
+                    friend: synced.is_some()
+                        || profile.is_some_and(|(_, manual, id)| {
+                            *manual || id.as_deref().is_some_and(|h| browser.account.is_friend(h))
+                        }),
                     build: a.build,
                 });
             }
@@ -120,7 +128,9 @@ impl Directory {
 }
 
 // Local invitation-scoped display preferences, not identity assertions. Never
-// accept an image URL or an account binding from another rider.
+// accept an image URL or an account binding from another rider. Only use the
+// locally mapped full handle or a server-issued friend label. A five-digit seat
+// suffix or display name alone isn't a unique account identifier.
 fn contacts(dir: &str) -> Vec<(String, bool, Option<String>)> {
     let path = PathBuf::from(dir).join("contacts.tsv");
     if !path

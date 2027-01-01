@@ -13,6 +13,12 @@ Pick one unused UDP port 1024–65535. Keep inbound traffic closed until tested,
 then allow only that port and the intended audience. Never expose the LAN mode
 or bind a wildcard.
 
+### Optional linked seats (Linux, same host)
+
+For an Internet directory with a trusted local account service, set the service environment `WOS_LINKED_SOCKET=/run/wos-linked.sock` via a systemd drop-in **only after** configuring a matching resolver. Do not add fields to `relay.conf`. Keep the socket under a trusted, non-writable parent with access limited to the account service and relay group. Do not give the relay access to the private database. There is no public lookup endpoint. Leave this variable unset to disable it.
+
+Only an unknown private WSR6 ticket is sent to the Unix stream (32 bytes). A successful resolver returns one ASCII line `HANDLE NAME` then EOF, within 500 ms. A participating resolver may append a space and a random 32-character lowercase hex seat label before the newline. Upgrade the relay before enabling this option. The relay shares the disposable label only between participating linked seats, never the ticket or full handle. Do not derive labels from permanent IDs or credentials. The handle is 12 lowercase hex digits. The display name must be valid, outside the Guest namespace and end in `-` plus the first five handle digits. The relay reserves case-insensitive names and moderates by handle; renaming or rotating a ticket does not clear an active ban. The linked registry admits up to 4096 identities between restarts. A missing resolver cannot admit an unknown private ticket. Existing private invitations and explicit `--guests` access work independently. Changing this configuration requires an approved restart; preserve the current certificate, guest profile, course revision and member files.
+
 ### IPv4 behind a router (optional, Linux service only)
 
 Keep `IP` and `WOS_BIND` public. For a server behind destination NAT, reserve
