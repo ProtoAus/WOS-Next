@@ -8,11 +8,15 @@ use surf_rooms::{Scope, relay::Relay};
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<_> = std::env::args().collect();
-    let (scope, rest) = match &args[1..] {
+    let service = args.get(1).is_some_and(|s| s == "--service");
+    let (scope, rest) = match &args[1 + usize::from(service)..] {
         [arg, rest @ ..] if arg == "--lan" => (Scope::Lan, rest),
         [arg, rest @ ..] if arg == "--internet" => (Scope::Internet, rest),
         rest => (Scope::Local, rest),
     };
+    if service && (scope != Scope::Internet || !cfg!(target_os = "linux")) {
+        return Err("--service requires Linux and --internet --directory".into());
+    }
     let directory = rest.first().is_some_and(|s| s == "--directory");
     if scope == Scope::Internet && !directory {
         return Err("--internet requires --directory".into());
@@ -22,7 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let [dir, addr, revision, capacity @ ..] = &rest[usize::from(public)..] else {
         return Err(
             "usage: room-relay [--lan] [--directory] SERVER_DIR IPV4:PORT COURSE_ID [SIZE]\n\
-                    or: room-relay --internet --directory [--guests] SERVER_DIR IP:PORT COURSE_ID [SIZE]"
+                    or: room-relay [--service] --internet --directory [--guests] SERVER_DIR IP:PORT COURSE_ID [SIZE]"
                 .into(),
         );
     };
@@ -34,6 +38,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let relay = Relay::bind_in(Path::new(dir), addr.parse()?, revision, size, scope)?;
     let relay = if directory { relay.directory() } else { relay };
     let relay = if public { relay.allow_guests()? } else { relay };
+    #[cfg(target_os = "linux")]
+    if service {
+        return service::run(&relay, revision, size, public).await;
+    }
     println!("room ready {}", relay.address()?);
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     std::thread::spawn(move || {
@@ -55,4 +63,78 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tokio::select! { _=relay.serve()=>(), _=console=>() }
     relay.shutdown().await;
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+mod service {
+    use super::*;
+    use std::{
+        os::{
+            linux::net::SocketAddrExt,
+            unix::{
+                ffi::OsStrExt,
+                net::{SocketAddr, UnixDatagram},
+            },
+        },
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
+
+    static STOP: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn request_stop(_: i32) {
+        STOP.store(true, Ordering::Relaxed);
+    }
+
+    fn listen_for_stop() -> io::Result<()> {
+        unsafe extern "C" {
+            fn signal(sig: i32, handler: extern "C" fn(i32)) -> *const ();
+        }
+        // Linux SIGINT/SIGTERM. Install once, before readiness. The handler only
+        // stores a lock-free flag; all QUIC and logging work stays on the runtime.
+        for sig in [2, 15] {
+            if unsafe { signal(sig, request_stop) } as usize == usize::MAX {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    fn notify_ready() -> io::Result<()> {
+        let Some(path) = std::env::var_os("NOTIFY_SOCKET") else {
+            return Ok(());
+        };
+        let addr = match path.as_bytes().strip_prefix(b"@") {
+            Some(name) => SocketAddr::from_abstract_name(name)?,
+            None => SocketAddr::from_pathname(path)?,
+        };
+        UnixDatagram::unbound()?.send_to_addr(b"READY=1", &addr)?;
+        Ok(())
+    }
+
+    pub async fn run(
+        relay: &Relay,
+        revision: &str,
+        size: usize,
+        guests: bool,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        listen_for_stop()?;
+        notify_ready()?;
+        println!(
+            "room ready {} WSR6 revision={revision} size={size} guests={guests}",
+            relay.address()?
+        );
+        let stop = async {
+            while !STOP.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let result = tokio::select! {
+            _ = stop => Ok(()),
+            _ = relay.serve() => Err("relay stopped accepting connections".into()),
+        };
+        relay.shutdown().await;
+        println!("room stopped");
+        result
+    }
 }

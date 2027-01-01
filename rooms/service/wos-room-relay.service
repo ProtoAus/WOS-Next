@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=World of Surf WSR6 Internet directory
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=wos-relay
+Group=wos-relay
+Environment=WOS_GUESTS=
+EnvironmentFile=/etc/wos-relay/relay.conf
+BindReadOnlyPaths=/etc/wos-relay/members:/etc/wos-relay/relay/members
+ExecStartPre=/usr/bin/python3 -IB /usr/local/libexec/wos-relay-check.py /etc/wos-relay/relay
+ExecStart=/usr/local/libexec/wos-room-relay --service --internet --directory $WOS_GUESTS /etc/wos-relay/relay ${WOS_BIND} ${WOS_REVISION} 32
+Restart=on-failure
+RestartSec=15s
+TimeoutStartSec=20s
+TimeoutStopSec=5s
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
