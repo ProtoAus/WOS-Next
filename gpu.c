@@ -123,6 +123,7 @@ typedef struct {
   const void *riders, *palettes;
   Uint32 rider_count, detailed, equipped, marks;
   int fitting;
+  Uint32 light_tiles[32]; // 128 bytes, scene::lights::Tiles
 } Frame;
 typedef struct {
   SDL_GPUBuffer *buf;
@@ -633,7 +634,7 @@ static int lit_pipelines(void) {
   SDL_GPUShader *vert[] = {shader(0, true, 0, 1, 0), shader(12, true, 0, 1, 1)};
   SDL_GPUShader *frag[4], *none = shader(17, false, 0, 0, 0);
   for (int i = 0; i < 4; i++)
-    frag[i] = shader(13 + i, false, WORLD_SAMPLERS, 1, 3);
+    frag[i] = shader(13 + i, false, WORLD_SAMPLERS, 2, 3);
   bool ok =
       vert[0] && vert[1] && none && frag[0] && frag[1] && frag[2] && frag[3];
   for (int range = 0; range <= (range_map != NULL); range++) {
@@ -1658,13 +1659,17 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
     out->ui_bytes = changed ? usize : 0;
     out->fx_bytes = fsize + path_bytes + 48 * f->rider_count + RIDER_PALETTE * f->detailed;
   }
+  // Slot 1 persists across draws. Neither the mirror nor the translated
+  // miniature sky uses the play area's projection: test every loose lamp.
+  const bool sky = f->count && f->draw[0].sky_layer;
+  if (live.fixed[LAMPS] && (reflect || sky)) {
+    static const Uint32 all[32];
+    SDL_PushGPUFragmentUniformData(cmd, 1, all, sizeof(all));
+  }
   Uint32 mirror_passes = 0;
   if (reflect)
     REQUIRE(draw_mirror(cmd, f, &mirror_passes));
   SDL_PushGPUVertexUniformData(cmd, 0, f->view, sizeof(f->view));
-  // A 3D sky is an independent scene. Keep its colour samples but clear
-  // depth before the play area, including when multisampling is disabled.
-  const bool sky = f->count && f->draw[0].sky_layer;
   // Don't store/reload depth and resolve colour twice unless a visible
   // refractive material or UI blur actually samples the opaque scene.
   const bool need_opaque = f->behind.picture || f->blur;
@@ -1691,6 +1696,8 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
                         : current_mode == SDL_GPU_PRESENTMODE_VSYNC   ? 1
                                                                       : 2;
   }
+  // A 3D sky is an independent scene. Keep its colour samples but clear
+  // depth before the play area, including when multisampling is disabled.
   for (int layer = sky ? -1 : 0; layer <= (int)split; layer++) {
     const bool background = layer < 0, transparent = layer == 1;
     const bool final = !background && (transparent || !split);
@@ -1731,8 +1738,11 @@ int gpu_render(const Frame *f, const void *indices, Uint32 isize,
     const int set = (measure ? CAPTURE : 0) + (live.fixed[LAMPS] ? LIT : 0);
     if (live.fixed[LAMPS]) {
       bind_lamps(pass);
-      if (!layer)
+      if (!layer) {
+        SDL_PushGPUFragmentUniformData(cmd, 1, f->light_tiles,
+                                       sizeof(f->light_tiles));
         draw_crowd(cmd, pass, f, sets[CROWD + set]);
+      }
     }
     draw_list(cmd, pass, f, sets[set],
               &(List){f->draw, f->count, f->opaque_count, streams[INDICES].buf,

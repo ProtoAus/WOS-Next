@@ -4,7 +4,7 @@
 //! A map can hold a thousand of them, but only a few reach any one place. The
 //! space of the map is cut into cells, and each cell lists its lamps, so a
 //! pixel looks at those only. The cells are worked out once, while the map
-//! loads. The small moving tail instead gets a per-view visibility mask.
+//! loads. The moving tail instead gets a new screen-space grid each frame.
 use super::*;
 use std::array::from_fn;
 #[cfg(test)]
@@ -23,6 +23,60 @@ const FAR: f32 = 65536.;
 /// Longest list, and most lamps that may move.
 const LISTED: usize = 255;
 const LOOSE: usize = 32;
+
+/// One bit per moving lamp. A tile sees only lamps that reach both its
+/// column and its row. The 16 × 12 grid takes 28 words instead of 192.
+/// Matches the second fragment uniform in lights.glsl; all zero means test all.
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct Tiles {
+    scale: [f32; 2],
+    excluded: u32,
+    spare: u32,
+    columns: [u32; 16],
+    rows: [u32; 12],
+}
+const _: () = assert!(size_of::<Tiles>() == 128);
+
+/// An edge at slope s cuts the scene with the plane x - s*z = 0.
+/// Test both sides of each strip against the sphere, without dividing by
+/// depth: a lamp may cross the eye plane or even contain the camera.
+fn strips<const N: usize>(
+    masks: &mut [u32; N],
+    view: &Frustum,
+    across: V,
+    tan: f32,
+    lamps: &[Lamp],
+    excluded: u32,
+) {
+    let (eye, forward, ..) = view.axes();
+    let grain = view.grain();
+    let edges: [(f32, f32); N] = from_fn(|i| {
+        let slope = (2. * (i + 1) as f32 / N as f32 - 1.) * tan;
+        (slope, (1. + slope * slope).sqrt())
+    });
+    for (i, lamp) in lamps.iter().enumerate() {
+        let bit = 1 << i;
+        if excluded & bit != 0 {
+            continue;
+        }
+        let p = add(lamp.pos, scale(eye, -1.));
+        let x = dot(p, across);
+        let z = dot(p, forward);
+        let radius = lamp.range + 1.;
+        // One pixel of slack at the farthest point, including MSAA edges.
+        let pad = (z.abs() + radius) * grain;
+        let mut past_left = true; // the whole-view test covered the first edge
+        for (mask, (slope, length)) in masks.iter_mut().zip(edges) {
+            let side = x - slope * z;
+            let reach = radius * length + pad;
+            if past_left && side <= reach {
+                *mask |= bit;
+            }
+            past_left = side >= -reach;
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -221,7 +275,7 @@ impl Lights {
     /// Reject only lights whose whole sphere misses the camera, not just
     /// those with an offscreen centre. Evaluate the current positions even
     /// on frames reusing geometry, without changing lamp IDs or upload ranges.
-    pub(crate) fn excluded(&self, view: &Frustum) -> u32 {
+    fn excluded(&self, view: &Frustum) -> u32 {
         let mut skip = 0;
         for (i, lamp) in self.lamps[self.loose..].iter().enumerate() {
             if lamp.range == 0.
@@ -234,6 +288,40 @@ impl Lights {
             }
         }
         skip
+    }
+
+    pub(crate) fn tiles(&self, view: &Frustum, size: [u32; 2]) -> Tiles {
+        let lamps = &self.lamps[self.loose..];
+        let excluded = self.excluded(view);
+        let mut tiles = Tiles {
+            excluded,
+            ..Default::default()
+        };
+        // Keep the simple shader loop for short lists.
+        let visible = lamps.len() as u32 - excluded.count_ones();
+        if visible < 4 {
+            return tiles;
+        }
+        // gl_FragCoord starts at the top left. Work in render pixels, not
+        // window points or the (possibly letterboxed) swapchain image.
+        let (_, _, right, up, tx) = view.axes();
+        let ty = tx / view.aspect();
+        strips(&mut tiles.columns, view, right, tx, lamps, excluded);
+        strips(&mut tiles.rows, view, scale(up, -1.), ty, lamps, excluded);
+        // If every lamp spans the screen, a tile lookup saves no work.
+        let everywhere = tiles
+            .columns
+            .iter()
+            .chain(&tiles.rows)
+            .fold(u32::MAX, |a, b| a & b);
+        if everywhere.count_ones() == visible {
+            return tiles;
+        }
+        tiles.scale = [
+            tiles.columns.len() as f32 / size[0] as f32,
+            tiles.rows.len() as f32 / size[1] as f32,
+        ];
+        tiles
     }
 
     fn sort_into_cells(&mut self, still: usize) -> Result<()> {

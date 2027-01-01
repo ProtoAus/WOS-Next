@@ -118,11 +118,6 @@ pub struct Mirror {
     redraw: i32,
     upload: i32,
 }
-impl Mirror {
-    pub(crate) fn redraws(&self) -> bool {
-        self.redraw != 0
-    }
-}
 impl Default for Mirror {
     fn default() -> Self {
         Self {

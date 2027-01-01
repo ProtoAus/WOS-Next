@@ -15,6 +15,12 @@ layout(std430,set=2,binding=LAMPS) readonly buffer Grid {
 };
 layout(std430,set=2,binding=LAMPS+1) readonly buffer Lists { uint listed[]; };
 layout(std430,set=2,binding=LAMPS+2) readonly buffer Lamps { Lamp lamps[]; };
+// Per-view masks, see scene::lights::Tiles. Pack four strips per std140 slot.
+layout(std140,set=3,binding=1) uniform LightTiles {
+ vec2 tileScale;
+ uint excluded, spare;
+ uvec4 columns[4], rows[3];
+};
 const uint BLOCK_CELLS=16u;
 struct Lit { vec3 matt, shine; };
 void lampAdd(uint id,vec3 p,vec3 N,vec3 V,inout Lit sum){
@@ -61,13 +67,17 @@ Lit lampLight(vec3 p,vec3 N,vec3 V){
      lampList(grid[cells-12u+(c.z*BLOCK_CELLS+c.y)*BLOCK_CELLS+c.x],p,N,V,sum);
    }
  }
- // The per-view exclusion mask covers only the loose tail (at most 32).
  // Visit survivors in the original order so the sum rounds identically.
- uint skip=uint(fogRange.z)|(uint(fogRange.w)<<16);
- if(skip==0u){
+ if(tileScale.x==0.&&excluded==0u){
    for(uint i=0u;i<gridLoose.x;i++)lampAdd(gridSize.w+i,p,N,V,sum);
  }else{
-   uint activeLamps=~skip & ((gridLoose.x==32u)?~0u:((1u<<gridLoose.x)-1u));
+   uint activeLamps;
+   if(tileScale.x!=0.){
+     uvec2 t=min(uvec2(gl_FragCoord.xy*tileScale),uvec2(15,11));
+     activeLamps=columns[t.x>>2][t.x&3u] & rows[t.y>>2][t.y&3u];
+   }else{
+     activeLamps=~excluded & ((gridLoose.x==32u)?~0u:((1u<<gridLoose.x)-1u));
+   }
    while(activeLamps!=0u){
      lampAdd(gridSize.w+uint(findLSB(activeLamps)),p,N,V,sum);
      activeLamps&=activeLamps-1u;

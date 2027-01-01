@@ -97,7 +97,7 @@ fn loose_mask_uses_current_camera_and_sphere_not_just_centre() {
     lights.grid.clear();
     lights.lamps[0].range = 0.;
     lights.lamps[1].range = 0.;
-    lights.lamps[2].pos = [100., 120., 0.]; // part of its sphere still reaches the right edge
+    lights.lamps[2].pos = [100., 120., 0.]; // part of its sphere still reaches the left edge
     lights.lamps[17].pos = [100., 150., 0.];
     lights.lamps[32].pos = [-100., 0., 0.];
     assert_eq!(lights.excluded(&view(1.)), 0x8001_0001);
@@ -106,6 +106,105 @@ fn loose_mask_uses_current_camera_and_sphere_not_just_centre() {
     lights.set(32, lit);
     assert_eq!(lights.excluded(&view(1.)), 0x0001_0001);
     assert_eq!(lights.changed, 32..33);
+}
+
+#[test]
+fn moving_lights_follow_the_pixel_not_the_cached_draw_list() {
+    let view = Frustum::new(
+        [0.; 3],
+        [1., 0., 0.],
+        [0., -1., 0.],
+        [0., 0., 1.],
+        1.,
+        1.,
+        1024.,
+    );
+    let mut lights = Lights {
+        lamps: vec![Lamp::default(); 1 + LOOSE],
+        ..Default::default()
+    };
+    // A static prefix, disabled holes, all four corners, and bit 31.
+    lights.sort_into_cells(1).unwrap();
+    lights.grid.clear();
+    for (i, y, z) in [
+        (1, 90., 90.),
+        (2, -90., 90.),
+        (17, 90., -90.),
+        (32, -90., -90.),
+    ] {
+        lights.lamps[i] = Lamp {
+            pos: [100., y, z],
+            range: 4.,
+            ..Default::default()
+        };
+    }
+    let tiles = lights.tiles(&view, [1024; 2]);
+    assert_eq!(tiles.columns[0] & tiles.rows[0], 1);
+    assert_eq!(tiles.columns[15] & tiles.rows[0], 2);
+    assert_eq!(tiles.columns[0] & tiles.rows[11], 1 << 16);
+    assert_eq!(tiles.columns[15] & tiles.rows[11], 1 << 31);
+    assert_eq!(tiles.columns[8] & tiles.rows[6], 0);
+    assert!(lights.changed.is_empty());
+    lights.set(32, lights.lamps[1]);
+    let tiles = lights.tiles(&view, [1024; 2]);
+    assert_eq!(tiles.columns[0] & tiles.rows[0], 0x8000_0001);
+    assert_eq!(lights.changed, 32..33);
+    // Skip indexing for a short list and for lamps covering every tile.
+    lights.lamps[2].range = 0.;
+    let short = lights.tiles(&view, [1024; 2]);
+    assert_eq!(short.scale, [0.; 2]);
+    assert_eq!(!short.excluded, 0x8001_0001);
+    for lamp in &mut lights.lamps[1..] {
+        lamp.range = 1000.;
+    }
+    let full = lights.tiles(&view, [1024; 2]);
+    assert_eq!(full.scale, [0.; 2]);
+    assert_eq!(full.excluded, 0);
+}
+
+#[test]
+fn tiled_lamps_cover_every_lit_point_on_a_camera_ray() {
+    let eye = [4100., -60., 800.];
+    let (forward, right, up) = ([0., 0.8, -0.6], [1., 0., 0.], [0., 0.6, 0.8]);
+    for (size, tx) in [([1279, 719], 1.2), ([900, 1600], 0.33), ([3840, 2160], 3.5)] {
+        let [w, h] = size.map(|p| p as f32);
+        let view = Frustum::new(eye, forward, right, up, tx, w / h, w);
+        let point = |x: f32, y: f32, z: f32| {
+            let ray = add(
+                forward,
+                add(
+                    scale(right, (2. * x - 1.) * tx),
+                    scale(up, (1. - 2. * y) * tx * h / w),
+                ),
+            );
+            add(eye, scale(ray, z))
+        };
+        let mut lights = Lights::default();
+        for [x, y, z, r] in scattered(LOOSE as u32) {
+            lights.lamps.push(Lamp {
+                pos: point(x, y, 2. + 2000. * z),
+                range: 15. + 450. * r,
+                ..Default::default()
+            });
+        }
+        // Even a centre behind the eye can illuminate a visible point.
+        lights.lamps[0].pos = point(0.5, 0.5, -2.);
+        let tiles = lights.tiles(&view, size);
+        let mut hits = 0;
+        for [x, y, z, _] in scattered(4096) {
+            let p = point(x, y, 1. + 2500. * z);
+            let bits = tiles.columns[(x * w * tiles.scale[0]) as usize]
+                & tiles.rows[(y * h * tiles.scale[1]) as usize];
+            for (i, lamp) in lights.lamps.iter().enumerate() {
+                let d = add(p, scale(lamp.pos, -1.));
+                if dot(d, d) < lamp.range * lamp.range {
+                    hits += 1;
+                    assert_ne!(bits & (1 << i), 0, "missing {i} at {x},{y} in {size:?}");
+                }
+            }
+        }
+        assert!(hits > 100);
+    }
 }
 
 #[test]
