@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Original playable-map cache and bounded readers shared with the multi-map viewer.
 mod embedded;
+mod exact_cache;
+
+// Optional single-process cache of successful light-lump expansions only.
+// No map names, paths, or loading decisions are cached.
+static LIGHT_CACHE: std::sync::OnceLock<exact_cache::ExactCache> = std::sync::OnceLock::new();
+
+pub(crate) fn configure_light_cache(mib: usize) -> Result<()> {
+    check(mib <= 256, "--light-cache-mib expects 0..256")?;
+    if mib != 0 {
+        LIGHT_CACHE
+            .set(exact_cache::ExactCache::new(mib << 20))
+            .map_err(|_| "light cache already configured")?;
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod sections_tests;
 pub(crate) use embedded::embedded_size;
@@ -115,18 +130,25 @@ impl<'a> Section<'a> {
                 .try_reserve_exact(n)
                 .map_err(|_| "lump allocation failed")?;
             self.output.resize(n, 0);
-            // expand_lump owns its liblzma filters and state for this call;
-            // input is immutable and no two workers share an output buffer.
-            if unsafe {
-                expand_lump(
-                    self.bytes.as_ptr(),
-                    self.bytes.len(),
-                    self.output.as_mut_ptr(),
-                    n,
-                )
-            } != 1
+            // Only the checked properties, exact compressed payload and
+            // requested size are inputs to this deterministic decoder.
+            let decode = |out: &mut [u8]| {
+                // Each call owns its filters and writes its entire output.
+                let ok = unsafe {
+                    expand_lump(self.bytes.as_ptr(), self.bytes.len(), out.as_mut_ptr(), n)
+                };
+                if ok == 1 {
+                    Ok(())
+                } else {
+                    Err("invalid LZMA lump")
+                }
+            };
+            if self.id == 8
+                && let Some(cache) = LIGHT_CACHE.get()
             {
-                return Err("invalid LZMA lump");
+                cache.decode_into(self.bytes, &mut self.output, decode)?;
+            } else {
+                decode(&mut self.output)?;
             }
         } else {
             self.output
@@ -167,16 +189,9 @@ pub(crate) fn game_lump(b: &[u8], header: &[u8]) -> Result<Vec<u8>> {
 
 // Expand only checked, independent directory records. Restore the original
 // order for lump normalization, ZIP indexing and all asset precedence rules.
-pub(crate) fn sections(
-    b: &[u8],
-    ids: &[usize],
-    hdr: bool,
-) -> Result<impl Iterator<Item = (usize, usize, Vec<u8>)>> {
-    let (limit, profile) = crate::loading::config();
-    let start = std::time::Instant::now();
+fn plan_sections<'a>(b: &'a [u8], ids: &[usize], hdr: bool) -> Result<Vec<Section<'a>>> {
     let mut plan = Vec::with_capacity(ids.len());
     let mut total = 0usize;
-    let mut compressed = 0;
     for &id in ids {
         let alt = if hdr {
             match id {
@@ -200,9 +215,20 @@ pub(crate) fn sections(
         let rec = Section::parse(id, b.u(pos + 8)?, b.span(b.u(pos)?, size)?)?;
         total += size.max(b.u(pos + 12)?).max(rec.decoded.unwrap_or(0));
         check(total <= 1536 << 20, "map expansion budget")?;
-        compressed += usize::from(rec.decoded.is_some());
         plan.push(rec);
     }
+    Ok(plan)
+}
+
+type Expanded = (usize, usize, Vec<u8>);
+fn expand_sections(mut plan: Vec<Section<'_>>, limit: usize) -> Result<Vec<Expanded>> {
+    let start = std::time::Instant::now();
+    let (_, profile) = crate::loading::config();
+    let compressed = plan.iter().filter(|s| s.decoded.is_some()).count();
+    let total: usize = plan
+        .iter()
+        .map(|s| s.decoded.unwrap_or(s.bytes.len()))
+        .sum();
     // liblzma permits up to 64 MiB of dictionary per job. Limit simultaneous
     // decoders and avoid threading small or entirely uncompressed maps.
     let workers = if total >= 1 << 20 {
@@ -223,7 +249,83 @@ pub(crate) fn sections(
             start.elapsed().as_secs_f64() * 1000.
         );
     }
-    Ok(plan.into_iter().map(|s| (s.id, s.version, s.output)))
+    Ok(plan
+        .into_iter()
+        .map(|s| (s.id, s.version, s.output))
+        .collect())
+}
+
+fn sections(b: &[u8], ids: &[usize], hdr: bool) -> Result<impl Iterator<Item = Expanded>> {
+    Ok(expand_sections(plan_sections(b, ids, hdr)?, crate::loading::config().0)?.into_iter())
+}
+
+// A large, serial light stream often outlasts every other section combined.
+// Keep its decoder busy while the caller normalizes geometry and resolves
+// assets. Only ever lend one of the existing four decoder slots to it.
+pub(crate) fn source_sections(
+    b: &[u8],
+    ids: &[usize],
+    hdr: bool,
+    assemble: impl FnOnce(Vec<Expanded>, usize) -> Result<Files>,
+) -> Result<(Files, bool)> {
+    let plan = plan_sections(b, ids, hdr)?;
+    let (limit, _) = crate::loading::config();
+    let workers = limit.min(4);
+    // The full file stays borrowed through asset resolution on this path.
+    // Avoid prolonging large allocations, tiny jobs and oversubscribing a
+    // two-thread budget for maps with other expensive sections.
+    let Some(at) = overlap_slot(&plan, workers, b.len()) else {
+        let sections = expand_sections(plan, limit)?;
+        return Ok((assemble(sections, 0)?, false));
+    };
+    overlap_light(plan, at, workers, assemble)
+}
+
+fn overlap_slot(plan: &[Section<'_>], workers: usize, file_size: usize) -> Option<usize> {
+    if workers < 3 || file_size > 64 << 20 {
+        return None;
+    }
+    plan.iter()
+        .position(|s| s.id == 8 && s.decoded.is_some_and(|n| n > 0) && s.bytes.len() >= 4 << 20)
+}
+
+fn overlap_light(
+    mut plan: Vec<Section<'_>>,
+    at: usize,
+    workers: usize,
+    assemble: impl FnOnce(Vec<Expanded>, usize) -> Result<Files>,
+) -> Result<(Files, bool)> {
+    let (_, profile) = crate::loading::config();
+    let ver = plan[at].version;
+    // Keep the key present during assembly (counts and ordering matter),
+    // but reserve its true decoded size against the mount byte budget.
+    let mut light = std::mem::replace(&mut plan[at], Section::parse(8, ver, &[])?);
+    let reserved = light.decoded.unwrap();
+    let start = std::time::Instant::now();
+    let (worker, files) = std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("wos-light".into())
+            .spawn_scoped(scope, || light.expand())
+            .ok();
+        let files =
+            expand_sections(plan, workers - 1).and_then(|sections| assemble(sections, reserved));
+        (
+            handle.map(|h| h.join().unwrap_or(Err("loader worker failed"))),
+            files,
+        )
+    });
+    // A refused thread is not a load failure. Finish that job on the
+    // caller, preserving the decoder error before any assembly error.
+    worker.unwrap_or_else(|| light.expand())?;
+    let mut files = files?;
+    files.insert("8".into(), light.output);
+    if profile {
+        eprintln!(
+            "load_overlap_ms {:.3} light_bytes={reserved} thread_limit={workers}",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+    }
+    Ok((files, true))
 }
 fn embedded(b: &[u8]) -> Result<Files> {
     check(
@@ -326,25 +428,37 @@ fn decode(d: &[u8]) -> Result<Files> {
     Err("too many entries".into())
 }
 pub fn open(path: impl AsRef<Path>, rebuild: bool) -> Result<(Files, Vec<u8>)> {
-    load_pack(path, rebuild, crate::paths::portable() && !rebuild)
+    load_pack(path, rebuild, crate::paths::portable() && !rebuild, None)
+}
+
+pub(crate) fn open_identified(
+    path: impl AsRef<Path>,
+    digest: Option<&mut [u8; 32]>,
+) -> Result<(Files, Vec<u8>)> {
+    load_pack(path, false, crate::paths::portable(), digest)
 }
 
 // Inventory is evidence about resolved assets, not just names in the BSP.
 // Do not accept the embedded-only fallback here, even on portable installs.
 pub fn verified(path: impl AsRef<Path>, rebuild: bool) -> Result<(Files, Vec<u8>)> {
-    load_pack(path, rebuild, false)
+    load_pack(path, rebuild, false, None)
 }
 
 fn load_pack(
     path: impl AsRef<Path>,
     rebuild: bool,
     allow_partial: bool,
+    digest: Option<&mut [u8; 32]>,
 ) -> Result<(Files, Vec<u8>)> {
     let bsp = bounded(path, 32 << 20)?;
+    let identity = wosnext::digest(&bsp);
     check(
-        hash(&bsp) == BSP_HASH,
+        wosnext::digest_hex(identity) == BSP_HASH,
         "unrecognized or damaged BSP: only the audited surf_anubis is supported",
     )?;
+    if let Some(out) = digest {
+        *out = identity;
+    }
     if !rebuild && Path::new(CACHE).exists() {
         let data = bounded(CACHE, 256 << 20)?;
         if hash(&data) == PACK_HASH {

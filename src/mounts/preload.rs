@@ -38,8 +38,10 @@ pub(super) fn prepare(
     files: &Files,
     materials: &BTreeSet<String>,
     budget: usize,
+    light_worker: bool,
 ) -> BTreeMap<String, Vec<u8>> {
     let (workers, profile) = crate::loading::config();
+    let workers = workers.min(4).saturating_sub(usize::from(light_worker));
     if workers < 2 || budget < 1 << 20 || !files.contains_key("@pak") {
         return BTreeMap::new();
     }

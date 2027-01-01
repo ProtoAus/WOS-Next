@@ -103,6 +103,97 @@ fn mixed_sections_preserve_order_and_hdr_version_and_fallback() {
 }
 
 #[test]
+fn overlap_excludes_low_worker_counts_raw_data_and_large_input_files() {
+    let bytes = vec![0; 4 << 20];
+    let mut section = Section::parse(8, 0, &bytes).unwrap();
+    let slot = |s: &Section<'_>, workers, size| {
+        super::overlap_slot(std::slice::from_ref(s), workers, size)
+    };
+    assert_eq!(slot(&section, 4, bytes.len()), None);
+    section.decoded = Some(8 << 20);
+    for n in [1, 2] {
+        assert_eq!(slot(&section, n, bytes.len()), None);
+    }
+    assert_eq!(slot(&section, 3, 64 << 20), Some(0));
+    assert_eq!(slot(&section, 4, (64 << 20) + 1), None);
+    section.id = 40;
+    assert_eq!(slot(&section, 4, bytes.len()), None);
+}
+
+#[test]
+fn overlapped_light_keeps_directory_order_and_reserves_the_full_decoded_size() {
+    for hdr in [false, true] {
+        let mut map = vec![0u8; 8 + 64 * 16];
+        insert(&mut map, 7, b"faces");
+        insert(&mut map, 8, &compressed());
+        insert(&mut map, 53, &compressed());
+        insert(&mut map, 40, b"assets");
+        let ids = [7, 8, 40];
+        let plan = super::plan_sections(&map, &ids, hdr).unwrap();
+        let (files, done) = super::overlap_light(plan, 1, 3, |parts, reserved| {
+            assert_eq!(reserved, SIZE);
+            assert_eq!(parts[1].1, if hdr { 153 } else { 108 });
+            assert!(parts[1].2.is_empty());
+            assert!(parts.iter().map(|s| s.0).eq(ids));
+            Ok(parts
+                .into_iter()
+                .map(|(id, _, bytes)| (id.to_string(), bytes))
+                .collect())
+        })
+        .unwrap();
+        assert!(done);
+        assert_eq!(files["7"], b"faces");
+        assert_eq!(files["40"], b"assets");
+        assert_eq!(files["8"], vec![b'x'; SIZE]);
+    }
+}
+
+#[test]
+fn overlapped_light_never_publishes_partial_or_invalid_sections() {
+    for corrupt in [true, false] {
+        let mut map = vec![0u8; 8 + 64 * 16];
+        let mut light = compressed();
+        if corrupt {
+            light[12] = 0xff;
+        }
+        insert(&mut map, 8, &light);
+        let plan = super::plan_sections(&map, &[8], false).unwrap();
+        let err = super::overlap_light(plan, 0, 4, |_, _| Err("fixture assembly error".into()))
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            if corrupt {
+                "invalid LZMA lump"
+            } else {
+                "fixture assembly error"
+            }
+        );
+    }
+}
+
+#[test]
+fn small_light_uses_the_regular_path_and_still_enforces_preflight() {
+    let mut map = vec![0u8; 8 + 64 * 16];
+    insert(&mut map, 8, &compressed());
+    let (_, done) = super::source_sections(&map, &[8], false, |parts, reserved| {
+        assert_eq!(reserved, 0);
+        assert_eq!(parts[0].2, vec![b'x'; SIZE]);
+        Ok(super::Files::new())
+    })
+    .unwrap();
+    assert!(!done);
+    map.pop();
+    assert!(
+        super::source_sections(&map, &[8], false, |_, _| panic!(
+            "ignored truncated section"
+        ))
+        .is_err()
+    );
+    assert!(super::configure_light_cache(257).is_err());
+    super::configure_light_cache(0).unwrap();
+}
+
+#[test]
 fn concurrent_sections_are_disjoint_and_report_a_decoder_error() {
     // Exercise real parallel expansion without touching the process-global
     // configuration other tests share. A subsequent clean run must still work.

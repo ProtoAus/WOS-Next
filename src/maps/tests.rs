@@ -45,6 +45,23 @@ fn wide_face_keeps_edge_index_and_displacement_sentinel() {
 }
 
 #[test]
+fn reviewed_digest_must_belong_to_the_selected_course() {
+    let pin = wosnext::commands::BSP_HASH;
+    let bytes = std::array::from_fn(|i| u8::from_str_radix(&pin[2 * i..2 * i + 2], 16).unwrap());
+    assert!(super::compat::verified("surf_anubis", bytes));
+    assert!(!super::compat::verified("surf_boreas", bytes));
+    assert!(!super::compat::verified("not_a_course", bytes));
+    assert!(!super::compat::verified(
+        "surf_anubis",
+        wosnext::digest(b"other")
+    ));
+    assert_eq!(
+        wosnext::digest_hex(wosnext::digest(b"test")),
+        wosnext::hash(b"test")
+    );
+}
+
+#[test]
 fn cameras_use_eye_positions_and_ignore_nonfinite_origins() {
     let text = br#"{
 "classname" "worldspawn"

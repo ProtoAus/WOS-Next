@@ -443,13 +443,26 @@ fn bottom_stem(path: &str) -> &str {
     stem.strip_suffix(".vmf").unwrap_or(stem)
 }
 
-/// Continue after individual misses so the caller can render the rest of a map.
+#[cfg(test)]
 pub fn resolve(files: &mut Files, materials: &[String], models: &[String]) -> Result<()> {
+    resolve_reserved(files, materials, models, 0)
+}
+
+/// Continue after individual misses so the caller can render the rest of a map.
+/// Charge pending light bytes as if the decoder had already finished.
+pub fn resolve_reserved(
+    files: &mut Files,
+    materials: &[String],
+    models: &[String],
+    light_bytes: usize,
+) -> Result<()> {
     check(
         materials.len() <= 65536 && models.len() <= 16384,
         "asset root count",
     )?;
-    let remaining = MAX_BYTES.saturating_sub(files.values().map(Vec::len).sum());
+    let remaining = MAX_BYTES
+        .saturating_sub(files.values().map(Vec::len).sum())
+        .saturating_sub(light_bytes);
     let mut r = Resolver {
         files,
         remaining,
@@ -499,7 +512,7 @@ pub fn resolve(files: &mut Files, materials: &[String], models: &[String]) -> Re
             report(&name, e.as_ref());
         }
     }
-    r.ready = preload::prepare(r.files, &needed, r.remaining);
+    r.ready = preload::prepare(r.files, &needed, r.remaining, light_bytes != 0);
     r.reserved = r.ready.values().map(Vec::len).sum();
     // FTE P233: only an explicit $bottommaterial link can recover a missing
     // underside. The parent can be a patched VMT, and may sort after its child.

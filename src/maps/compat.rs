@@ -2,7 +2,7 @@
 //! Read-only admission report. A renderer success is not a movement test.
 //! No map script, external path, or unreviewed BSP is passed to native code.
 use super::catalog;
-use crate::pack::{Bytes, Files, Result, bounded, check, entities, field, hash, lump};
+use crate::pack::{Bytes, Files, Result, bounded, check, entities, field, lump};
 use std::{fs, path::Path};
 use wosnext::commands::Map;
 
@@ -14,8 +14,8 @@ fn pin(id: &str) -> Option<&'static str> {
 pub fn course(id: &str) -> bool {
     pin(id).is_some()
 }
-pub(super) fn verified(id: &str, data: &[u8]) -> bool {
-    pin(id).is_some_and(|expected| hash(data) == expected)
+pub(super) fn verified(id: &str, identity: [u8; 32]) -> bool {
+    pin(id).is_some_and(|expected| wosnext::digest_hex(identity) == expected)
 }
 
 fn inspect(id: &str, path: &Path) -> Result<String> {
@@ -77,7 +77,7 @@ fn inspect(id: &str, path: &Path) -> Result<String> {
         .join(format!("zones/local/{canonical}.json"))
         .is_file();
     let (mode, reason) = if course(id) {
-        if !verified(id, &b) {
+        if !verified(id, wosnext::digest(&b)) {
             ("incomplete", "unsupported-map-version")
         } else if !zones {
             ("practice", "untimed")

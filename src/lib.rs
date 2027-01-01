@@ -24,7 +24,11 @@ pub fn check(b: bool, why: &str) -> Result<()> {
 }
 
 pub fn hash(bytes: &[u8]) -> String {
-    digest(bytes).iter().map(|x| format!("{x:02x}")).collect()
+    digest_hex(digest(bytes))
+}
+
+pub fn digest_hex(sum: [u8; 32]) -> String {
+    sum.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 pub fn bounded(path: impl AsRef<Path>, limit: usize) -> Result<Vec<u8>> {

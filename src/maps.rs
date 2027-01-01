@@ -294,7 +294,7 @@ fn static_props(b: &[u8], g: &[u8]) -> Result<(u8, Vec<u8>)> {
     }
     Ok((0, vec![0; 12]))
 }
-fn read_source(b: &[u8], local: bool) -> Result<Files> {
+fn read_source(b: &[u8], local: bool, level: &str) -> Result<(Files, bool)> {
     check(b.span(0, 4)? == b"VBSP", "not a Source VBSP")?;
     let ver = b.u(4)?;
     check([19, 20, 21, 25].contains(&ver), "unsupported VBSP version")?;
@@ -313,7 +313,22 @@ fn read_source(b: &[u8], local: bool) -> Result<Files> {
     if local {
         ids.extend([17, 19]);
     }
-    for (i, lv, data) in sections(b, &ids, hdr)? {
+    source_sections(b, &ids, hdr, |sections, reserved| {
+        normalize(b, ver, &mut f, sections)?;
+        f.insert("@level".into(), level.as_bytes().to_vec());
+        if reserved != 0 {
+            resolve(&mut f, reserved)?;
+        }
+        Ok(f)
+    })
+}
+fn normalize(
+    b: &[u8],
+    ver: usize,
+    f: &mut Files,
+    sections: Vec<(usize, usize, Vec<u8>)>,
+) -> Result<()> {
+    for (i, lv, data) in sections {
         match i {
             17 | 19 => {
                 check(lv <= 1, "unsupported brush index format")?;
@@ -366,7 +381,7 @@ fn read_source(b: &[u8], local: bool) -> Result<Files> {
                 f.insert("@sprp".into(), vec![v]);
                 f.insert("props".into(), props);
             }
-            40 => index_zip(&mut f, data)?,
+            40 => index_zip(f, data)?,
             45 if lv != 0 || !data.len().is_multiple_of(352) => continue,
             _ => {
                 f.insert(i.to_string(), data);
@@ -408,9 +423,9 @@ fn read_source(b: &[u8], local: bool) -> Result<Files> {
             f.insert("52".into(), expanded);
         }
     }
-    Ok(f)
+    Ok(())
 }
-fn resolve(f: &mut Files) -> Result<()> {
+fn resolve(f: &mut Files, reserved: usize) -> Result<()> {
     let mut materials = BTreeSet::new();
     let mut models = BTreeSet::new();
     for t in f["2"].as_chunks::<32>().0 {
@@ -450,10 +465,11 @@ fn resolve(f: &mut Files) -> Result<()> {
         }
     }
     crate::scene::prepare_particles(f, &mut materials);
-    if let Err(err) = crate::mounts::resolve(
+    if let Err(err) = crate::mounts::resolve_reserved(
         f,
         &materials.into_iter().collect::<Vec<_>>(),
         &models.into_iter().collect::<Vec<_>>(),
+        reserved,
     ) {
         eprintln!("mounts: {err}");
     }
@@ -484,8 +500,8 @@ pub fn load(id: &str, collision: bool) -> Result<(Files, Vec<u8>)> {
 pub fn load_level(id: &str, collision: bool, local: bool) -> Result<(Files, Vec<u8>)> {
     load_identified(id, collision, local, None)
 }
-/// Compute identity only for a directory join, on the loader thread from
-/// the bytes actually parsed (Free play discards them before returning).
+/// Compute identity once if a pin, directory join or photo needs it, from
+/// the bytes actually parsed (free play discards them before returning).
 pub fn load_identified(
     id: &str,
     collision: bool,
@@ -498,34 +514,35 @@ pub fn load_identified(
         "expected regular BSP",
     )?;
     if id.eq_ignore_ascii_case("surf_anubis") {
-        let (files, bsp) = crate::pack::open(&path, false)?;
-        if let Some(out) = digest {
-            *out = wosnext::digest(&bsp)
-        }
+        let (files, bsp) = crate::pack::open_identified(&path, digest)?;
         return Ok((files, if collision { bsp } else { vec![] }));
     }
     let b = bounded(path, 512 << 20)?;
-    if let Some(out) = digest {
-        *out = wosnext::digest(&b)
-    }
-    if collision {
-        check(
-            compat::verified(id, &b),
-            "unsupported BSP revision for movement; try --preview",
-        )?;
+    if collision || digest.is_some() {
+        let identity = wosnext::digest(&b);
+        if collision {
+            check(
+                compat::verified(id, identity),
+                "unsupported BSP revision for movement; try --preview",
+            )?;
+        }
+        if let Some(out) = digest {
+            *out = identity;
+        }
     }
     if id.eq_ignore_ascii_case("surfcatch_collision") && b.u(0)? == 30 {
         return Ok((gold::load(&b, local)?, vec![]));
     }
-    let mut f = read_source(&b, local)?;
+    let (mut f, resolved) = read_source(&b, local, id)?;
     let bsp = if collision {
         b
     } else {
         drop(b);
         vec![]
     };
-    f.insert("@level".into(), id.as_bytes().to_vec());
-    resolve(&mut f)?;
+    if !resolved {
+        resolve(&mut f, 0)?;
+    }
     Ok((f, bsp))
 }
 pub fn report(id: &str, f: &Files, s: &Scene) -> String {
