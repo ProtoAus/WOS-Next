@@ -30,6 +30,23 @@ def sample(pid, level, index):
     return row
 
 
+def check_textures(text, maps):
+    # One successful upload per level. A rejected request must not commit one.
+    uploads = re.findall(r'^load_texture_cache (.+)$', text, re.M)
+    if len(uploads) != len(maps):
+        raise RuntimeError(f'{len(uploads)} texture submissions for {len(maps)} maps')
+    sizes = {}
+    for level, line in zip(maps, uploads):
+        row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)(?= |$)', line)}
+        if row['entries'] > 4096 or row['retained_bytes'] > 128 << 20:
+            raise RuntimeError(f'texture cache over budget: {line}')
+        total = row['upload_bytes'] + row['saved_bytes'] + row['shared_bytes']
+        if sizes.setdefault(level, total) != total or not total:
+            raise RuntimeError(f'inconsistent texture payload on {level}: {line}')
+        if bool(row['hits']) != bool(row['saved_bytes']) or bool(row['shared']) != bool(row['shared_bytes']):
+            raise RuntimeError(f'inconsistent reuse counts: {line}')
+
+
 def check(game, log, keys, wait):
     # Already at Anubis. Use the actual console rather than an exec script:
     # each request must reach a responsive event loop before we send another.
@@ -81,5 +98,6 @@ def check(game, log, keys, wait):
             or maps != ['surf_anubis', *switches] or len(frames) != 2
             or any(int(n) == 0 for frame in frames for n in frame)):
         raise RuntimeError(f'devices={len(devices)}, switches={switches}, maps={maps}, draws={frames}')
+    check_textures(text, maps)
     print(f'PASS one Vulkan device, {len(switches)} live transitions, '
           f'{1+len(switches)} rejected requests, two readbacks and normal exit')

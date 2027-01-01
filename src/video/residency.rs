@@ -2,7 +2,7 @@
 //! SDL handles never cross threads. Only the immutable source mip bytes do.
 use super::*;
 use crate::loading;
-use cache::Key;
+use cache::{Batch, Key};
 
 pub(super) struct Image(*mut c_void);
 impl Drop for Image {
@@ -58,6 +58,71 @@ impl Drop for Pending {
         unsafe { gpu_abort() }
     }
 }
+// Send the largest eligible mip chains to workers first, but write each
+// result into its original binding slot. No GPU handles cross this boundary.
+fn prepare(
+    textures: &[Texture],
+    atlas: usize,
+    limit: usize,
+    workers: usize,
+) -> Result<Vec<(usize, Option<Key>)>> {
+    let mut slots: Vec<_> = textures
+        .iter()
+        .map(|t| (t.levels.iter().map(Vec::len).sum::<usize>(), None))
+        .collect();
+    if limit != 0 {
+        let mut jobs: Vec<_> = slots
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, (bytes, _))| {
+                !(atlas..=atlas + 1).contains(i) && (1..=limit).contains(bytes)
+            })
+            .collect();
+        if workers > 1 {
+            jobs.sort_unstable_by_key(|(_, (bytes, _))| std::cmp::Reverse(*bytes));
+        }
+        loading::batches(
+            workers.min(jobs.len()),
+            jobs.into_iter(),
+            |(i, (_, key))| {
+                *key = Some(Key::of(&textures[i]));
+                Ok(())
+            },
+        )?;
+    }
+    Ok(slots)
+}
+
+#[cfg(test)]
+#[test]
+fn hashing_order_keeps_original_bindings_and_bypasses_both_lightmaps() {
+    let textures: Vec<_> = [1u32, 8, 3, 5, 1, 10, 4]
+        .into_iter()
+        .map(|n| Texture {
+            w: n,
+            h: 1,
+            fmt: 0,
+            levels: vec![vec![n as u8; n as usize * 4]],
+        })
+        .collect();
+    for budget in [0, 32] {
+        let expected: Vec<_> = textures
+            .iter()
+            .enumerate()
+            .map(|(i, tex)| {
+                let bytes = tex.levels[0].len();
+                (
+                    bytes,
+                    (budget != 0 && !matches!(i, 2 | 3 | 5)).then(|| Key::of(tex)),
+                )
+            })
+            .collect();
+        for workers in [1, 2, 4, 8] {
+            assert_eq!(prepare(&textures, 2, budget, workers).unwrap(), expected);
+        }
+    }
+}
+
 impl Video {
     pub fn replace(&mut self, scene: &mut Scene) -> Result<()> {
         self.upload(scene, None)
@@ -76,31 +141,13 @@ impl Video {
         scene.forget_mirror();
         let textures = &mut scene.lib.textures;
         check(textures.len() < 8192, "too many texture bindings")?;
-        let mut keys = vec![None; textures.len()];
         // Level-specific lightmaps are large and would displace shared assets.
         let atlas = scene.atlas as usize;
         let ldr_page = textures[atlas].fmt == LDR_PAGE;
-        let limit = self.cache.limit;
-        if limit != 0 {
-            loading::batches(
-                workers.min(keys.len()),
-                keys.iter_mut().enumerate(),
-                |(i, k)| {
-                    let t = &textures[i];
-                    if !(atlas..=atlas + 1).contains(&i)
-                        && t.levels.iter().map(Vec::len).sum::<usize>() <= limit
-                    {
-                        *k = Some(Key::of(t));
-                    }
-                    Ok(())
-                },
-            )?;
-        }
+        let slots = prepare(textures, atlas, self.cache.limit, workers)?;
         let hashed = start.elapsed();
         let mut images = Vec::with_capacity(textures.len() + 1);
-        let mut admissions = Vec::new();
-        let mut hits = 0;
-        let mut saved = 0;
+        let mut batch = Batch::default();
         let mut uploaded = 0;
         let pending = Pending;
         check(
@@ -130,20 +177,11 @@ impl Video {
             crowd.changed = 0..0;
             scene.glows.changed = 0..0;
         }
-        for (tex, key) in textures.drain(..).zip(keys) {
-            let bytes = tex.levels.iter().map(Vec::len).sum::<usize>();
-            if let Some(image) = key.as_ref().and_then(|k| self.cache.get(k)) {
-                hits += 1;
-                saved += bytes;
-                images.push(image);
-            } else {
-                let image = Image::create(&tex, bytes)?;
-                if let Some(k) = key {
-                    admissions.push((k, images.len(), bytes));
-                }
+        for (tex, (bytes, key)) in textures.drain(..).zip(slots) {
+            batch.bind(&self.cache, &mut images, key, bytes, || {
                 uploaded += bytes;
-                images.push(image);
-            }
+                Image::create(&tex, bytes)
+            })?;
         }
         let font = images.len() as u32;
         images.push(match initial_font {
@@ -163,9 +201,8 @@ impl Video {
         )?;
         drop(pending);
         // Only a successful submit may publish handles to the next load.
-        for (key, i, bytes) in admissions {
-            self.cache.insert(key, images[i].clone(), bytes);
-        }
+        let (hits, saved, shared, shared_bytes) = batch.stats();
+        batch.publish(&mut self.cache, &images);
         self.active = images;
         self.ldr_page = ldr_page;
         self.font = font;
@@ -173,7 +210,7 @@ impl Video {
         scene.vertices = vec![];
         if profile {
             eprintln!(
-                "load_texture_cache hits={hits} saved_bytes={saved} upload_bytes={uploaded} entries={} retained_bytes={} hash_ms={:.3} total_ms={:.3}",
+                "load_texture_cache hits={hits} saved_bytes={saved} upload_bytes={uploaded} entries={} retained_bytes={} hash_ms={:.3} total_ms={:.3} shared={shared} shared_bytes={shared_bytes}",
                 self.cache.len(),
                 self.cache.used,
                 hashed.as_secs_f64() * 1000.,

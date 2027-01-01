@@ -142,7 +142,7 @@ def verify(root, binary, archive, checks):
             print(f'REJECT {name}: counterexample for clause {reject}', flush=True)
 
 
-SUITES = ('story', 'events', 'saves', 'clock', 'surflab', 'rewind', 'visibility')
+SUITES = ('story', 'events', 'saves', 'clock', 'surflab', 'rewind', 'visibility', 'textures')
 
 
 def collect(suites):

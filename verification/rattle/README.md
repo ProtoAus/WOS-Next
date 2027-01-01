@@ -34,6 +34,10 @@ The `rewind` suite checks the native rewind confirmation rule and models the str
 
 `visibility` extracts the main view's `row_key` from `src/scene/selection.rs`. Each valid camera cluster keeps its own visibility row. Negative and out-of-directory clusters share the draw-all key, including when the directory is empty. Counterexamples must catch dropping row zero, aliasing solid space with row zero and accepting the first out-of-range row. This checks the integer key, not map decoding or rendering. The Rust `scene::` tests separately compare group order to a full scan and exercise turns, layer toggles and locked visibility.
 
+## Texture cache
+
+`textures` extracts the Rust `fits` expression from `src/video/cache.rs`. Given a positive charge no larger than the limit and a cache within its limits, it checks that admission preserves both the byte budget and the 4,096-entry cap, and never rejects an entry with space under both. The proof uses `usize`; a separate `u32` run certifies counterexamples for one extra slot, a missing byte charge and wasting an exact fit. Source-order checks are drift guards only. This does not prove texture identity, GPU submission or eviction order. Rust tests exercise uploads, aborts, ownership and the sequential cache policy separately.
+
 ## Running the checker
 
 Use Linux x86-64, Python 3.12+, `nice`, `bwrap` (Bubblewrap with user namespaces), a writable temporary directory and these exact local inputs. The script does not download or install anything. Do not run an unknown compiler or bypass the pins. The inputs and upstream licenses are separate from the game.
@@ -47,7 +51,7 @@ From the repository root:
 python3 -B verification/rattle/verify.py --rattle /path/to/rattle --source /path/to/source.tar.gz all
 ```
 
-Use `all` for `story`, `events`, `saves`, `clock`, `surflab`, `rewind` and `visibility` together. Use a single suite name for a focused run (default `story`). Suites have separate case names and must each include both proofs and deliberate regressions. `PASS` means theorem and typing succeeded. `REJECT` means a bad variant produced a counterexample for its specified clause. Both are expected. A failed check returns a nonzero exit status.
+Use `all` for `story`, `events`, `saves`, `clock`, `surflab`, `rewind`, `visibility` and `textures` together. Use a single suite name for a focused run (default `story`). Suites have separate case names and must each include both proofs and deliberate regressions. `PASS` means theorem and typing succeeded. `REJECT` means a bad variant produced a counterexample for its specified clause. Both are expected. A failed check returns a nonzero exit status.
 
 The runner checks the pinned logic once per invocation, asks Rattle for each expression's obligations, generates AnTT `grind_qf` proof terms and requires both theorem and typing success. The CLI runs without networking, in a disposable sandbox with the pinned sources and generated proofs read-only, not the repository or the player's files. This is a preview toolchain, not an independent audit of the checker or its trusted logic.
 
