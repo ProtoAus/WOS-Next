@@ -161,6 +161,13 @@ impl Input {
                 // same press still reaches the recording and the normal bind.
                 let captured = c.captured();
                 let press = fresh && !captured;
+                #[cfg(feature = "rooms")]
+                if c.combat.is_some()
+                    && c.swings
+                        .event(&e, captured || self.presses.unfocused, fresh)
+                {
+                    continue;
+                }
                 if e.kind != 5 && !captured && !spectating && !g.finder.observing() {
                     g.record_input(&e, c);
                 }
@@ -268,6 +275,10 @@ pub fn while_loading(gamepad: &mut Gamepad, event: &Event) -> bool {
 }
 
 fn speed(c: &Console) -> u64 {
+    #[cfg(feature = "rooms")]
+    if c.combat.is_some() {
+        return UNITS;
+    }
     (c.num("host_timescale").clamp(0.01, 5.) as f64 * UNITS as f64).round() as u64
 }
 

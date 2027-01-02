@@ -4,6 +4,8 @@ use std::{
     path::Path,
 };
 use surf_rooms::{Scope, relay::Relay};
+#[path = "room_relay/arenas.rs"]
+mod arenas;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -48,7 +50,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     } else {
         Relay::bind_in(Path::new(dir), addr.parse()?, revision, size, scope)?
     };
-    let relay = if directory { relay.directory() } else { relay };
+    let relay = if directory {
+        arenas::configure(relay.directory())?
+    } else {
+        relay
+    };
     let relay = match (
         std::env::var_os("WOS_CUP_CHECKER"),
         std::env::var_os("WOS_CUP_MAPS"),

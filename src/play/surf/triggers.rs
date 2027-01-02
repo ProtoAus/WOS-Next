@@ -14,12 +14,40 @@ pub(super) enum Event {
         landmark: Option<V>,
     },
     Push(V),
+    /// The pad's own direction, and a horizontal and a vertical speed.
     Speed {
         dir: V,
-        vertical: Option<f32>,
+        across: Gauge,
+        upward: Gauge,
     },
     /// Once for each time someone steps in, see logic.rs.
     Deeds(Vec<usize>),
+}
+/// What a speed trigger does with the speed it finds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Gauge {
+    Keep,
+    Set(f32),
+    AtLeast(f32),
+    AtMost(f32),
+}
+impl Gauge {
+    fn read(mode: i32, value: f32) -> Self {
+        match mode {
+            1 => Self::Set(value),
+            2 => Self::AtLeast(value),
+            3 => Self::AtMost(value),
+            _ => Self::Keep,
+        }
+    }
+    fn of(self, now: f32) -> f32 {
+        match self {
+            Self::Keep => now,
+            Self::Set(v) => v,
+            Self::AtLeast(v) => now.max(v),
+            Self::AtMost(v) => now.min(v),
+        }
+    }
 }
 /// Only for players who collected this many things, or for all others.
 #[derive(Clone, Copy)]
@@ -122,6 +150,8 @@ pub(super) struct Trigger {
     pub id: i32,
     pub event: Event,
     pub need: Option<Need>,
+    /// WOSLOC01 left this one out, or did something else with it.
+    newer: bool,
 }
 #[cfg(test)]
 impl From<(i32, Event)> for Trigger {
@@ -130,6 +160,7 @@ impl From<(i32, Event)> for Trigger {
             id,
             event,
             need: None,
+            newer: false,
         }
     }
 }
@@ -225,18 +256,21 @@ pub(super) fn read(
                 number(e, "speed").unwrap_or(0.),
             )),
             "trigger_setspeed" => {
-                let mut a = vector(e, "HorizontalSpeedAngle").unwrap_or(ZERO);
-                a[0] = 0.;
-                let Some(speed) = number(e, "HorizontalSpeed") else {
-                    continue;
-                };
+                let mode = |key| number(e, key).unwrap_or(0.) as i32;
+                let value = |key| number(e, key).unwrap_or(0.);
+                // Mode 0 alone has a direction of its own. Every other one
+                // keeps the way the rider is going, and leaves it to them.
+                let own = mode("HorizontalSpeedMode") == 0;
+                let yaw = vector(e, "HorizontalSpeedAngle").unwrap_or(ZERO)[1];
                 Event::Speed {
-                    dir: scale(forward(a), speed),
-                    vertical: if field(e, "VerticalSpeedMode") == "4" {
-                        None
+                    dir: if own { forward([0., yaw, 0.]) } else { ZERO },
+                    across: if own {
+                        Gauge::Set(value("HorizontalSpeed"))
                     } else {
-                        number(e, "VerticalSpeed")
+                        Gauge::read(mode("HorizontalSpeedMode"), value("HorizontalSpeed"))
                     },
+                    // No vertical mode is the same as leaving it alone.
+                    upward: Gauge::read(mode("VerticalSpeedMode"), value("VerticalSpeed")),
                 }
             }
             _ => match deeds.remove(&at) {
@@ -246,15 +280,26 @@ pub(super) fn read(
         };
         check(events.len() < 16384, "too many local triggers")?;
         builder.model(id, origin, Some(events.len()))?;
+        let newer = matches!(event, Event::Speed { dir, upward, .. }
+            if dir == ZERO || matches!(upward, Gauge::AtLeast(_) | Gauge::AtMost(_)));
         events.push(Trigger {
             id: id as i32,
             event,
             need,
+            newer,
         });
     }
     Ok((events, doors))
 }
+// WOSLOC01 sent every speed trigger along its own angle. Keep the old contract
+// for unaffected maps without accepting incompatible evidence on changed maps.
+pub(super) fn legacy_compatible(events: &[Trigger]) -> bool {
+    !events.iter().any(|t| t.newer)
+}
 impl Surf {
+    pub(crate) fn legacy_tape_compatible(&self) -> bool {
+        legacy_compatible(&self.events)
+    }
     pub(super) fn triggers(&mut self, from: V, p: &mut Player, h: f32, cmd: &Cmd) {
         self.contacts.clear();
         if cmd.noclip != 0 && cmd.jump != 0 {
@@ -334,8 +379,25 @@ impl Surf {
                     }
                     break;
                 }
-                Event::Speed { dir, vertical } => {
-                    p.vel = [dir[0], dir[1], vertical.unwrap_or(p.vel[2])]
+                Event::Speed {
+                    dir,
+                    across,
+                    upward,
+                } => {
+                    let speed = p.speed();
+                    let way = if dir != ZERO {
+                        dir
+                    } else if speed > 0. {
+                        [p.vel[0] / speed, p.vel[1] / speed, 0.]
+                    } else {
+                        forward([0., p.yaw, 0.])
+                    };
+                    if across != Gauge::Keep {
+                        let speed = across.of(speed);
+                        p.vel[0] = way[0] * speed;
+                        p.vel[1] = way[1] * speed;
+                    }
+                    p.vel[2] = upward.of(p.vel[2]);
                 }
                 // Continuous push is a carrier for the next move, not
                 // an extra full velocity impulse on the contact tick.

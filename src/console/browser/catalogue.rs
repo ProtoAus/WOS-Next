@@ -43,6 +43,8 @@ pub struct Map {
     pub id: String,
     pub name: String,
     pub installed: bool,
+    #[cfg(feature = "rooms")]
+    pub(super) arena_mismatch: bool,
     /// Installed timer routes only. Local timing does not imply verification.
     pub timed: Vec<(usize, usize)>,
     pub local_timer: bool,
@@ -406,12 +408,18 @@ pub fn load(remote: Option<&[u8]>) -> Result<Vec<Map>, String> {
     }
     inherit_art(&mut entries, &parents);
     entries.retain(|_, m| m.public);
-    for (name, _) in maps::catalog().map_err(|_| "Could not scan maps/")? {
+    for (name, _path) in maps::catalog().map_err(|_| "Could not scan maps/")? {
         let m = entries
             .entry(name.to_ascii_lowercase())
             .or_insert_with(|| Map::new(&name));
         m.installed = true;
         m.name = name;
+        // Advisory only: the level loader checks the actual bytes again at admission.
+        #[cfg(feature = "rooms")]
+        if m.id == surf_rooms::arena::MAP {
+            m.arena_mismatch = file(&_path, 512 << 20)
+                .is_none_or(|bytes| wosnext::digest(&bytes) != surf_rooms::arena::BUILD);
+        }
         let dir = paths::course_maps(&m.id);
         m.local_timer = !maps::compat::course(&m.id) || maps::compat::local_revision(&dir, &m.id);
         let course = if !m.local_timer {

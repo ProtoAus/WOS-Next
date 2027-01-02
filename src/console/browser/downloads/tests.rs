@@ -415,3 +415,32 @@ fn fresh_install_without_a_gateway_timer_launches_once_and_does_not_repair_loop(
     assert!(!b.request_download(true, false));
     assert!(b.note.contains("Timer unavailable"));
 }
+
+#[cfg(feature = "rooms")]
+#[test]
+fn arena_download_pins_the_build_and_never_follows_a_mode_switch() {
+    use surf_rooms::arena::{BUILD, MAP, Mode};
+    let mut b = Browser::new(true);
+    b.arena_available = [true; 2];
+    b.presence(
+        Connection::Online,
+        vec![Player {
+            map: MAP.into(),
+            ..peer(9)
+        }],
+    );
+    b.replace_maps(vec![map(MAP)]);
+    b.select_arena(Mode::Battle);
+    assert_eq!(b.intent().unwrap().builds, [BUILD]);
+    completed(&mut b);
+    b.select_arena(Mode::Bomb);
+    b.check_intent();
+    assert!(!b.download.take().unwrap().launch);
+    completed(&mut b);
+    b.maps[0].installed = true;
+    b.io.scan = false;
+    b.scanned_download(true);
+    assert!(b.poll_download(&mut None));
+    assert_eq!(b.arena_selection(), Some(Mode::Bomb));
+    assert_eq!(b.arena_join, None);
+}

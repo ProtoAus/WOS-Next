@@ -235,6 +235,7 @@ fn desktop(out: &str, config: &str, make: &mut Command) {
         "tools/bake_rider.py",
         "latency.c",
         "audio.c",
+        "arena_sound.h",
         "shaders",
     ] {
         track(path);

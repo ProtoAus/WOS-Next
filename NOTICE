@@ -69,6 +69,15 @@ cl_quakeplayer.qc, cl_ride.qc and cl_surfsfx.qc from ProtoAus/WorldofSurf
 at d34a812a8fa386e02833fccbfc945d368f2c3061. Movement samples are read
 from local game installations at runtime, not included here.
 
+BattleSurf and BombSurf (2027-01-02) adapt cl_battle.qc, cl_bomb.qc,
+cl_weapon.qc, cl_carry.qc and cl_stride.qc from ProtoAus/WorldofSurf at
+0c7b34677d18a9c2a2641b15763631319cf2c3e0: the swing key tables in
+src/rider/arena/view.rs, the match rules, and the look of the flames and the
+glow. Their sounds in assets/sounds/arena are the same files as in that
+commit's ftesurf/sound (ragman, ftesurf and winter). They were synthesized for
+the project by tools/stick_sounds.py, battle_sounds.py and winter_weather.py
+there, without game samples. The echo in arena_sound.h is new.
+
 Built into the program: the Rust standard library (MIT or Apache-2.0, and the
 licences of its own parts; the full list comes with the Rust toolchain). SDL3,
 FreeType, libzip, liblzma, Zstandard and zlib are loaded from the system (see

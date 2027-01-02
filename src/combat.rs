@@ -1,0 +1,912 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Courtyard client. Local inputs own the camera, never the verdict. Keep
+//! predicted mover checkpoints separate from the received spectator history.
+use crate::{
+    audio::{
+        Audio,
+        arena::{Heard, Take},
+    },
+    console::Console,
+    play::{Cmd, Game, Player},
+    scene::{Scene, add, dot, scale},
+    video::{Event, View},
+};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+use surf_rooms::{
+    Client,
+    arena::{
+        Flight, Input, Kind, Mode, Object, Phase, Rider, STEP_MS, Snapshot, V, sim::predict_action,
+    },
+};
+mod camera;
+mod fall;
+mod flight;
+mod sound;
+use camera::{Boom, FALL, Replay, Shot, Stage};
+pub(crate) use fall::{Body, HIPS};
+
+/// Received frames kept for replays. Poses only, never images.
+const HISTORY: usize = 128;
+/// Spectators see this much of the past, so that aim and motion are smooth.
+const BEHIND: u32 = 45;
+
+/// One line of the knockout feed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Knock {
+    pub at: u32,
+    pub killer: u32,
+    pub victim: u32,
+}
+/// What the HUD says about a camera that is not your own eyes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Picture {
+    Own,
+    /// Your body is still falling.
+    Down(u32),
+    Replay {
+        killer: u32,
+        victim: u32,
+    },
+    Watching(u32),
+}
+
+#[derive(Default)]
+pub(crate) struct Buttons {
+    edge: u8,
+    held: u8,
+    pad: u8,
+    pub scores: bool,
+    vote: bool,
+}
+impl Buttons {
+    pub fn clear(&mut self) {
+        *self = Self::default()
+    }
+    /// Overlay only in an arena; never rewrite a user's normal surf binds.
+    pub fn event(&mut self, e: &Event, blocked: bool, fresh: bool) -> bool {
+        if matches!(e.kind, 9 | 14) {
+            self.clear();
+            return false;
+        }
+        if matches!(e.kind, 2 | 3) && e.name().eq_ignore_ascii_case("tab") {
+            self.scores = !blocked && e.kind == 2;
+            return !blocked;
+        }
+        if self.scores && !blocked && e.kind == 2 && e.name().eq_ignore_ascii_case("f") {
+            self.vote |= fresh;
+            return true;
+        }
+        let (bit, down, pad) = match (e.kind, e.key) {
+            (6 | 7, 1) => (1, e.kind == 6, false),
+            (6 | 7, 3) => (2, e.kind == 6, false),
+            (11, 4 | 5) => (if e.key == 5 { 1 } else { 2 }, e.dx > 14000., true),
+            _ => return false,
+        };
+        let held = if pad { &mut self.pad } else { &mut self.held };
+        if down {
+            if !blocked && *held & bit == 0 && (fresh || pad) {
+                self.edge |= bit;
+            }
+            *held |= bit;
+        } else {
+            *held &= !bit;
+        }
+        if blocked {
+            self.edge = 0;
+        }
+        !blocked
+    }
+    fn take(&mut self, r: Rider, now: u32, active: bool) -> u8 {
+        if !active || !r.alive || r.dizzy_until > now {
+            self.edge = 0;
+            return 0;
+        }
+        if r.ready_ms > now {
+            self.edge &= self.held | self.pad;
+            return 0;
+        }
+        std::mem::take(&mut self.edge)
+    }
+}
+
+fn playing(s: &Snapshot) -> bool {
+    matches!(s.phase, Phase::Warmup | Phase::Live)
+}
+fn pose(r: Rider) -> Player {
+    Player {
+        pos: r.pos,
+        vel: r.vel,
+        pitch: r.pitch,
+        yaw: r.yaw,
+        eye: r.eye,
+        grounded: r.ground as i32,
+        ducked: r.duck as i32,
+        ..Player::default()
+    }
+}
+fn sub(a: V, b: V) -> V {
+    add(a, scale(b, -1.))
+}
+fn length(a: V) -> f32 {
+    dot(a, a).sqrt()
+}
+fn movement(input: Input, dizzy: bool, duck: bool) -> Cmd {
+    let defaults = Cmd::native_defaults();
+    if dizzy {
+        return Cmd {
+            duck: duck as i32,
+            ..defaults
+        };
+    }
+    Cmd {
+        forward: input.forward,
+        side: input.side,
+        jump: input.jump as i32,
+        duck: input.duck as i32,
+        walk: input.walk as i32,
+        ..defaults
+    }
+}
+
+fn bend(a: f32, b: f32, f: f32) -> f32 {
+    a + ((b - a + 180.).rem_euclid(360.) - 180.) * f
+}
+/// Move the poses of one received frame towards the next. States, stock and
+/// times stay those of the older frame.
+fn between(s: &mut Snapshot, next: &Snapshot, at: u32) {
+    let span = next.now_ms.saturating_sub(s.now_ms);
+    let f = at.saturating_sub(s.now_ms) as f32 / span.max(1) as f32;
+    if span == 0 || span > 250 || f > 1. {
+        return;
+    }
+    let mix = |a: V, b: V| add(a, scale(sub(b, a), f));
+    for r in s.riders.iter_mut().filter(|r| r.alive) {
+        if let Some(n) = next.rider(r.id)
+            && n.life == r.life
+            && length(sub(n.pos, r.pos)) < 256.
+        {
+            r.pos = mix(r.pos, n.pos);
+            r.vel = mix(r.vel, n.vel);
+            r.eye += (n.eye - r.eye) * f;
+            r.pitch = bend(r.pitch, n.pitch, f);
+            r.yaw = bend(r.yaw, n.yaw, f);
+        }
+    }
+    for o in s.objects.iter_mut().filter(|o| o.state == Flight::Flying) {
+        if let Some(n) = next.objects.iter().find(|n| n.id == o.id)
+            && n.state == Flight::Flying
+            && length(sub(n.pos, o.pos)) < 400.
+        {
+            o.pos = mix(o.pos, n.pos);
+            o.vel = mix(o.vel, n.vel);
+        }
+    }
+    s.now_ms = at;
+}
+/// The frame at a past moment, and the one after it.
+fn recorded(history: &VecDeque<Snapshot>, at: u32) -> Option<(&Snapshot, Option<&Snapshot>)> {
+    let i = history.partition_point(|s| s.now_ms <= at).max(1) - 1;
+    Some((history.get(i)?, history.get(i + 1)))
+}
+
+/// Absolute age of a local gesture in the *rendered* timeline. Never restart
+/// its animation when the server echoes it after a long round trip.
+#[derive(Clone, Copy)]
+struct Gesture {
+    seq: u32,
+    at: u32,
+    press: u8,
+    toss: bool,
+    confirmed: u32,
+}
+
+pub struct Session {
+    mode: Mode,
+    id: u32,
+    seq: u32,
+    received: Instant,
+    latest: Snapshot,
+    pending: VecDeque<Input>,
+    flight: flight::Preview,
+    gestures: VecDeque<Gesture>,
+    history: VecDeque<Snapshot>,
+    replay: Option<Replay>,
+    boom: Boom,
+    falls: Vec<fall::Fall>,
+    bodies: Vec<Body>,
+    feed: VecDeque<Knock>,
+    picture: Picture,
+    outside: bool,
+    /// Where the last frame was seen from: the ear, and where a cut starts.
+    camera: Shot,
+    follow: usize,
+    rendered: Snapshot,
+    clock: u32,
+    smoothing: V,
+    live: bool,
+    beat: sound::Beat,
+    heard: Vec<Heard>,
+}
+impl Session {
+    pub fn new(mode: Mode) -> Self {
+        Self {
+            mode,
+            id: 0,
+            seq: 0,
+            received: Instant::now(),
+            latest: Snapshot {
+                mode,
+                ..Default::default()
+            },
+            pending: VecDeque::with_capacity(96),
+            flight: flight::Preview::default(),
+            gestures: VecDeque::new(),
+            history: VecDeque::new(),
+            replay: None,
+            boom: Boom::default(),
+            falls: vec![],
+            bodies: vec![],
+            feed: VecDeque::new(),
+            picture: Picture::Own,
+            outside: false,
+            camera: Shot::default(),
+            follow: 0,
+            rendered: Snapshot {
+                mode,
+                ..Default::default()
+            },
+            clock: 0,
+            smoothing: [0.; 3],
+            live: false,
+            beat: sound::Beat::default(),
+            heard: vec![],
+        }
+    }
+    fn recycle(&mut self) {
+        self.pending.clear();
+        self.flight = flight::Preview::default();
+    }
+    fn local(&self, mut r: Rider, now: u32) -> Rider {
+        for a in &self.gestures {
+            if a.confirmed == 0 {
+                predict_action(&mut r, self.mode, a.press, a.at);
+            }
+            if a.toss && r.toss_ms != 0 {
+                r.toss_ms = a.at;
+            }
+            if !a.toss && r.swing_ms != 0 {
+                // Recovery is part of the same predicted click. Echoing it must
+                // not add a network round trip to the player's attack cadence.
+                if r.ready_ms != 0 {
+                    r.ready_ms = a.at + r.ready_ms.saturating_sub(r.swing_ms);
+                }
+                r.swing_ms = a.at;
+                if now.saturating_sub(a.at) >= 650 {
+                    r.swing_ms = 0;
+                    r.swing_side = 0;
+                }
+            }
+        }
+        r
+    }
+    fn gesture(&mut self, r: Rider, press: u8, at: u32, seq: u32) -> bool {
+        let mut next = r;
+        predict_action(&mut next, self.mode, press, at);
+        let toss = r.toss_ms != next.toss_ms;
+        if !toss && r.swing_ms == next.swing_ms {
+            return false;
+        }
+        self.gestures.retain(|a| a.toss != toss);
+        self.gestures.push_back(Gesture {
+            seq,
+            at,
+            press,
+            toss,
+            confirmed: 0,
+        });
+        true
+    }
+    pub fn tick(
+        &mut self,
+        g: &mut Game,
+        c: &mut Console,
+        client: Option<&Client>,
+        mut audio: Option<&mut Audio>,
+    ) {
+        let Some(client) = client.filter(|_| self.live) else {
+            c.swings.clear();
+            return;
+        };
+        let Some(r) = self.latest.rider(self.id).copied() else {
+            return;
+        };
+        let active = playing(&self.latest);
+        g.tick_with_view(c);
+        let now = self.clock.max(self.latest.now_ms);
+        let local = self.local(r, now);
+        let press = if let Some(p) = &self.replay {
+            // The click that came a moment too late must not skip it.
+            if std::mem::take(&mut c.swings.edge) != 0
+                && p.start.elapsed() > Duration::from_millis(900)
+            {
+                self.replay = None;
+            }
+            0
+        } else if !r.alive {
+            if std::mem::take(&mut c.swings.edge) != 0 {
+                self.follow = self.follow.wrapping_add(1);
+            }
+            0
+        } else {
+            c.swings.take(local, now, active && !c.captured())
+        };
+        self.seq = self.seq.wrapping_add(1).max(1);
+        let cmd = if c.captured() {
+            Cmd::native_defaults()
+        } else {
+            g.cmd
+        };
+        let input = Input {
+            seq: self.seq,
+            seen_ms: now,
+            round: self.latest.round,
+            press: press
+                | if std::mem::take(&mut c.swings.vote) && !c.captured() {
+                    if r.vote_ffa { 8 } else { 4 }
+                } else {
+                    0
+                },
+            yaw: g.player.yaw % 360.,
+            pitch: g.player.pitch,
+            forward: cmd.forward,
+            side: cmd.side,
+            jump: cmd.jump != 0,
+            duck: cmd.duck != 0,
+            walk: cmd.walk != 0,
+        };
+        if !client.arena_send(input) {
+            return;
+        }
+        if !active || !r.alive {
+            return;
+        }
+        if press != 0
+            && self.gesture(local, press, now, self.seq)
+            && let Some(a) = &mut audio
+        {
+            a.arena(&sound::swing(local.weapon));
+        }
+        let Some(world) = &mut g.surf else { return };
+        g.prev = g.player;
+        g.cmd = movement(input, r.dizzy_until > now, r.duck);
+        world.step(&mut g.player, g.cmd, None);
+        g.ticks += 1;
+        g.hud_revision = g.hud_revision.wrapping_add(1);
+        if self.pending.len() >= 96 {
+            self.pending.pop_front();
+        }
+        self.pending.push_back(input);
+        if let Some(a) = audio {
+            a.tick(g, None);
+        }
+    }
+    fn reconcile(&mut self, g: &mut Game, r: Rider, reset: bool) {
+        let Some(world) = &mut g.surf else { return };
+        let old = g.player;
+        let mut p = pose(r);
+        // An ACK can skip commands under loss. Restore actual server crouch,
+        // landing and grip state, never a guessed local checkpoint.
+        world.arena_restore(&p, &r.carry);
+        if reset || !r.alive {
+            self.recycle();
+            self.gestures.clear();
+            self.smoothing = [0.; 3];
+        } else {
+            while self.pending.front().is_some_and(|p| p.seq <= r.ack) {
+                self.pending.pop_front();
+            }
+            self.gestures.retain_mut(|a| {
+                if a.seq > r.ack {
+                    return true;
+                }
+                let echo = if a.toss { r.toss_ms } else { r.swing_ms };
+                if echo == 0 || (a.confirmed != 0 && a.confirmed != echo) {
+                    return false;
+                }
+                a.confirmed = echo;
+                true
+            });
+        }
+        let mut prev = p;
+        for (i, &input) in self.pending.iter().enumerate() {
+            prev = p;
+            p.yaw = input.yaw;
+            p.pitch = input.pitch;
+            let dizzy = r.dizzy_until > self.latest.now_ms + STEP_MS * (i as u32 + 1);
+            world.step(&mut p, movement(input, dizzy, r.duck), None);
+        }
+        if !reset && r.alive {
+            p.pitch = old.pitch;
+            p.yaw = old.yaw;
+            let delta = sub(old.pos, p.pos);
+            if length(delta) < 40. && length(delta) > 0.2 {
+                self.smoothing = add(self.smoothing, delta);
+            }
+            if length(delta) >= 40. || length(self.smoothing) > 48. {
+                self.smoothing = [0.; 3]
+            }
+        }
+        g.player = p;
+        g.prev = prev;
+    }
+    pub fn receive(
+        &mut self,
+        g: &mut Game,
+        c: &mut Console,
+        client: Option<&Client>,
+        now: Instant,
+        audio: Option<&mut Audio>,
+    ) {
+        let Some((id, s, r)) = client.and_then(|cl| {
+            let s = cl.arena_snapshot()?;
+            let id = cl.arena_id();
+            (s.mode == self.mode).then_some((id, s, *s.rider(id)?))
+        }) else {
+            self.live = false;
+            self.replay = None;
+            self.gestures.clear();
+            self.recycle();
+            c.swings.clear();
+            return;
+        };
+        if self.live && self.id == id && s.now_ms == self.latest.now_ms {
+            if now.saturating_duration_since(self.received) > Duration::from_millis(750) {
+                self.live = false;
+                c.swings.clear();
+            }
+            return;
+        }
+        if !self.live && self.id == id && s.now_ms == self.latest.now_ms {
+            return;
+        }
+        let old = self.latest.rider(id).copied();
+        let reset = !self.live
+            || self.id != id
+            || s.round != self.latest.round
+            || old.is_none_or(|p| p.life != r.life);
+        if reset {
+            if self.id != id || s.round != self.latest.round {
+                self.falls.clear();
+                self.feed.clear();
+            }
+            self.boom = Boom::default();
+            self.history.clear();
+            self.replay = None;
+            self.clock = s.now_ms;
+            self.follow = 0;
+            c.release();
+            g.gamepad.release();
+        } else if let Some(previous) = old {
+            for v in s.riders.iter().filter(|v| !v.alive) {
+                if self.latest.rider(v.id).is_some_and(|p| p.alive) {
+                    self.feed.push_back(Knock {
+                        at: s.now_ms,
+                        killer: v.killer,
+                        victim: v.id,
+                    });
+                }
+            }
+            while self.feed.len() > 5 {
+                self.feed.pop_front();
+            }
+            let hit = r.hit_ms != 0 && previous.hit_ms != r.hit_ms;
+            let heard = hit && self.flight.confirm(r);
+            if let Some(a) = audio {
+                self.heard.clear();
+                let ear = &self.camera;
+                if sound::between(&self.latest, s, id, ear, heard, &mut self.heard) {
+                    a.hush(Take::Birds);
+                    a.hush(Take::Ring);
+                }
+                self.heard.iter().for_each(|h| a.arena(h));
+            }
+            if previous.alive && !r.alive {
+                self.replay = Some(Replay::new(now, FALL, &r, self.camera));
+            }
+            if self.latest.phase != s.phase {
+                // Everyone sees what ended the round, also in place of the
+                // rest of an earlier replay of their own.
+                if s.phase == Phase::Result
+                    && let Some(v) = s
+                        .riders
+                        .iter()
+                        .filter(|v| !v.alive && v.ko_ms + 1200 > s.now_ms)
+                        .max_by_key(|v| v.ko_ms)
+                    && self.replay.as_ref().is_none_or(|p| p.ko != v.ko_ms)
+                {
+                    self.replay = Some(Replay::new(now, FALL, v, self.camera));
+                }
+            }
+        }
+        self.live = true;
+        self.received = now;
+        self.id = id;
+        self.seq = self.seq.max(r.ack);
+        self.latest.clone_from(s);
+        self.reconcile(g, r, reset);
+        if self.history.len() >= HISTORY {
+            let mut old = self.history.pop_front().unwrap();
+            old.clone_from(s);
+            self.history.push_back(old)
+        } else {
+            self.history.push_back(s.clone())
+        }
+    }
+    pub fn present(
+        &mut self,
+        g: &Game,
+        c: &Console,
+        scene: &mut Scene,
+        view: &mut View,
+        now: Instant,
+        mut audio: Option<&mut Audio>,
+    ) {
+        if !self.live {
+            scene.arena(&Snapshot::default(), 0, &[], 0.);
+            return;
+        }
+        let elapsed = now
+            .saturating_duration_since(self.received)
+            .as_millis()
+            .min(75) as u32;
+        let clock = (self.latest.now_ms + elapsed).max(self.clock);
+        let delta = clock.saturating_sub(self.clock);
+        self.clock = clock;
+        let r = *self.latest.rider(self.id).unwrap();
+        let map = g.scenery();
+        let me = self.id;
+        let mut at = clock;
+        // Your own knockout is over once you stand again. Others' replays
+        // belong to the end of the round.
+        let mut replay = self.replay.take().filter(|p| {
+            if p.victim == self.id {
+                !r.alive
+            } else {
+                self.latest.phase == Phase::Result
+            }
+        });
+        let stage = replay.as_ref().map_or(Stage::Over, |p| p.stage(now));
+        let past = match stage {
+            Stage::Eyes(t) | Stage::Outside(t) => Some(t),
+            Stage::Over => {
+                replay = None;
+                None
+            }
+            Stage::Live(_) => None,
+        };
+        let past = past.or((!r.alive).then(|| clock.saturating_sub(BEHIND)));
+        if let Some((frame, next)) = past.and_then(|at| recorded(&self.history, at)) {
+            at = past.unwrap_or(clock);
+            self.rendered.clone_from(frame);
+            if let Some(next) = next {
+                between(&mut self.rendered, next, at);
+            }
+        } else {
+            self.rendered.clone_from(&self.latest);
+            // Aim arrives in 30 ms steps. Turn towards it, a frame late.
+            if let Some(old) = self.history.iter().rev().nth(1)
+                && let span = self.latest.now_ms.saturating_sub(old.now_ms)
+                && (1..=90).contains(&span)
+            {
+                let f = (at.saturating_sub(self.latest.now_ms) as f32 / span as f32).min(1.);
+                for p in self.rendered.riders.iter_mut().filter(|p| p.alive) {
+                    if let Some(o) = old.rider(p.id).filter(|o| o.life == p.life) {
+                        p.pitch = bend(o.pitch, p.pitch, f);
+                        p.yaw = bend(o.yaw, p.yaw, f);
+                    }
+                }
+            }
+        }
+        let s = &mut self.rendered;
+        let dt = (at.saturating_sub(s.now_ms).min(60) as f32) * 0.001;
+        s.now_ms = at;
+        if dt > 0. {
+            for other in s.riders.iter_mut().filter(|p| p.alive) {
+                other.pos = add(other.pos, scale(other.vel, dt));
+            }
+            for o in &mut s.objects {
+                if o.state == Flight::Flying {
+                    let end = add(o.pos, scale(o.vel, dt));
+                    o.pos = map
+                        .and_then(|m| m.visual_contact(o.pos, end))
+                        .map_or(end, |(p, _)| p);
+                }
+            }
+        }
+        self.knocked(g);
+        let s = &self.rendered;
+        let step = delta as f32 * 0.001;
+        self.picture = Picture::Own;
+        // Whose eyes the picture is from; 0 from outside.
+        let mut eyes = self.id;
+        if let Some(p) = &mut replay
+            && past.is_some()
+            && !matches!(stage, Stage::Live(_))
+        {
+            let body = self.bodies.iter().find(|b| b.id == p.victim);
+            let (shot, who) = if matches!(stage, Stage::Eyes(_)) {
+                let avoid = if p.victim == self.id { 0 } else { self.id };
+                p.eyes(map, s, avoid, step).unwrap_or((p.last, 0))
+            } else {
+                (p.outside(map, at, body), 0)
+            };
+            shot.apply(view);
+            eyes = who;
+            self.picture = Picture::Replay {
+                killer: p.killer,
+                victim: p.victim,
+            };
+        } else if let (Some(p), Stage::Live(t)) =
+            (replay.as_ref().filter(|p| p.victim == self.id), &stage)
+        {
+            let body = self.bodies.iter().find(|b| b.id == self.id);
+            p.fall(map, *t, body).apply(view);
+            eyes = 0;
+            self.picture = Picture::Down(p.killer);
+        } else if !r.alive {
+            let alive = s.riders.iter().filter(|p| p.alive).count();
+            let seen = s
+                .riders
+                .iter()
+                .filter(|p| p.alive)
+                .nth(self.follow % alive.max(1));
+            eyes = 0;
+            if let Some(p) = seen {
+                let shot = Shot::of(p);
+                let left = p.dizzy_until.saturating_sub(at);
+                let outside = self.boom.place(map, p.id, shot, left, step);
+                outside.unwrap_or(shot).apply(view);
+                eyes = if outside.is_some() { 0 } else { p.id };
+                self.picture = Picture::Watching(p.id);
+            } else {
+                self.camera.apply(view);
+            }
+        } else {
+            self.smoothing = scale(self.smoothing, (-0.024 * delta as f32).exp());
+            let end = add(view.eye, self.smoothing);
+            if map.is_none_or(|m| m.visual_contact(view.eye, end).is_none()) {
+                view.eye = end;
+            }
+            let mut local = self.local(r, clock);
+            // Cover the interval between a physical press and its next 15 ms command.
+            if playing(&self.latest) && !c.captured() {
+                predict_action(&mut local, self.mode, c.swings.edge, clock);
+            }
+            local.pos = g.player.pos;
+            local.vel = g.player.vel;
+            local.eye = g.player.eye;
+            local.yaw = view.yaw;
+            local.pitch = view.pitch;
+            let s = &mut self.rendered;
+            if let Some(p) = s.riders.iter_mut().find(|p| p.id == self.id) {
+                *p = local;
+            }
+            if local.toss_ms != 0
+                && !s
+                    .objects
+                    .iter()
+                    .any(|o| o.state == Flight::Toss && o.owner == me)
+            {
+                s.objects.push(Object {
+                    state: Flight::Toss,
+                    owner: me,
+                    pos: view.eye,
+                    since_ms: local.toss_ms,
+                    kind: if r.fires > 0 { Kind::Fire } else { Kind::Ball },
+                    ..Default::default()
+                });
+            }
+            for o in s
+                .objects
+                .iter_mut()
+                .filter(|o| o.state == Flight::Toss && o.owner == me)
+            {
+                if local.toss_ms != 0 {
+                    o.since_ms = local.toss_ms;
+                }
+            }
+            if self.flight.show(g, s, local, &self.gestures)
+                && let Some(a) = &mut audio
+            {
+                a.arena(&sound::crack(local.weapon, clock));
+            }
+            // You cannot look around a hit to the head; you see yourself.
+            let left = r.dizzy_until.saturating_sub(clock);
+            if let Some(shot) = self.boom.place(map, me, Shot::from(view), left, step) {
+                shot.apply(view);
+                eyes = 0;
+            }
+            if left > 0 {
+                let t = clock as f32 * 0.001;
+                let fade = (left.min(3000 - left.min(3000)) as f32 / 250.).min(1.);
+                let k = fade * (1. - 0.55 * self.boom.out);
+                view.pitch += 4. * (1.7 * t).sin() * k;
+                view.yaw += 5. * (1.1 * t).sin() * k;
+                view.roll += 10. * (2.3 * t).sin() * k;
+            }
+        }
+        self.replay = replay;
+        self.camera = Shot::from(view);
+        if let Some(beep) = self.beat.step(&self.rendered, me, &self.camera)
+            && let Some(a) = audio
+        {
+            a.arena(&beep);
+        }
+        self.shake(view);
+        self.outside = eyes != self.id;
+        let flash = self.beat.flash(self.rendered.now_ms);
+        scene.arena(&self.rendered, eyes, &self.bodies, flash);
+    }
+    /// The last picture was from your own eyes, not a replay's or another's.
+    pub fn own_eyes(&self) -> bool {
+        !self.live || !self.outside
+    }
+    /// Every body still in the picture. One short solve per knockout.
+    fn knocked(&mut self, g: &Game) {
+        let now = self.rendered.now_ms;
+        self.bodies.clear();
+        self.falls.retain(|f| f.ko_ms + 12_000 > self.latest.now_ms);
+        for r in &self.rendered.riders {
+            if r.alive || r.ko_ms == 0 || r.ko_ms > now || now - r.ko_ms > 7000 {
+                continue;
+            }
+            let known = self
+                .falls
+                .iter()
+                .position(|f| f.id == r.id && f.ko_ms == r.ko_ms);
+            let i = known.unwrap_or_else(|| {
+                // A stick or lance lands as a pickup; only a bat flies along.
+                let bat = self
+                    .history
+                    .iter()
+                    .rev()
+                    .filter(|s| s.now_ms < r.ko_ms)
+                    .find_map(|s| s.rider(r.id).filter(|r| r.alive))
+                    .is_none_or(|r| r.weapon == surf_rooms::arena::Weapon::Bat);
+                let sweep = |a, b, radius| g.surf.as_ref()?.projectile(a, b, radius);
+                self.falls.push(fall::Fall::new(&sweep, *r, bat));
+                self.falls.len() - 1
+            });
+            self.bodies.push(self.falls[i].at(now));
+        }
+    }
+    /// A bomb that goes off nearby.
+    fn shake(&self, view: &mut View) {
+        if self.mode != Mode::Bomb {
+            return;
+        }
+        for r in self.rendered.riders.iter().filter(|r| !r.alive) {
+            let age = self.rendered.now_ms.saturating_sub(r.ko_ms) as f32 * 0.001;
+            let near = 1. - length(sub(r.pos, view.eye)) / 900.;
+            if r.ko_ms == 0 || age >= 0.45 || near <= 0. {
+                continue;
+            }
+            let k = near * (1. - age / 0.45).powi(2);
+            view.pitch += 3. * (53. * age).sin() * k;
+            view.roll += 4. * (41. * age).sin() * k;
+        }
+    }
+    pub fn hud(&self, ui: &mut crate::ui::Ui, c: &Console, client: Option<&Client>, view: &View) {
+        if self.live {
+            // A replay turns back the picture, not the clock and the scores.
+            let own = self.picture == Picture::Own;
+            ui.combat(
+                if own { &self.rendered } else { &self.latest },
+                self.id,
+                client,
+                view,
+                c.swings.scores,
+                self.picture,
+                self.feed.iter().filter(|k| k.at + 5000 > self.clock),
+            );
+        } else {
+            ui.status_banner("Courtyard  /  Waiting for arena server  /  Esc: lobbies");
+        }
+    }
+}
+
+pub fn threat(s: &Snapshot, id: u32) -> Option<(f32, Object)> {
+    let r = s.rider(id)?;
+    let o = *s.objects.iter().find(|o| {
+        o.kind == Kind::Bomb
+            && o.target == id
+            && matches!(o.state, Flight::Flying | Flight::Latched)
+    })?;
+    if o.state == Flight::Latched {
+        return Some((0., o));
+    }
+    let v = sub(add(r.pos, [0., 0., r.eye * 0.6]), o.pos);
+    let d = length(v);
+    let closing = dot(v, sub(o.vel, r.vel)) / d.max(1.);
+    Some(((d - 24.).max(0.) / closing.max(1.), o))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn click_once_queue_only_while_held() {
+        let mut b = Buttons {
+            edge: 1,
+            held: 1,
+            ..Default::default()
+        };
+        let r = Rider {
+            alive: true,
+            ready_ms: 800,
+            ..Default::default()
+        };
+        assert_eq!(b.take(r, 500, true), 0);
+        assert_eq!(b.take(r, 800, true), 1);
+        assert_eq!(b.take(r, 801, true), 0);
+        b.edge = 2;
+        assert_eq!(b.take(r, 400, true), 0);
+        assert_eq!(b.take(r, 800, true), 0);
+        b.edge = 1;
+        assert_eq!(b.take(r, 900, false), 0);
+        assert_eq!(b.take(r, 910, true), 0);
+    }
+    #[test]
+    fn predicted_swing_does_not_restart_on_echo() {
+        let mut session = Session::new(Mode::Battle);
+        let mut r = Rider {
+            alive: true,
+            ..Default::default()
+        };
+        assert!(session.gesture(r, 1, 200, 7));
+        assert_eq!(session.local(r, 250).swing_ms, 200);
+        r.swing_ms = 410;
+        r.ack = 7;
+        session.gestures[0].confirmed = 410;
+        assert_eq!(session.local(r, 480).swing_ms, 200);
+        assert_eq!(session.local(r, 850).swing_ms, 0);
+    }
+    #[test]
+    fn recorded_poses_move_between_frames_and_states_do_not() {
+        let frame = |now_ms, x, yaw, swing_ms| Snapshot {
+            now_ms,
+            riders: vec![Rider {
+                id: 1,
+                life: 3,
+                alive: true,
+                pos: [x, 0., 0.],
+                yaw,
+                swing_ms,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let history: VecDeque<_> = [frame(100, 0., 350., 0), frame(130, 30., 10., 128)].into();
+        let (a, b) = recorded(&history, 115).unwrap();
+        let mut s = a.clone();
+        between(&mut s, b.unwrap(), 115);
+        assert_eq!((s.now_ms, s.riders[0].swing_ms), (115, 0));
+        assert!((s.riders[0].pos[0] - 15.).abs() < 0.001);
+        // The short way round, never through the back of the head.
+        assert!((s.riders[0].yaw - 360.).abs() < 0.001);
+        // Before the first frame and after the last one, show what there is.
+        assert_eq!(recorded(&history, 5).unwrap().0.now_ms, 100);
+        let (last, next) = recorded(&history, 900).unwrap();
+        assert!(last.now_ms == 130 && next.is_none());
+        assert!(recorded(&VecDeque::new(), 5).is_none());
+        // A respawn is a cut.
+        let mut far = frame(130, 30., 10., 0);
+        far.riders[0].life = 4;
+        let mut s = history[0].clone();
+        between(&mut s, &far, 115);
+        assert_eq!(s.riders[0].pos, [0.; 3]);
+    }
+}

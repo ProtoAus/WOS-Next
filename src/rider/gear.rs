@@ -34,15 +34,21 @@ pub const TIP: V = [20., 0., 3.6];
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Vertex {
-    point: [i16; 4],
-    surface: [i8; 4],
+    pub(super) point: [i16; 4],
+    pub(super) surface: [i8; 4],
 }
 const _: () = assert!(size_of::<Vertex>() == 12);
 
-// Static, flat-shaded geometry; one optional instanced batch, no per-frame
-// procedural vertex construction. Winding follows WOR1 (clockwise front).
+// Static geometry, with optional arena ranges following the ordinary gear.
+// No per-frame vertex construction. Winding follows WOR1 (clockwise front).
 pub fn vertices() -> &'static [Vertex] {
-    static DATA: OnceLock<Vec<Vertex>> = OnceLock::new();
+    &meshes().0
+}
+pub(super) fn equipment_triangles() -> usize {
+    meshes().1
+}
+fn meshes() -> &'static (Vec<Vertex>, usize) {
+    static DATA: OnceLock<(Vec<Vertex>, usize)> = OnceLock::new();
     DATA.get_or_init(|| {
         let mut out = Vec::new();
         let mut panel = |joint, material, center: V, size: V| {
@@ -83,7 +89,10 @@ pub fn vertices() -> &'static [Vertex] {
         for x in [0., 12.] {
             panel(17, 1, [x, 0., 0.], [2.1, 1.9, 6.]);
         }
-        out
+        let triangles = out.len() / 3;
+        #[cfg(feature = "rooms")]
+        super::arena::meshes(&mut out);
+        (out, triangles)
     })
 }
 

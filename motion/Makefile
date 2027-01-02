@@ -14,12 +14,13 @@ COMMON := pmovetst mathlib com_bih q1bsp
 empty :=
 space := $(empty) $(empty)
 OBJDIR := $(subst $(space),\$(space),$(OUT))
-UNITS := adapter sha256 tick triggers vbsp props mod_phy runtime $(SOLVER) $(COMMON)
+UNITS := adapter sha256 tick triggers vbsp props mod_phy runtime arena_carry $(SOLVER) $(COMMON)
 OBJECTS := $(addprefix $(OBJDIR)/,$(addsuffix .o,$(UNITS)))
 EXPORTS := motion_prepare motion_prepare_pinned motion_activate motion_discard \
            motion_init motion_restart motion_destination motion_step motion_step_observed motion_defaults motion_shutdown motion_contacts \
            motion_ramp_normal motion_pose motion_carried motion_start motion_save motion_capture motion_load motion_forget \
-           motion_local_create motion_local_reset motion_local_destroy motion_local_step motion_local_copy motion_local_pose
+           motion_local_create motion_local_reset motion_local_destroy motion_local_step motion_local_copy motion_local_pose \
+           motion_arena_read motion_arena_restore
 OBJCOPY ?= objcopy
 
 .PHONY: all verify
@@ -57,6 +58,9 @@ $(addprefix $(OBJDIR)/,$(addsuffix .o,$(SOLVER))):
 	$(CC) $(CPPFLAGS) $(FLAGS) -DMOVER_STANDALONE -c -o "$@" "$<"
 
 $(addprefix $(OBJDIR)/,$(addsuffix .o,$(COMMON))):
+	$(CC) $(CPPFLAGS) $(INCLUDE) $(FLAGS) -DSERVERONLY -c -o "$@" "$<"
+
+$(OBJDIR)/arena_carry.o: arena/carry.c
 	$(CC) $(CPPFLAGS) $(INCLUDE) $(FLAGS) -DSERVERONLY -c -o "$@" "$<"
 
 $(OBJDIR)/mod_phy.o: collision/mod_phy.c

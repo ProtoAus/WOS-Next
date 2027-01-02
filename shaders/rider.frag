@@ -7,10 +7,52 @@ layout(location=3) flat in vec4 shell;
 layout(location=4) flat in vec4 trim;
 layout(location=5) flat in float aperture;
 layout(location=0) out vec4 colour;
+float hash(vec2 p){ return fract(sin(dot(p,vec2(41.3,289.1)))*43758.5); }
+float noise(vec2 p){
+    vec2 i=floor(p), f=fract(p);
+    f*=f*(3.-2.*f);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
+               mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
+}
+// Added to the picture (rider_gpu.h), so black is nothing at all.
+vec3 light(int id){
+    if(id==26){
+        // Foot at 0, tip at 1. Two sheets of noise rise through a teardrop;
+        // what is hot is near the middle of the foot.
+        float y=local.y, t=aperture;
+        float n=.65*noise(vec2(local.x*2.1+3.*floor(t/7.3),y*2.6-t*4.3))
+               +.35*noise(vec2(local.x*4.7-t*.9,y*5.8-t*8.1));
+        float x=local.x+(n-.5)*(.25+1.3*y);
+        float wide=sqrt(smoothstep(0.,.2,y))*pow(1.-y,.72)*.92;
+        float body=1.-smoothstep(.15*wide,wide+.001,abs(x));
+        float heat=body*(1.3-1.25*y+.9*(n-.5));
+        vec3 c=shell.rgb*smoothstep(.02,.5,heat);
+        c+=trim.rgb*smoothstep(.42,1.,heat)*.8;
+        return c*(1.-smoothstep(.75,1.,y));
+    }
+    if(id==29){
+        float y=local.y, r=abs(local.x)/max(1.-y,.03);
+        float k=exp(-3.5*r*r)*(1.-y)*(1.-y)*smoothstep(0.,.14,y);
+        return mix(shell.rgb,trim.rgb,exp(-9.*r*r))*k;
+    }
+    float d=length(local.xy);
+    if(d>=1.) return vec3(0.);
+    if(id==24 || id==25){
+        // Nothing over the thing itself but a rim; then it falls off.
+        float out_=(d-aperture)/(1.-aperture);
+        float soft=(1.-out_)*(1.-out_)*(1.-out_);
+        float k=out_>0. ? .72*soft+.55*exp(-60.*out_*out_)
+                        : exp(-90.*out_*out_)+.10;
+        return shell.rgb*k;
+    }
+    float k=1.-d*d;
+    return shell.rgb*k*k*(id==27?1.:k);
+}
 void main(){
     // Depth-writing coverage avoids showing the far side through each link.
     if (trim.a<1. && fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837))))>trim.a) discard;
     int id=int(shell.w);
+    if(id>=24){ colour=vec4(light(id),0.); return; }
     vec3 n=normalize(normal), v=normalize(viewDir);
     float nv=clamp(dot(n,v),0.,1.);
     float rim=1.-nv; rim=rim*rim*rim;
@@ -22,7 +64,7 @@ void main(){
     vec3 paint=shell.rgb, accent=trim.rgb;
     vec3 base=ink;
     if(id==1 || id==13) base=metal;
-    if(id==3 || id==8 || id==9) base=paint;
+    if(id==3 || id==8 || id==9 || id>=17) base=paint;
     if(id==5 || id==15) base=mix(ink,metal,.45);
     if(id==2) base=metal;
     if(id==11) base=abs(local.z+4.25)<.42 || abs(local.z+8.75)<.48 ? accent : metal;
@@ -64,5 +106,32 @@ void main(){
         lit=r<.11 ? accent : (r<.52 ? ink : (r<.8 ? metal : paint*.72));
     }
     if(id==16) lit=accent*1.06+.055;
+    if(id==18) lit=paint*(.92+.2*nv)+rim*.15;
+    if(id==19 || id==20){
+        // Two bowed seams around the spinning cover. Collapse the individual
+        // stitch marks before they get small enough to shimmer.
+        vec3 p=normalize(local);
+        float seam=abs(p.x+.34*(p.y*p.y-p.z*p.z))-.42;
+        float aa=clamp(fwidth(seam),.01,.25);
+        if(id==19){
+            float thread=sin(20.*atan(p.y,p.z+.00001)+seam*14.);
+            float width=.036+.075*smoothstep(.25,.65,thread)*(1.-smoothstep(.025,.12,aa));
+            lit=mix(lit,accent,(1.-smoothstep(width-aa,width+aa,abs(seam)))*(1.-smoothstep(.12,.24,aa)));
+        }else{
+            float gap=min(abs(seam),abs(p.y+.18*p.z));
+            lit+=accent*(1.-smoothstep(.04,.16+aa,gap));
+            lit+=vec3(.82,.13,.015)*rim;
+        }
+    }
+    if(id==21){
+        float band=fract(7.*local.z+.28*local.y);
+        lit*=.64+.36*smoothstep(.015,.13,band);
+    }
+    if(id==23) lit=mix(paint,accent,local.z);
+    if(id==22){
+        float h=abs(local.z);
+        if(h<.26) lit=h<.18 ? accent*(.91+.18*key) : ink;
+        if(h>.67 && h<.73) lit=metal;
+    }
     colour=vec4(lit,1.);
 }

@@ -466,6 +466,10 @@ impl Browser {
     }
 
     pub(in crate::console) fn ranked_map(&self, id: &str) -> Option<&Map> {
+        #[cfg(feature = "rooms")]
+        if self.arena_current.is_some() {
+            return None;
+        }
         if !cfg!(feature = "menu-web") || !self.web {
             return None;
         }
@@ -478,6 +482,10 @@ impl Browser {
         id: &str,
         leg: (usize, usize),
     ) -> Option<(Instant, &Answer)> {
+        #[cfg(feature = "rooms")]
+        if self.arena_current.is_some() {
+            return None;
+        }
         self.io
             .pages
             .iter()
@@ -1029,7 +1037,7 @@ impl Browser {
                         .skip(self.people_first)
                         .take(self.layout.people_rows)
                         .any(|i| i == index)
-                    || self.selected().is_some_and(|m| m.id == p.map)
+                    || self.selected_player(p)
                     || self.visible_maps().any(|m| m.id == p.map)
             })
             .filter_map(|(_, p)| p.avatar.as_ref())

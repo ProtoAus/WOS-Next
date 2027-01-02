@@ -2,6 +2,28 @@
 
 For **same-map lobbies**, direct online launches, switching maps, or private LAN play with up to 32 riders, follow the [multiplayer browser instructions](../MENU.md#play-with-other-people). The quickest test is `bash rooms/play.sh duo`: two real game windows, no bot. Use Y or F7 for global chat, `/map TEXT` for just the current build, and F6 in the browser to retry a lost connection. `check-lobbies` tests a LAN directory invitation, not an original single-map room.
 
+## BattleSurf #1 and BombSurf #1 (Courtyard)
+
+The two pinned **Lobbies** entries are separate unranked matches, even if both and a normal surfer use the same `surf_courtyard.bsp`. Each has up to 12 seats within the directory's overall limit. An empty match wakes for solo practice. The second player starts a 3-second freeze, then one life per round (Battle: 5 minutes; Bomb: 10 minutes). Late arrivals watch until the next round. Results last 8 seconds. Choose an ordinary map to leave combat. No map voting or rotation.
+
+- **M1** / right trigger: swing. **M2** / left trigger: toss a ball if stocked, otherwise backhand. In Battle, swing about 0.4 seconds after tossing. Hit the green mark. Balls stun for 3 seconds; melee knocks out. A lance needs both hands.
+- In Bomb, serve within 3 seconds. Face the incoming bomb and press in the green timing window. A miss locks the bat for 1.38 seconds. The bomb knocks out; melee stuns. Watch for a fiery extra hit from the sending side.
+- Hold **Tab** for scores. **Tab + F** changes your preference between teams and free-for-all. A strict majority changes the rules at the next round boundary. The board also shows knockouts, times out and ping.
+- A knockout sends the body flying. You see your own fall, then the last two seconds through the other rider's eyes (or from behind the bomb), then the landing. Everyone sees the knockout that ends a round. Click to skip, or to cycle riders while out. A stunned rider is shown from behind until they stand.
+- The bomb and a hit ball glow in the colour of whoever they are after (in free-for-all every rider has their own), and the bomb's outline shows through walls and blinks with its beep. Fire balls burn.
+- `thirdperson`, `firstperson` and `freecam` work here too. On a ramp you lean on one foot and one hand; ducking adds the other foot.
+
+**Source-tree test:** `bash rooms/play.sh demo-lobbies` runs a private local directory and one game. Choose either arena. `host-lobbies` and `resume-lobbies` also enable both by default if the approved Courtyard is installed in the local maps directory. `WOS_ARENAS=0` skips auto-detection. Each player needs that same build. The relay does not distribute map data. Existing relays without arena support show **Unavailable**.
+
+**Standalone directory operator:** compile the desktop and `room-relay` normally. Also build `cargo build --locked --release --no-default-features --features local-checker --bin wos-local-check` at the project root. Set these variables in the **directory relay's** environment before starting it:
+
+```sh
+export WOS_ARENA_CHECKER="$PWD/target/release/wos-local-check"
+export WOS_ARENA_MAP="/absolute/path/to/surf_courtyard.bsp"
+```
+
+Either set both to trusted local absolute paths or leave both unset. The relay starts one headless checker process per mode and validates readiness before serving. A wrong BSP or broken worker at startup rejects that configuration. After startup a failed worker disables its own arena until operator restart. Ordinary rooms require neither checker nor BSP. Do not expose the checker's private stdin/stdout protocol. For isolated integration tests, use a fresh set of `rider0`…`rider31` invitations in `SURF_TEST_KEYS` and run `cargo test --manifest-path rooms/Cargo.toml --features relay --test arena --test courtyard -- --ignored --test-threads=1` with both variables above. Tests rewrite only those disposable invitations' address files.
+
 ## Internet directory
 
 To keep a relay running after a shell closes or a host restarts, see [Linux service setup](service/README.md). That service also supports an explicit IPv4 port forward behind a router; the direct commands below require an assigned public address. A Steam-linked installation may offer a personal, pinned member invitation from **F11 → Use relay**. Steam credentials are never passed to the relay. A shared guest profile does not link an account.

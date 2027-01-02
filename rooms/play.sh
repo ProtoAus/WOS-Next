@@ -63,6 +63,25 @@ if [[ $1 == join ]]; then
 fi
 cargo build --release --locked --manifest-path rooms/Cargo.toml --target-dir rooms/target --features relay --bins --examples
 revision=$("$game" --room-version)
+# Source demos should be playable without a second service. Only load the
+# exact known BSP; never guess a replacement from the directory catalogue.
+if [[ $1 == demo-lobbies || $1 == host-lobbies || $1 == resume-lobbies ]]; then
+    if [[ -z ${WOS_ARENA_CHECKER:-} && -z ${WOS_ARENA_MAP:-} && ${WOS_ARENAS:-1} == 1 ]]; then
+        maps=maps
+        if [[ ! -d $maps ]]; then maps=../WOS-Client/ftesurf/maps; fi
+        bsp=$maps/surf_courtyard.bsp
+        if [[ -f $bsp && ! -L $bsp && $(stat -c %s -- "$bsp") == 29705616 ]] &&
+           [[ $(sha256sum < "$bsp") == '03c085f0aa86f0c211d69cf4ea0cadfa7f42626fae80bb1bd20e848d4e4d1aa2  -' ]]; then
+            cargo build --release --locked --target-dir target --no-default-features --features local-checker --bin wos-local-check
+            export WOS_ARENA_CHECKER="$PWD/target/release/wos-local-check"
+            WOS_ARENA_MAP=$(realpath -- "$bsp")
+            export WOS_ARENA_MAP
+            echo 'BattleSurf #1 + BombSurf #1: surf_courtyard'
+        else
+            echo 'Courtyard arenas unavailable: exact surf_courtyard.bsp not installed.' >&2
+        fi
+    fi
+fi
 if [[ $1 == duo ]]; then
     exec python3 -B rooms/tools/duo.py "${2:-surf_anubis}"
 fi
@@ -95,7 +114,8 @@ relay_options=()
 if [[ $1 == demo-lobbies ]]; then relay_options=(--directory); fi
 "$relay" "${relay_options[@]}" "$tmp/demo/relay" 127.0.0.1:44033 "$revision" </dev/null >"$tmp/ready" &
 server=$!
-for _ in {1..100}; do
+# A cold start with two independent collision workers can take several seconds.
+for _ in {1..3000}; do
     if grep -q '^room ready ' "$tmp/ready"; then break; fi
     kill -0 "$server" || exit 1
     sleep 0.02

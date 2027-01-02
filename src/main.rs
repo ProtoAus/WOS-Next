@@ -9,6 +9,8 @@ mod input;
 mod labworker;
 // Same module paths used when compiling the standalone SurfLab tool.
 use labworker::{adviser, atlas, contact, cutoff, landmarks, search, sim};
+#[cfg(feature = "rooms")]
+mod combat;
 mod loading;
 mod maps;
 mod material;
@@ -837,6 +839,8 @@ fn run() -> Result<()> {
     #[cfg(feature = "rooms")]
     let mut cup = tournament::Session::default();
     #[cfg(feature = "rooms")]
+    let mut arena: Option<combat::Session> = None;
+    #[cfg(feature = "rooms")]
     let mut room = invitation.map(|(dir, scope)| {
         c.invited = true;
         c.log(if directory {
@@ -969,6 +973,16 @@ fn run() -> Result<()> {
             {
                 return true;
             }
+            #[cfg(feature = "rooms")]
+            if let Some(session) = &mut arena {
+                session.tick(
+                    g,
+                    c,
+                    room.as_ref().and_then(social::Room::client),
+                    sound.as_mut(),
+                );
+                return true;
+            }
             let progress = g.course.as_ref().map(course::Course::progress);
             let mut impact = None;
             if let Some(r) = &replay {
@@ -1014,6 +1028,9 @@ fn run() -> Result<()> {
             let at = Instant::now();
             room.frame(&g, &mut c, at);
             cup.frame(room, &mut g, &mut c, at);
+            if let Some(session) = &mut arena {
+                session.receive(&mut g, &mut c, room.client(), at, sound.as_mut());
+            }
             if directory
                 && !g.quit
                 && room.connected()
@@ -1045,6 +1062,7 @@ fn run() -> Result<()> {
             if directory && room.as_ref().is_none_or(|r| !r.connected()) {
                 if let Some(b) = c.browser.as_mut() {
                     b.story.pending = None;
+                    b.arena_join = None;
                     b.pending_join = None;
                 }
                 g.quit = false;
@@ -1054,6 +1072,12 @@ fn run() -> Result<()> {
             let switching = Instant::now();
             #[cfg(feature = "rooms")]
             let joining = c.browser.as_mut().and_then(|b| b.pending_join.take());
+            #[cfg(feature = "rooms")]
+            let entering = c.browser.as_mut().and_then(|b| b.arena_join.take());
+            #[cfg(feature = "rooms")]
+            let combat_load = entering.is_some();
+            #[cfg(not(feature = "rooms"))]
+            let combat_load = false;
             c.log(&format!("Switching to {next}"));
             if let Some(audio) = &mut sound {
                 audio.silence();
@@ -1083,13 +1107,41 @@ fn run() -> Result<()> {
                 &mut g.gamepad,
                 &next,
                 has("--preview"),
-                has("--practice") || ((directory || mission || web) && maps::compat::course(&next)),
+                !combat_load
+                    && (has("--practice")
+                        || ((directory || mission || web) && maps::compat::course(&next))),
                 directory,
                 #[cfg(feature = "rooms")]
                 |build| {
                     let room = room.as_mut().ok_or("Lobby disconnected")?;
-                    room.admit(&next, build, joining.as_ref())?;
+                    let destination = entering.map_or(next.as_str(), |mode| mode.key());
+                    room.admit(destination, build, joining.as_ref())?;
                     if let Some(client) = room.client() {
+                        if let Some(mode) = entering {
+                            check(
+                                next == surf_rooms::arena::MAP
+                                    && build == surf_rooms::arena::BUILD
+                                    && !has("--preview"),
+                                "Courtyard arena build required",
+                            )?;
+                            check(client.arena_available(mode), "Arena unavailable")?;
+                            check(
+                                client
+                                    .members()
+                                    .iter()
+                                    .filter(|p| {
+                                        p.activity().map == mode.key()
+                                            && p.id() != client.arena_id()
+                                    })
+                                    .count()
+                                    < surf_rooms::arena::LIMIT,
+                                "Arena is full",
+                            )?;
+                            check(
+                                client.cup().is_none_or(|s| s.room.is_none()),
+                                "Leave the tournament before joining an arena",
+                            )?;
+                        }
                         cup.admission(&next, client, build)?;
                     }
                     Ok(())
@@ -1110,7 +1162,10 @@ fn run() -> Result<()> {
                             b.target = None;
                         }
                         if let Some(active) = room.as_mut() {
-                            active.enter(&next, prepared.identity);
+                            active.enter(
+                                entering.map_or(next.as_str(), |m| m.key()),
+                                prepared.identity,
+                            );
                         }
                     } else {
                         // A successful switch ends the original one-map invitation.
@@ -1144,12 +1199,30 @@ fn run() -> Result<()> {
                     if practice || (level == "surf_anubis" && !has("--preview")) {
                         g.try_history(&mut c);
                     }
-                    open_session(&mut g, &level, !has("--factory"), &mut c);
-                    if sender.available() {
-                        g.enable_submissions(&level, prepared.identity, zone_id);
+                    #[cfg(feature = "rooms")]
+                    {
+                        c.combat = entering;
+                        arena = entering.map(combat::Session::new);
+                        if let Some(b) = c.browser.as_mut() {
+                            b.arena_current = entering;
+                        }
+                        if let Some(m) = entering {
+                            g.course = None;
+                            g.course_label.clear();
+                            c.log(&format!(
+                                "{} / Courtyard  -  M1 swing, M2 toss or backhand, Tab scores",
+                                m.title()
+                            ));
+                        }
                     }
-                    g.mount_guide(prepared.identity, zone_id);
-                    g.tas.allowed = allow_tas;
+                    if !combat_load {
+                        open_session(&mut g, &level, !has("--factory"), &mut c);
+                        if sender.available() {
+                            g.enable_submissions(&level, prepared.identity, zone_id);
+                        }
+                        g.mount_guide(prepared.identity, zone_id);
+                        g.tas.allowed = allow_tas;
+                    }
                     ui.reset_level();
                     telemetry = telemetry::Telemetry::default();
                     start = Instant::now();
@@ -1210,6 +1283,17 @@ fn run() -> Result<()> {
         gpu.fitting = gpu
             .studio
             .show(c.front_browser().and_then(|b| b.fitting(&c, t)));
+        #[cfg(feature = "rooms")]
+        if let Some(session) = &mut arena {
+            session.present(
+                &g,
+                &c,
+                &mut scene,
+                &mut view,
+                Instant::now(),
+                sound.as_mut(),
+            );
+        }
         if let Some(audio) = &mut sound {
             let audition = gpu.fitting.as_ref().filter(|p| p.lab && p.crash.is_some());
             if let Some(broken) = audition.and_then(|p| p.cue) {
@@ -1218,7 +1302,11 @@ fn run() -> Result<()> {
             audio.submit(&c, audition.is_some());
         }
         if poses.is_empty() && replay.is_none() {
-            crashes.present(&g, &mut c, &mut view, &mut scene);
+            #[cfg(feature = "rooms")]
+            let own = arena.as_ref().is_none_or(combat::Session::own_eyes);
+            #[cfg(not(feature = "rooms"))]
+            let own = true;
+            crashes.present(&g, &mut c, &mut view, &mut scene, own);
             if !g.watching() {
                 g.finder.apply(&mut view);
                 #[cfg(feature = "rooms")]
@@ -1268,7 +1356,7 @@ fn run() -> Result<()> {
         }
         let local_hud = hud && !level.is_empty();
         #[cfg(feature = "rooms")]
-        let local_hud = local_hud && !cup.hide_local();
+        let local_hud = local_hud && !cup.hide_local() && arena.is_none();
         ui.draw(&c, &g, &scene, fps, t, local_hud);
         #[cfg(feature = "rooms")]
         {
@@ -1312,6 +1400,18 @@ fn run() -> Result<()> {
         #[cfg(feature = "rooms")]
         {
             c.cup_ready = None;
+            if hud
+                && c.on("cl_drawhud")
+                && !c.windowed()
+                && let Some(session) = &arena
+            {
+                session.hud(
+                    &mut ui,
+                    &c,
+                    room.as_ref().and_then(social::Room::client),
+                    &view,
+                );
+            }
             if hud
                 && cup.hud()
                 && c.on("cl_drawhud")

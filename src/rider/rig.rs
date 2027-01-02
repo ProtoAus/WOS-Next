@@ -197,15 +197,21 @@ fn bend(p: &mut Pose, root: usize, length: f32, pole: V) {
 fn attach(p: &mut Pose, child: usize, parent: usize, offset: V) {
     p[child] = Joint::new(p[child].q, p[parent].transform(offset));
 }
-fn connect(p: &mut Pose) {
+/// Everything above the hips, from rotations alone.
+fn hang(p: &mut Pose) {
     attach(p, 7, 0, [0., 0., 4.]);
     attach(p, 8, 7, [0., 0., 10.]);
     attach(p, 9, 7, [0., 0., 19.]);
     attach(p, 10, 9, [0., 0., 7.]);
-    for (leg, arm, side) in [(1, 11, 1.), (4, 14, -1.)] {
+    for (arm, side) in [(11, 1.), (14, -1.)] {
         attach(p, arm, 7, [0., 11.4 * side, 13.]);
         attach(p, arm + 1, arm, [0., 0., -11.]);
         attach(p, arm + 2, arm + 1, [0., 0., -11.]);
+    }
+}
+fn connect(p: &mut Pose) {
+    hang(p);
+    for (leg, side) in [(1, 1.), (4, -1.)] {
         attach(p, leg, 0, [0., 5. * side, -1.]);
         // The running toe cuts through z=0 by up to 1.74 units. Use the
         // two bevelled sole ends, accounting for both pitch and roll.
@@ -287,6 +293,185 @@ pub fn animate(keys: V, t: f32, pitch: f32, lean: f32, carry: bool) -> Pose {
         hold(&mut p, Joint::new(barrel, palm));
     }
     p
+}
+
+/// A closed hand: the middle of the fist, the way its thumb points, and the
+/// way from there to the wrist.
+#[cfg(feature = "rooms")]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Glove {
+    pub palm: V,
+    pub along: V,
+    pub back: V,
+}
+#[cfg(feature = "rooms")]
+impl Glove {
+    /// The wrist, for a hand of this size. The thumb line is exact; `back`
+    /// gives way until it is square to it.
+    fn wrist(&self, size: f32) -> Joint {
+        let q = facing(self.along, self.back);
+        let palm = Joint::new(q, [0.; 3]).rotate(scale(PALM, size));
+        Joint::new(q, sub(self.palm, palm))
+    }
+    pub fn of(p: &Pose, arm: usize) -> Self {
+        let hand = p[13 + 3 * arm];
+        Self {
+            palm: hand.transform(PALM),
+            along: hand.rotate(X),
+            back: hand.rotate(Z),
+        }
+    }
+}
+/// The rotation that takes +X to `x` and +Z as near to `z` as that allows.
+#[cfg(feature = "rooms")]
+fn facing(x: V, z: V) -> Q {
+    let unit3 = |v: V| scale(v, dot(v, v).max(1e-9).sqrt().recip());
+    let x = unit3(x);
+    let mut z = sub(z, scale(x, dot(x, z)));
+    if dot(z, z) < 1e-6 {
+        z = cross(x, if x[2].abs() < 0.9 { Z } else { Y });
+    }
+    let z = unit3(z);
+    let y = cross(z, x);
+    // Shepperd: start from the largest component, so none is divided by ~0.
+    let trace = x[0] + y[1] + z[2];
+    unit(if trace > 0. {
+        [y[2] - z[1], z[0] - x[2], x[1] - y[0], 1. + trace]
+    } else if x[0] > y[1] && x[0] > z[2] {
+        [
+            1. + x[0] - y[1] - z[2],
+            x[1] + y[0],
+            x[2] + z[0],
+            y[2] - z[1],
+        ]
+    } else if y[1] > z[2] {
+        [
+            x[1] + y[0],
+            1. + y[1] - x[0] - z[2],
+            y[2] + z[1],
+            z[0] - x[2],
+        ]
+    } else {
+        [
+            x[2] + z[0],
+            y[2] + z[1],
+            1. + z[2] - x[0] - y[1],
+            x[1] - y[0],
+        ]
+    })
+}
+/// Left 0, right 1.
+#[cfg(feature = "rooms")]
+pub(super) fn shoulder(p: &Pose, arm: usize) -> V {
+    p[11 + 3 * arm].pos()
+}
+#[cfg(feature = "rooms")]
+pub(super) const REACH: f32 = 21.85;
+/// Put a fist somewhere, elbow towards the pole. Out of reach: as far as it goes.
+#[cfg(feature = "rooms")]
+pub(super) fn arm(p: &mut Pose, arm: usize, glove: &Glove, pole: V) {
+    let root = 11 + 3 * arm;
+    let wrist = glove.wrist(1.);
+    let from = p[root].pos();
+    let mut delta = sub(wrist.pos(), from);
+    let reach = dot(delta, delta).sqrt();
+    if reach < 0.5 {
+        delta = scale(X, 0.5);
+    } else if reach > REACH {
+        delta = scale(delta, REACH / reach);
+    }
+    p[root + 2] = Joint::new(wrist.q, add(from, delta));
+    let axis = cross(delta, pole);
+    bend(p, root, 11., if dot(axis, axis) < 0.001 { X } else { pole });
+}
+#[cfg(feature = "rooms")]
+pub(super) fn chain(p: &Pose, arm: usize) -> [Q; 3] {
+    from_fn(|i| p[11 + 3 * arm + i].q)
+}
+/// Turn an arm towards how it was before: 1 puts it back.
+#[cfg(feature = "rooms")]
+pub(super) fn relax(p: &mut Pose, arm: usize, before: [Q; 3], weight: f32) {
+    if weight <= 0. {
+        return;
+    }
+    let root = 11 + 3 * arm;
+    for (i, q) in before.into_iter().enumerate() {
+        p[root + i].q = contact::towards(p[root + i].q, q, weight.min(1.));
+    }
+    attach(p, root + 1, root, [0., 0., -11.]);
+    attach(p, root + 2, root + 1, [0., 0., -11.]);
+}
+/// A batter's body: the coil runs from the belt (less) to the shoulders
+/// (all), and the weight sinks into planted legs. `step`: the front foot
+/// strides out towards what is hit. Angles in radians.
+#[cfg(feature = "rooms")]
+pub(super) fn coil(p: &mut Pose, twist: f32, lean: f32, load: f32, plant: f32, step: f32) {
+    if plant > 0.01 {
+        let belt = twist * 0.42 * plant;
+        p[0].p[1] += belt.to_degrees() * 0.08 * plant;
+        p[0].p[2] -= (1.4 + 2.6 * load) * plant;
+        p[0].q = product(turn(Z, belt), p[0].q);
+        if step > 0. {
+            let lift = 4. * step * (1. - step);
+            for (foot, by, out) in [
+                (3, [6.5, 2.5, 1.6 * lift], 0.12),
+                (6, [-3.5, -3., 0.], -0.5),
+            ] {
+                let at = add(p[foot].pos(), scale([by[0], by[1], 0.], step));
+                p[foot] = Joint::new(
+                    product(turn(Z, out * step), p[foot].q),
+                    add(at, [0., 0., by[2]]),
+                );
+            }
+        }
+        contact::legs(p, 0.);
+    }
+    for j in &mut p[7..=8] {
+        j.q = product(j.q, product(turn(Z, twist), turn(Y, lean)));
+    }
+    hang(p);
+}
+/// First person: only the two arms, each from its fist back to a shoulder
+/// under the picture. Camera axes; the links are drawn at `size`.
+#[cfg(feature = "rooms")]
+pub(super) fn view_arms(gloves: [Glove; 2], size: f32) -> Pose {
+    let mut p = Pose::default();
+    for (i, g) in gloves.iter().enumerate() {
+        let side = if i == 0 { 1. } else { -1. };
+        let root = [-3., 10. * side, -17.];
+        let unit3 = |v: V| scale(v, dot(v, v).max(1e-9).sqrt().recip());
+        let wrist = g.wrist(size);
+        let lower = unit3(sub(add(root, [0., 2. * side, -5.]), wrist.pos()));
+        let elbow = add(wrist.pos(), scale(lower, 11. * size));
+        let upper = unit3(sub(root, elbow));
+        let at = 11 + 3 * i;
+        p[at] = Joint::new(hinge(g.along, upper), add(elbow, scale(upper, 11. * size)));
+        p[at + 1] = Joint::new(hinge(g.along, lower), elbow);
+        p[at + 2] = wrist;
+    }
+    p
+}
+/// Along `z` exactly, and +X as near to `x` as that allows.
+#[cfg(feature = "rooms")]
+fn hinge(x: V, z: V) -> Q {
+    let square = sub(x, scale(z, dot(x, z)));
+    if dot(square, square) < 1e-6 {
+        return facing(cross(z, if z[2].abs() < 0.9 { Z } else { Y }), z);
+    }
+    facing(square, z)
+}
+
+/// Turn a finished pose about its hips, and put the hips at the origin. `yaw`
+/// in degrees; the tumble and the lean onto the ground are in world space.
+#[cfg(feature = "rooms")]
+pub(super) fn tumble(p: &mut Pose, hips: f32, yaw: f32, (axis, angle): (V, f32), ground: V) {
+    let [x, y, z] = ground;
+    let lean = unit([-y, x, 0., 1. + z.max(-0.9)]);
+    let q = product(lean, product(turn(axis, angle), turn(Z, yaw.to_radians())));
+    let root = Joint::new(q, [0.; 3]).concat(Joint::new([0., 0., 0., 1.], [0., 0., -hips]));
+    for j in p {
+        *j = root.concat(*j);
+    }
 }
 
 /// Blend final poses without telescoping the links during large stance changes.

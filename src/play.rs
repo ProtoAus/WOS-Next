@@ -152,6 +152,13 @@ pub struct Game {
 pub fn readout(value: Option<f32>) -> String {
     value.map_or_else(|| "--".into(), |v| (v.round() as i64).to_string())
 }
+/// A same-BSP change of match is still a new admission, not a local restart.
+fn changing_arena(_c: &Console) -> bool {
+    #[cfg(feature = "rooms")]
+    return _c.combat.is_some() || _c.browser.as_ref().is_some_and(|b| b.arena_join.is_some());
+    #[cfg(not(feature = "rooms"))]
+    false
+}
 pub const PREVIEW_EYE: f32 = 64.;
 
 // A prepared mover owns no live player state. NonNull keeps the handle on
@@ -521,6 +528,16 @@ impl Game {
         }
     }
     pub fn actions(&mut self, c: &mut Console) {
+        #[cfg(feature = "rooms")]
+        if c.combat.is_some() {
+            c.board.line_request = None;
+            c.actions.retain(|a| {
+                matches!(
+                    a.split_whitespace().next(),
+                    Some("map" | "quit" | "perf" | "screenshot" | "getpos" | "viewpos")
+                )
+            });
+        }
         self.local_consent(c);
         if let Some(choice) = c.board.line_request.take()
             && let Err(e) = self.public_demoline(choice)
@@ -767,17 +784,19 @@ impl Game {
                     self.change = Some(c.level.clone());
                     self.quit = true;
                 }
-                "map" if !args.eq_ignore_ascii_case(&c.level) => match crate::maps::name(args) {
-                    Ok(name) => {
-                        self.change = Some(name);
-                        self.quit = true;
+                "map" if !args.eq_ignore_ascii_case(&c.level) || changing_arena(c) => {
+                    match crate::maps::name(args) {
+                        Ok(name) => {
+                            self.change = Some(name);
+                            self.quit = true;
+                        }
+                        Err(e) if c.picker.launch => {
+                            c.refresh_maps();
+                            c.load_failed(&e.to_string());
+                        }
+                        Err(e) => c.log(&e.to_string()),
                     }
-                    Err(e) if c.picker.launch => {
-                        c.refresh_maps();
-                        c.load_failed(&e.to_string());
-                    }
-                    Err(e) => c.log(&e.to_string()),
-                },
+                }
                 "map" | "restart" => {
                     self.restart();
                     c.log(&format!("{}   /   restart", c.level));
@@ -1005,6 +1024,20 @@ impl Game {
             noclipspeed: c.num("pm_noclipspeed"),
         };
         c.wheel = false;
+        #[cfg(feature = "rooms")]
+        if c.combat.is_some() {
+            // Sample the same keyboard, pad and look as free surf. Combat
+            // predicts this command separately, never opening a timed attempt.
+            self.cmd = Cmd {
+                forward: cmd.forward.clamp(-450., 450.),
+                side: cmd.side.clamp(-450., 450.),
+                jump: cmd.jump,
+                duck: cmd.duck,
+                walk: cmd.walk,
+                ..Cmd::native_defaults()
+            };
+            return Some([self.player.pitch, self.player.yaw]);
+        }
         // Other rules, or slow motion: a try like that has no time.
         if let Some(course) = &mut self.course
             && RULES.iter().any(|k| !c.standard(k))
@@ -1252,6 +1285,7 @@ impl Game {
             eye,
             pitch,
             yaw,
+            roll: 0.,
             fov: c.num("fov"),
             t,
             wire: c.on("r_wireframe"),

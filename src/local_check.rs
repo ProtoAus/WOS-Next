@@ -3,6 +3,9 @@
 //! These modules also define client-only methods. Nothing here initializes
 //! graphics, devices, online services, the player's profile or a game loop.
 #![allow(dead_code, unused_imports)]
+#[path = "../rooms/src/arena/mod.rs"]
+mod arena;
+mod arena_server;
 mod audio;
 mod capture;
 mod console;
@@ -37,5 +40,11 @@ use pack::Result;
 use wosnext::course;
 
 fn main() -> pack::Result<()> {
-    play::local_job::command(&std::env::args().skip(1).collect::<Vec<_>>())
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [flag, mode, path] = args.as_slice()
+        && flag == "--arena-worker"
+    {
+        return arena_server::run(mode, path.as_ref());
+    }
+    play::local_job::command(&args)
 }

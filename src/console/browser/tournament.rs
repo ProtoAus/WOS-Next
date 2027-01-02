@@ -293,6 +293,13 @@ impl Browser {
         self.maps.get(i)
     }
     pub(super) fn cup_act(&mut self, button: Button) {
+        if self.arena_current.is_some()
+            && matches!(button, Button::Create | Button::Watch(_) | Button::Seat(..))
+        {
+            self.note = "Switch to a regular map before joining a tournament.".into();
+            self.changed();
+            return;
+        }
         let cup = &mut self.cup;
         cup.focus = None;
         match button {

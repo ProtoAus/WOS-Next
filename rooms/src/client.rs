@@ -19,6 +19,8 @@ use tokio::{
     time::{interval, sleep, timeout},
 };
 
+mod arenas;
+
 const SEND: Duration = Duration::from_millis(50);
 const TICK: Duration = Duration::from_millis(15);
 const DELAY: Duration = Duration::from_millis(100);
@@ -230,6 +232,7 @@ struct Cup {
 struct Mail {
     control: VecDeque<Event>,
     cup: Option<Cup>,
+    arena: Option<arenas::Feed>,
     latency: Option<Duration>,
     local: Option<(Pose, u32)>,
     epochs: [(u32, u32); CAPACITY],
@@ -305,6 +308,8 @@ pub struct Client {
     problem: Option<&'static str>,
     chat: mpsc::Sender<Message>,
     cup: Option<Cup>,
+    arena: Option<arenas::Feed>,
+    id: u32,
     directory: bool,
     activity: Activity,
     // Last local epoch echoed by the relay, in reliable receive order.
@@ -368,6 +373,8 @@ impl Client {
             problem: None,
             chat,
             cup: None,
+            arena: None,
+            id: 0,
             cancel: Some(cancel),
             thread: Some(handle),
             lines: VecDeque::new(),
@@ -476,16 +483,24 @@ impl Client {
         if next.epoch == self.activity.epoch && !next.same_map(&self.activity) {
             return false;
         }
-        if next.map.len() > 128 || next.gear > 3 {
+        if next.map.len() > 128
+            || next.gear > 3
+            || next
+                .arena_mode()
+                .is_some_and(|mode| !self.can_join_arena(mode))
+        {
             return false;
         }
         let text = next.encode();
-        if Activity::decode(&text).is_none()
+        if Activity::decode(&text).as_ref() != Some(&next)
             || self.chat.try_send(Message(ACTIVITY, 0, text)).is_err()
         {
             return false;
         }
         if next.epoch != self.activity.epoch {
+            if let Some(feed) = &mut self.arena {
+                feed.snapshot = None;
+            }
             for m in &mut self.members {
                 m.samples.clear()
             }
@@ -524,6 +539,7 @@ impl Client {
         match kind {
             WELCOME if self.me.is_none() => {
                 self.status = Status::Online;
+                self.id = id;
                 self.line(now, format!("Connected as {text}"));
                 self.me = Some(text);
             }
@@ -651,6 +667,8 @@ impl Client {
         if done {
             self.status = Status::Offline;
             self.cup = None;
+            self.arena = None;
+            self.id = 0;
             self.members.clear();
             self.me = None;
             self.lines.clear();
@@ -670,13 +688,28 @@ impl Client {
         if self.cup.as_ref().is_some_and(|c| c.commands.is_closed()) {
             self.cup = None;
         }
+        if let Some(mut feed) = mail.arena.take() {
+            // A status-only update (e.g. failure of the other driver) must
+            // not interrupt playback of an otherwise healthy match.
+            if feed.snapshot.is_none()
+                && let Some(previous) = &mut self.arena
+            {
+                feed.snapshot = previous.snapshot.take();
+            }
+            self.arena = Some(feed);
+        }
+        if self.arena.as_ref().is_some_and(|f| f.commands.is_closed()) {
+            self.arena = None;
+        }
+        let arena = self.activity.arena_mode().is_some();
         mail.local = local
-            .filter(|p| p.valid() && (!self.directory || self.activity.epoch != 0))
+            .filter(|p| !arena && p.valid() && (!self.directory || self.activity.epoch != 0))
             .map(|p| (p, self.activity.epoch));
         for p in &mut self.members {
             if let Some(item) = mail.incoming[p.slot()].take() {
                 if self.directory
-                    && (!p.activity.same_map(&self.activity)
+                    && (arena
+                        || !p.activity.same_map(&self.activity)
                         || mail.epochs[p.slot()] != (p.activity.epoch, self.activity.epoch))
                 {
                     continue;
@@ -725,7 +758,7 @@ fn invitation(
             )
         };
     let mut config = quinn::ClientConfig::with_root_certificates(Arc::new(roots))?;
-    config.transport_config(transport());
+    config.transport_config(transport(session.is_some()));
     let bind = match scope {
         Scope::Local => SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
         Scope::Internet if addr.is_ipv6() => SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)),
@@ -814,7 +847,8 @@ async fn network(
         result = notices(rx, &mail, echo) => result,
         result = chat(tx,out) => result,
         result = poses(&conn, &mail,directory) => result,
-        never = optional_stream(cup_stream(&conn, &mail, id, epochs)), if directory => never,
+        never = optional_stream(cup_stream(&conn, &mail, id, epochs.clone())), if directory => never,
+        never = optional_stream(arenas::stream(&conn, &mail, epochs)), if directory => never,
     };
     if closed_with(&conn, 1) {
         Mail::post(&mail, Err("Removed from room")).await;

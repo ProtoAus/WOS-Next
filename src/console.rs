@@ -309,6 +309,10 @@ pub struct Console {
     #[cfg(feature = "rooms")]
     pub cup_ready: Option<picker::Rect>,
     #[cfg(feature = "rooms")]
+    pub(crate) combat: Option<surf_rooms::arena::Mode>,
+    #[cfg(feature = "rooms")]
+    pub(crate) swings: crate::combat::Buttons,
+    #[cfg(feature = "rooms")]
     pub room_draft: Option<chat::Draft>,
     #[cfg(feature = "rooms")]
     pub(crate) spectator: Option<crate::spectator::Controls>,
@@ -474,6 +478,7 @@ impl Console {
         {
             c.room_draft = None;
             c.spectator = None;
+            c.combat = None;
             c.can_chat = false;
             c.room_actions
                 .retain(|a| !matches!(a, crate::social::Action::Say(_)));
@@ -1219,6 +1224,8 @@ impl Console {
         Ok(())
     }
     pub(crate) fn release(&mut self) {
+        #[cfg(feature = "rooms")]
+        self.swings.clear();
         #[cfg(feature = "rooms")]
         if let Some(controls) = &mut self.spectator {
             controls.release();

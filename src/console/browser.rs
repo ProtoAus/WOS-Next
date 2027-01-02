@@ -2,6 +2,10 @@
 //! Native full-screen map menu. Discovery, room membership, and online
 //! rankings are distinct: no remote display name becomes a console action.
 pub(crate) mod account;
+#[cfg(feature = "rooms")]
+pub mod arena;
+#[cfg(feature = "rooms")]
+use surf_rooms::arena::Mode as Arena;
 pub(crate) mod catalogue;
 #[cfg(feature = "menu-web")]
 mod downloads;
@@ -116,11 +120,33 @@ pub struct Player {
     pub friend: bool,
     pub build: [u8; 32],
 }
+impl Player {
+    pub fn location(&self) -> &str {
+        #[cfg(feature = "rooms")]
+        if let Some(mode) = Arena::from_key(&self.map) {
+            return mode.title();
+        }
+        if self.map.is_empty() {
+            "In menu"
+        } else {
+            &self.map
+        }
+    }
+    fn on_map(&self) -> bool {
+        #[cfg(feature = "rooms")]
+        if Arena::from_key(&self.map).is_some() {
+            return false;
+        }
+        !self.map.is_empty()
+    }
+}
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Hit {
     Mission(story::Action),
     #[cfg(feature = "rooms")]
     Cup(tournament::Button),
+    #[cfg(feature = "rooms")]
+    Arena(Arena),
     #[default]
     None,
     Page(usize),
@@ -159,6 +185,8 @@ pub enum Hit {
 }
 #[derive(Default)]
 struct View {
+    #[cfg(feature = "rooms")]
+    arena: Option<Arena>,
     id: String,
     family: String,
     index: usize,
@@ -217,6 +245,15 @@ pub struct Browser {
     pub start_map: Option<String>,
     #[cfg(feature = "rooms")]
     pub pending_join: Option<Join>,
+    #[cfg(feature = "rooms")]
+    pub arena_available: [bool; 2],
+    /// Set only with the map action, never by focus or a pending download.
+    #[cfg(feature = "rooms")]
+    pub arena_join: Option<Arena>,
+    #[cfg(feature = "rooms")]
+    pub arena_current: Option<Arena>,
+    #[cfg(feature = "rooms")]
+    arena: Option<Arena>,
     pub source: usize,
     pub roster: bool,
     pub routes: Vec<Route>,
@@ -282,6 +319,14 @@ impl Browser {
             start_map: None,
             #[cfg(feature = "rooms")]
             pending_join: None,
+            #[cfg(feature = "rooms")]
+            arena_available: [false; 2],
+            #[cfg(feature = "rooms")]
+            arena_join: None,
+            #[cfg(feature = "rooms")]
+            arena_current: None,
+            #[cfg(feature = "rooms")]
+            arena: None,
             source: 0,
             roster: true,
             routes: vec![(0, 0)],
@@ -362,6 +407,10 @@ impl Browser {
     }
     /// The display, media requests and late-reply check use exactly the same map.
     pub fn background(&self) -> Option<&Map> {
+        #[cfg(feature = "rooms")]
+        if self.arena_selection().is_some() {
+            return self.arena_map();
+        }
         if self.missions() {
             self.book()
                 .mission()
@@ -378,7 +427,28 @@ impl Browser {
     pub fn board(&self) -> Option<&Result<io::Page, String>> {
         self.io.page(self.key.as_ref()?)
     }
+    pub fn arena_count(&self) -> usize {
+        if cfg!(feature = "rooms") && self.page == 0 && self.status != Connection::Unavailable {
+            2
+        } else {
+            0
+        }
+    }
+    pub fn welcome(&self) -> bool {
+        self.page == 0 && self.visible.is_empty() && self.arena_count() == 0
+    }
+    pub fn resume_map(&self, name: &str, level: &str) -> bool {
+        #[cfg(feature = "rooms")]
+        if self.arena_current.is_some() {
+            return false;
+        }
+        name.eq_ignore_ascii_case(level)
+    }
     pub fn selected(&self) -> Option<&Map> {
+        #[cfg(feature = "rooms")]
+        if self.arena_selection().is_some() {
+            return None;
+        }
         self.visible
             .get(self.selected_index)
             .map(|i| &self.maps[*i])
@@ -389,7 +459,7 @@ impl Browser {
             .map(|i| &self.maps[self.visible[i]])
     }
     pub fn playing<'a>(&'a self, m: &'a Map) -> impl Iterator<Item = &'a Player> + Clone {
-        self.players.iter().filter(|p| p.map == m.id)
+        self.players.iter().filter(|p| p.map == m.id && p.on_map())
     }
     pub fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
@@ -403,9 +473,6 @@ impl Browser {
         } else {
             self.rail
         }
-    }
-    pub fn welcome(&self) -> bool {
-        self.page == 0 && self.visible.is_empty()
     }
     pub fn tournament_page(&self) -> bool {
         #[cfg(feature = "rooms")]
@@ -424,7 +491,10 @@ impl Browser {
         self.layout.route_count.min(self.routes.len())
     }
     pub fn resize(&mut self, screen: [f32; 2]) {
-        if self.layout.screen == screen {
+        // An invitation can set Connecting before the first directory update,
+        // even at the default resolution. The pinned rows need space immediately.
+        if self.layout.screen == screen && (self.arena_count() > 0) == (self.layout.arenas[3] > 0.)
+        {
             return;
         }
         let was = self.layout.small;
@@ -453,8 +523,13 @@ impl Browser {
             self.roster,
         );
         #[cfg(feature = "rooms")]
-        if self.page == 0 && !self.visible.is_empty() && self.cup_strip() {
-            return layout.with_cup_strip();
+        if self.page == 0 && !self.welcome() {
+            let layout = if self.cup_strip() {
+                layout.with_cup_strip()
+            } else {
+                layout
+            };
+            return layout.with_lobbies(self.arena_count());
         }
         layout
     }
@@ -480,6 +555,10 @@ impl Browser {
         self.keep_route();
     }
     fn board_len(&self) -> usize {
+        #[cfg(feature = "rooms")]
+        if let Some(mode) = self.arena_selection() {
+            return self.arena_players(mode).count();
+        }
         if self.roster {
             self.selected().map_or(0, |m| self.playing(m).count())
         } else {
@@ -509,6 +588,8 @@ impl Browser {
     fn save(&mut self) {
         if self.page < 2 {
             self.views[self.page] = View {
+                #[cfg(feature = "rooms")]
+                arena: self.arena,
                 id: self.selected().map(|m| m.id.clone()).unwrap_or_default(),
                 family: self
                     .selected()
@@ -564,6 +645,10 @@ impl Browser {
     }
     fn restore(&mut self) {
         self.visible.clear();
+        #[cfg(feature = "rooms")]
+        {
+            self.arena = self.views.get(self.page).and_then(|v| v.arena);
+        }
         self.route_first = 0;
         self.selected_index = 0;
         self.scroll = Scroll::default();
@@ -575,7 +660,7 @@ impl Browser {
             if self.page == 0 {
                 // Occupied builds always lead, even above tier three.
                 for p in &self.players {
-                    if !p.map.is_empty()
+                    if p.on_map()
                         && let Ok(i) = self.maps.binary_search_by(|m| m.id.cmp(&p.map))
                     {
                         self.visible.push(i)
@@ -629,6 +714,10 @@ impl Browser {
         self.changed();
     }
     fn refresh_key(&mut self, new_map: bool) {
+        #[cfg(feature = "rooms")]
+        if self.arena_selection().is_some() {
+            self.roster = true;
+        }
         self.key = self.selected().filter(|m| m.public).map(|m| io::Key {
             map: m.id.clone(),
             source: self.source,
@@ -655,6 +744,10 @@ impl Browser {
         self.restore();
     }
     pub fn incompatible(&self, level: &str, p: &Player) -> bool {
+        #[cfg(feature = "rooms")]
+        if Arena::from_key(&p.map).is_some() {
+            return p.build != surf_rooms::arena::BUILD;
+        }
         p.map.eq_ignore_ascii_case(level)
             && self.current_build.is_some_and(|build| build != p.build)
     }
@@ -672,7 +765,7 @@ impl Browser {
     }
     fn include_players(&mut self) {
         for p in &self.players {
-            if !p.map.is_empty()
+            if p.on_map()
                 && let Err(i) = self.maps.binary_search_by(|m| m.id.cmp(&p.map))
                 && self.maps.len() < 65536
             {
@@ -705,6 +798,13 @@ impl Browser {
         )
     }
 
+    fn selected_player(&self, p: &Player) -> bool {
+        #[cfg(feature = "rooms")]
+        if let Some(mode) = self.arena_selection() {
+            return p.in_arena(mode);
+        }
+        self.selected().is_some_and(|m| m.id == p.map)
+    }
     #[cfg(any(feature = "rooms", test))]
     pub fn presence(&mut self, status: Connection, players: Vec<Player>) {
         if self.status == status && self.players == players {
@@ -720,14 +820,14 @@ impl Browser {
                 .any(|(a, b)| a.map != b.map || a.name != b.name);
         if moved {
             self.save();
-            if let Some(name) = &self.target
-                && self
-                    .selected()
-                    .is_none_or(|m| !players.iter().any(|p| p.name == *name && p.map == m.id))
-            {
-                self.target = None;
-                self.note = "Player moved. Choose their new map.".into();
-            }
+        }
+        if let Some(name) = &self.target
+            && !players
+                .iter()
+                .any(|p| p.name == *name && self.selected_player(p))
+        {
+            self.target = None;
+            self.note = "Player moved. Choose their new lobby.".into();
         }
         if self.status != status && status == Connection::Online {
             self.note.clear();
@@ -738,7 +838,7 @@ impl Browser {
         let mut removed = false;
         if moved {
             for p in &self.players {
-                if !p.map.is_empty()
+                if p.on_map()
                     && !players.iter().any(|next| next.map == p.map)
                     && let Ok(i) = self.maps.binary_search_by(|m| m.id.cmp(&p.map))
                     && !self.maps[i].installed
@@ -814,12 +914,33 @@ impl Browser {
     }
     fn select(&mut self, i: usize) {
         let i = i.min(self.visible.len().saturating_sub(1));
-        if i != self.selected_index {
+        if (self.arena_count() > 0 && self.selected().is_none()) || i != self.selected_index {
+            #[cfg(feature = "rooms")]
+            {
+                self.arena = None;
+            }
             self.selected_index = i;
             self.reset_map();
         }
         self.scroll.reveal(i, self.layout.rows);
         self.changed();
+    }
+    // Keyboard focus crosses the pinned rows and the independently scrolling maps.
+    fn focus_row(&self) -> usize {
+        #[cfg(feature = "rooms")]
+        if let Some(mode) = self.arena_selection() {
+            return usize::from(mode == Arena::Bomb);
+        }
+        self.arena_count() + self.selected_index
+    }
+    fn focus(&mut self, i: usize) {
+        let i = i.min((self.arena_count() + self.visible.len()).saturating_sub(1));
+        #[cfg(feature = "rooms")]
+        if i < self.arena_count() {
+            self.select_arena(Arena::BOTH[i]);
+            return;
+        }
+        self.select(i - self.arena_count());
     }
     fn change_route(&mut self, i: usize) {
         if let Some(&next) = self.routes.get(i) {
@@ -997,8 +1118,13 @@ impl Browser {
         if self.visible.len() > l.rows && has([x + w, y, 10., h]) {
             return Hit::Scroll;
         }
-        if self.selected().is_none() {
-            return Hit::None;
+        #[cfg(feature = "rooms")]
+        if has(l.arenas) {
+            for (i, mode) in Arena::BOTH.into_iter().enumerate() {
+                if has(row(l.arenas, i, Arena::BOTH.len())) {
+                    return Hit::Arena(mode);
+                }
+            }
         }
         if has(l.list) {
             for i in self.scroll.range(self.visible.len(), l.rows) {
@@ -1007,8 +1133,11 @@ impl Browser {
                 }
             }
         }
-        if has(l.play) {
+        if has(l.play) && (self.arena_count() > 0 || self.selected().is_some()) {
             return Hit::Load;
+        }
+        if self.selected().is_none() {
+            return Hit::None;
         }
         if has(l.roster) && (self.status == Connection::Online || self.roster) {
             return Hit::Roster;
@@ -1169,7 +1298,21 @@ impl Browser {
             }
             Hit::Person(i) => {
                 let p = &self.players[self.people[i]];
-                if !p.map.is_empty() {
+                #[cfg(feature = "rooms")]
+                if let Some(mode) = Arena::from_key(&p.map) {
+                    let name = p.name.clone();
+                    let compatible = p.in_arena(mode);
+                    if compatible {
+                        self.go(0);
+                        self.select_arena(mode);
+                        self.target = Some(name);
+                    } else {
+                        self.note = "This player is on a different arena build.".into();
+                    }
+                    self.changed();
+                    return Hit::None;
+                }
+                if p.on_map() {
                     let (id, name) = (p.map.clone(), p.name.clone());
                     self.go(0);
                     if let Some(i) = self.visible.iter().position(|&j| self.maps[j].id == id) {
@@ -1180,8 +1323,15 @@ impl Browser {
                     }
                 }
             }
+            #[cfg(feature = "rooms")]
+            Hit::Arena(mode) => {
+                if self.arena_selection() == Some(mode) && clicks >= 2 {
+                    return Hit::Load;
+                }
+                self.select_arena(mode);
+            }
             Hit::Map(i) => {
-                if self.selected_index == i && clicks >= 2 {
+                if self.selected().is_some() && self.selected_index == i && clicks >= 2 {
                     return Hit::Load;
                 }
                 self.select(i)
@@ -1343,16 +1493,16 @@ impl Browser {
                 ),
                 "up" | "down" | "pageup" | "pagedown" | "home" | "end"
                     if self.page == rider::PAGE => {}
-                "up" => self.select(self.selected_index.saturating_sub(1)),
-                "down" => self.select(self.selected_index + 1),
-                "pageup" => self.select(self.selected_index.saturating_sub(self.layout.rows)),
-                "pagedown" => self.select(self.selected_index + self.layout.rows),
+                "up" => self.focus(self.focus_row().saturating_sub(1)),
+                "down" => self.focus(self.focus_row() + 1),
+                "pageup" => self.focus(self.focus_row().saturating_sub(self.layout.rows)),
+                "pagedown" => self.focus(self.focus_row() + self.layout.rows),
                 "home" if matches!(self.hover, Hit::Route(_)) => self.change_route(0),
                 "end" if matches!(self.hover, Hit::Route(_)) => {
                     self.change_route(self.routes.len() - 1)
                 }
-                "home" => self.select(0),
-                "end" => self.select(self.visible.len()),
+                "home" => self.focus(0),
+                "end" => self.focus(self.arena_count() + self.visible.len()),
                 "left" | "right"
                     if e.ctrl & 1 != 0
                         && !self.drawer()
@@ -1380,6 +1530,16 @@ impl Browser {
         Hit::None
     }
 }
+// The game ignores `map <current level>` before canonicalising the BSP name.
+// A different destination on the same BSP still needs full staging and admission.
+fn travel(map: &str, level: &str) -> String {
+    if map.eq_ignore_ascii_case(level) {
+        format!("map {map}.bsp")
+    } else {
+        format!("map {map}")
+    }
+}
+
 impl Console {
     pub fn invited(&self) -> bool {
         #[cfg(feature = "rooms")]
@@ -1452,7 +1612,7 @@ impl Console {
                 // map change. Re-enter the normal, fully checked level loader.
                 if !b.missions()
                     && let Some(map) = b.selected()
-                    && map.id.eq_ignore_ascii_case(&self.level)
+                    && b.resume_map(&map.id, &self.level)
                     && !map.timed.is_empty()
                     && b.play_access(invited).is_ok()
                 {
@@ -1567,7 +1727,7 @@ impl Console {
                     }
                 };
                 let track = b.book().mission().unwrap().track;
-                if map.eq_ignore_ascii_case(&self.level) {
+                if b.resume_map(&map, &self.level) {
                     self.actions.push_back(if !timed {
                         "restart".into()
                     } else {
@@ -1575,7 +1735,7 @@ impl Console {
                     });
                 } else {
                     b.story.pending = timed.then(|| (map.clone(), track));
-                    self.actions.push_back(format!("map {map}"));
+                    self.actions.push_back(travel(&map, &self.level));
                 }
                 b.start_map = None;
                 self.picker.open = false;
@@ -1591,6 +1751,39 @@ impl Console {
                 b.changed();
             }
             Hit::Close => self.toggle_picker(),
+            #[cfg(feature = "rooms")]
+            Hit::Load if b.arena_selection().is_some() => {
+                let mode = b.arena_selection().unwrap();
+                let action = b.arena_action(mode);
+                if let Err(reason) = b.play_access(invited) {
+                    b.note = reason.into();
+                } else if action == arena::Action::Resume {
+                    self.toggle_picker();
+                    return;
+                } else if action != arena::Action::Join {
+                    b.note = action.reason().into();
+                } else {
+                    let target = b.target.as_ref().and_then(|name| {
+                        b.arena_players(mode)
+                            .find(|p| &p.name == name)
+                            .map(|p| Join::Player(p.name.clone(), p.build))
+                    });
+                    if b.target.is_some() && target.is_none() {
+                        b.note = "Player moved. Select their current lobby.".into();
+                        b.target = None;
+                    } else {
+                        self.actions
+                            .push_back(travel(surf_rooms::arena::MAP, &self.level));
+                        b.arena_join = Some(mode);
+                        b.pending_join = target;
+                        b.start_map = None;
+                        self.picker.open = false;
+                        self.release();
+                        return;
+                    }
+                }
+                b.changed();
+            }
             Hit::Load => {
                 let Some(m) = b.selected() else { return };
                 let target = b
@@ -1607,11 +1800,11 @@ impl Console {
                 } else if target.is_some_and(|p| b.incompatible(&self.level, p)) {
                     b.note = "Different BSP version. Install the same trusted map as that player."
                         .into();
-                } else if m.name.eq_ignore_ascii_case(&self.level) {
+                } else if b.resume_map(&m.name, &self.level) {
                     self.toggle_picker();
                     return;
                 } else {
-                    self.actions.push_back(format!("map {}", m.name));
+                    self.actions.push_back(travel(&m.name, &self.level));
                     #[cfg(feature = "rooms")]
                     {
                         b.pending_join = target
@@ -1620,6 +1813,7 @@ impl Console {
                                 (b.page == 0 && b.playing(m).next().is_some())
                                     .then_some(Join::Occupied)
                             });
+                        b.arena_join = None;
                     }
                     b.start_map = None;
                     self.picker.open = false;

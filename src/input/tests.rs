@@ -96,7 +96,7 @@ fn mouse_orbit_sees_the_front_without_steering_or_eating_movement() {
     assert_eq!(g.cmd.forward, 450.);
     assert_eq!(g.player.yaw, 0.);
     let mut view = g.view(&c, 1., 0.);
-    camera.present(&g, &mut c, &mut view, &mut scene);
+    camera.present(&g, &mut c, &mut view, &mut scene, true);
     assert!(view.eye[0] > 100. && view.yaw.abs() == 180.);
     c.run("freecam 0");
     assert!(!c.chase.orbiting());
@@ -105,12 +105,12 @@ fn mouse_orbit_sees_the_front_without_steering_or_eating_movement() {
     q.frame(16 * MS, &mut c, &mut g, false, |_, _| true);
     assert_eq!((g.player.yaw, g.player.pitch), (-5., 2.));
     let mut view = g.view(&c, 1., 1.);
-    camera.present(&g, &mut c, &mut view, &mut scene);
+    camera.present(&g, &mut c, &mut view, &mut scene, true);
     assert!(view.eye[0] < -90.);
     c.run("firstperson");
     for i in 1..20 {
         view = g.view(&c, 1., 1. + i as f32 / 60.);
-        camera.present(&g, &mut c, &mut view, &mut scene);
+        camera.present(&g, &mut c, &mut view, &mut scene, true);
     }
     assert_eq!(view.eye, g.view(&c, 1., 1.).eye);
 }

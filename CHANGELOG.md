@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **BattleSurf and BombSurf**: two arena modes on Courtyard, pinned at the top of **Lobbies** when the server offers them. Bats, fire balls and lances in one, a bomb that hunts whoever it was sent after in the other. Up to 12 riders each, teams or free-for-all. See [rooms/README.md](rooms/README.md#battlesurf-1-and-bombsurf-1-courtyard).
+
+- **Speed pads** (`trigger_setspeed`) now follow the map's own settings. Pads set to "direction of travel" push you where you are already going instead of along one fixed axis. Runs on maps with such pads are not recorded for submission until the replay rules are raised.
+
 - **[Tournaments](TOURNAMENTS.md)**: host a knockout cup for 2 to 8 racers from **Tournaments**, pick the round length and tiers, ban and pick maps, and watch the others when you are out. A server can check every time by simulating the runs itself. Crashed, rebooted or lost the network? Start the game again and you are back in your seat with your times.
 
 - **Linked accounts**: F11 now has Records, Profile, Items and Friends. Browse more than 5,000 original times, see published progression and manage supported equipment on participating hosts. Optional linked lobby matching uses short-lived seat labels, not display names.

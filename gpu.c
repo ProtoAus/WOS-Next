@@ -897,7 +897,8 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw,
   memcpy(shaders, codes, sizeof(shaders));
   // Compile on admission/startup, not when the first peer appears mid-run.
   if (warm_riders)
-    REQUIRE(rider_pipeline());
+    REQUIRE(rider_pipeline(&rider.pipe, false) &&
+            rider_pipeline(&rider.light, true));
   // 10 and 11 are the lines. The rest is for maps with real-time lamps.
   SDL_GPUShader *sh[12];
   for (size_t i = 0; i < COUNT(sh); i++) {
@@ -2254,7 +2255,7 @@ int gpu_event(Event *out) {
       continue;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
       if (!gamepad || e.gaxis.which != gamepad_id ||
-          e.gaxis.axis > SDL_GAMEPAD_AXIS_RIGHTY)
+          e.gaxis.axis > SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
         continue;
       out->type = 11;
       out->key = e.gaxis.axis; // left x/y, right x/y

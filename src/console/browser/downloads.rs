@@ -25,6 +25,8 @@ struct Intent {
     player: Option<String>,
     builds: Vec<[u8; 32]>,
     mission: Option<MissionKey>,
+    #[cfg(feature = "rooms")]
+    arena: Option<surf_rooms::arena::Mode>,
 }
 pub(super) struct Transfer {
     intent: Intent,
@@ -84,6 +86,13 @@ impl Browser {
         if !self.web || self.status == Connection::Disconnected || self.drawer() || self.looking {
             return None;
         }
+        #[cfg(feature = "rooms")]
+        if let Some(mode) = self.arena_selection() {
+            return match self.arena_action(mode) {
+                super::arena::Action::Get | super::arena::Action::Join => self.arena_map(),
+                _ => None,
+            };
+        }
         if self.missions() {
             if self.story.standings {
                 return None;
@@ -100,6 +109,10 @@ impl Browser {
     fn downloadable(&self) -> Option<(&Map, &Offer)> {
         let m = self.download_map()?;
         let offer = m.offer.as_ref()?;
+        #[cfg(feature = "rooms")]
+        if self.arena_selection().is_some() && m.installed {
+            return None;
+        }
         if m.installed && !(m.missing_zone && m.timed.is_empty() && offer.zoned()) {
             return None;
         }
@@ -113,7 +126,16 @@ impl Browser {
         } else {
             None
         };
-        if self.page == 0 {
+        #[cfg(feature = "rooms")]
+        if let Some(mode) = self.arena_selection() {
+            if let Some(name) = &player
+                && !self.arena_players(mode).any(|p| &p.name == name)
+            {
+                return None;
+            }
+            builds.push(surf_rooms::arena::BUILD);
+        }
+        if self.page == 0 && builds.is_empty() {
             for peer in self.playing(m) {
                 if player.as_ref().is_none_or(|name| *name == peer.name)
                     && !builds.contains(&peer.build)
@@ -148,6 +170,8 @@ impl Browser {
             player,
             builds,
             mission,
+            #[cfg(feature = "rooms")]
+            arena: self.arena_selection(),
         })
     }
     pub fn download_button(&self, invited: bool) -> Option<String> {
@@ -224,6 +248,12 @@ impl Browser {
             return true;
         };
         let timer_only = map.installed;
+        // A new install can add the first ordinary suggestion, but must not
+        // steal focus from an explicitly requested arena on the rescan.
+        #[cfg(feature = "rooms")]
+        if let Some(mode) = intent.arena {
+            self.arena = Some(mode);
+        }
         let offer = intent.offer.clone();
         let job = if timer_only {
             offer.repair_timer(intent.builds.clone())

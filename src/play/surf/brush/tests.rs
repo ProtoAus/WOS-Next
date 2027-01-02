@@ -48,6 +48,99 @@ fn box_map(wide: bool) -> Files {
 }
 
 #[test]
+fn speed_pads_follow_their_own_mode_and_the_rider_steers_all_but_the_first() {
+    use crate::play::{Cmd, Player, surf::Surf};
+    let mut f = box_map(false);
+    f.get_mut("14").unwrap().extend_from_within(..);
+    let pad = |keys: &[(&str, &str)]| {
+        let mut text = String::from(
+            r#"{
+"classname" "worldspawn"
+}
+{
+"classname" "info_player_start"
+"origin" "0 0 200"
+}
+{
+"classname" "trigger_setspeed"
+"model" "*1"
+"spawnflags" "4097"
+"origin" "512 0 0"
+"#,
+        );
+        for (k, v) in keys {
+            text += &format!("\"{k}\" \"{v}\"\n");
+        }
+        let mut f = f.clone();
+        f.insert("0".into(), (text + "}").into_bytes());
+        Surf::read(&f).unwrap()
+    };
+    let touch = |map: &mut Surf, vel: V, yaw: f32| {
+        let mut p = Player {
+            pos: [512., 0., 0.],
+            vel,
+            yaw,
+            ..Default::default()
+        };
+        map.triggers(p.pos, &mut p, 62., &Cmd::native_defaults());
+        p.vel
+    };
+    let near = |a: V, b: V| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+    // surf_courtyard's own pads: two keys and no angle.
+    let mut map = pad(&[("HorizontalSpeedMode", "2"), ("HorizontalSpeed", "2000")]);
+    for (x, y) in [(1f32, 0f32), (0., 1.), (-0.6, 0.8), (0., -1.), (-1., 0.)] {
+        for speed in [1., 320.] {
+            let v = touch(&mut map, [x * speed, y * speed, -7.], 33.);
+            assert!(near(v, [x * 2000., y * 2000., -7.]), "{v:?}");
+        }
+        // Faster than the pad stays faster.
+        assert!(near(
+            touch(&mut map, [x * 2600., y * 2600., 0.], 0.),
+            [x * 2600., y * 2600., 0.]
+        ));
+    }
+    // Standing still: the way you look.
+    assert!(near(touch(&mut map, ZERO, 90.), [0., 2000., 0.]));
+    assert!(!map.legacy_tape_compatible());
+
+    let slow = [("HorizontalSpeedMode", "3"), ("HorizontalSpeed", "100")];
+    assert!(near(
+        touch(&mut pad(&slow), [0., -900., 5.], 0.),
+        [0., -100., 5.]
+    ));
+    let exact = [
+        ("HorizontalSpeedMode", "1"),
+        ("HorizontalSpeed", "300"),
+        ("VerticalSpeedMode", "2"),
+        ("VerticalSpeed", "250"),
+    ];
+    assert!(near(
+        touch(&mut pad(&exact), [0., -900., 5.], 0.),
+        [0., -300., 250.]
+    ));
+    let lift = [
+        ("HorizontalSpeedMode", "4"),
+        ("VerticalSpeedMode", "1"),
+        ("VerticalSpeed", "700"),
+    ];
+    assert!(near(
+        touch(&mut pad(&lift), [30., -40., 5.], 0.),
+        [30., -40., 700.]
+    ));
+    // The one with a direction is what it always was.
+    let own = [
+        ("HorizontalSpeedMode", "0"),
+        ("HorizontalSpeed", "500"),
+        ("HorizontalSpeedAngle", "0 90 0"),
+        ("VerticalSpeedMode", "4"),
+        ("VerticalSpeed", "9"),
+    ];
+    let mut map = pad(&own);
+    assert!(near(touch(&mut map, [30., -40., 5.], 0.), [0., 500., 5.]));
+    assert!(map.legacy_tape_compatible());
+}
+
+#[test]
 fn translated_solid_and_trigger_have_distinct_swept_hulls() {
     for wide in [false, true] {
         let f = box_map(wide);

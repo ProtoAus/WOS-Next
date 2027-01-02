@@ -66,7 +66,7 @@ pub(super) fn sole(boot: Joint) -> f32 {
     4. * z + ends.max(edges)
 }
 
-fn towards(a: Q, b: Q, t: f32) -> Q {
+pub(super) fn towards(a: Q, b: Q, t: f32) -> Q {
     let sign = if (0..4).map(|i| a[i] * b[i]).sum::<f32>() < 0. {
         -1.
     } else {

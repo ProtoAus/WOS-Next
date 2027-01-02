@@ -38,7 +38,7 @@ fn vector(e: &Entity, k: &str) -> Option<V> {
         .ok()
         .filter(|v| v.iter().all(|x| x.abs() <= 1_048_576.))
 }
-fn pose(e: &Entity) -> Option<Player> {
+pub(crate) fn pose(e: &Entity) -> Option<Player> {
     let angles = vector(e, "angles").unwrap_or([0., number(e, "angle").unwrap_or(0.), 0.]);
     Some(Player {
         pos: vector(e, "origin")?,
@@ -118,6 +118,13 @@ impl Surf {
                 _ => None,
             })
     }
+    #[allow(dead_code)]
+    pub(crate) fn clear_spawn(&self, pos: V) -> bool {
+        let h = self
+            .hulls
+            .sweep(pos, pos, [-16., -16., 0.], [16., 16., 72.], true);
+        !h.stuck && !h.all_solid
+    }
     pub fn moment(&self) -> Result<Moment> {
         let mut body = Body::new()?;
         body.copy(&self.body);
@@ -129,6 +136,36 @@ impl Surf {
             ramp_normal: self.ramp_normal,
             logic: self.logic.state.clone(),
         })
+    }
+    #[cfg(feature = "checker")]
+    pub(crate) fn arena_read(&self) -> [f32; 14] {
+        self.body.arena_read()
+    }
+    #[cfg(feature = "rooms")]
+    pub(crate) fn arena_restore(&mut self, p: &Player, data: &[f32; 14]) {
+        self.pose(p);
+        if !self.body.arena_restore(data) {
+            self.body.pose(p);
+        }
+    }
+    /// Reuse a saved mover in a server seat.
+    /// The immutable BSP and collision trees stay in the map, never in a seat.
+    #[allow(dead_code)]
+    pub(crate) fn save_into(&self, m: &mut Moment) {
+        m.body.copy(&self.body);
+        m.carry = self.carry;
+        m.contacts.clone_from(&self.contacts);
+        m.touched.clone_from(&self.touched);
+        m.ramp_normal = self.ramp_normal;
+        m.logic.clone_from(&self.logic.state);
+    }
+    #[allow(dead_code)]
+    pub(crate) fn projectile(&self, from: V, to: V, radius: f32) -> Option<(f32, V)> {
+        let h = self.hulls.sweep(from, to, [-radius; 3], [radius; 3], false);
+        if h.stuck || h.all_solid {
+            return Some((0., h.normal));
+        }
+        (h.time < 1.).then_some((h.time, h.normal))
     }
     pub fn resume(&mut self, m: &Moment) {
         self.body.copy(&m.body);

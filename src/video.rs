@@ -283,6 +283,8 @@ pub struct View {
     pub eye: V,
     pub pitch: f32,
     pub yaw: f32,
+    /// Degrees, clockwise. Only the arena cameras lean.
+    pub roll: f32,
     pub fov: f32,
     pub t: f32,
     pub wire: bool,
@@ -576,6 +578,13 @@ impl Video {
         let fwd = [cp * cy, cp * sy, -sp];
         let right = [sy, -cy, 0.];
         let up = [sp * cy, sp * sy, cp];
+        let (right, up) = if v.roll == 0. {
+            (right, up)
+        } else {
+            let (s, c) = v.roll.to_radians().sin_cos();
+            let turn = |a: V, b: V, s: f32| std::array::from_fn(|i| a[i] * c + b[i] * s);
+            (turn(right, up, -s), turn(up, right, s))
+        };
         // FTE scr_fov_mode 4: horizontal angle at 4:3, padded at 16:10.
         let aspect = self.size[0] as f32 / self.size[1] as f32;
         let tx = (v.fov.to_radians() * 0.5).tan() * (0.75 * aspect);
@@ -609,6 +618,8 @@ impl Video {
         s.effects.clear();
         s.draw_zones(camera);
         s.draw_trails(camera, v.t, terrain);
+        #[cfg(feature = "rooms")]
+        s.draw_arena(v, camera, terrain);
         let expand = |a: V, w: f32| [a[0], a[1], a[2], w];
         let view = [
             expand(v.eye, 0.),

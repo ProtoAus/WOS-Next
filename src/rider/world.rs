@@ -65,6 +65,10 @@ impl Batch {
         let mut limit = max;
         let mut best = None;
         for r in &self.instances {
+            // Arena props have no bones (and no gameplay hit surface).
+            if r.paint[3] < 0. || r.motion[0] < 0. && r.motion[2] as u8 & super::HANDS != 0 {
+                continue;
+            }
             let [x, y, z, c] = r.origin;
             let [a, b, f, s] = r.motion;
             let delta = add([x, y, z + 34.], scale(o, -1.));

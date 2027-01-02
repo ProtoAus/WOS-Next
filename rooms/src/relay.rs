@@ -20,6 +20,7 @@ use tokio::{
     time::timeout,
 };
 
+mod arenas;
 mod cups;
 mod linked;
 
@@ -62,6 +63,7 @@ struct Peer {
     conn: Connection,
     control: mpsc::Sender<Message>,
     cup: Option<cups::Feed>,
+    arena: Option<arenas::Feed>,
     activity: Activity,
     pose: Option<(Instant, Sample)>,
     pending: bool,
@@ -88,6 +90,7 @@ struct Room {
     capacity: usize,
     directory: bool,
     referee: cup::Referee,
+    arenas: [Option<std::sync::mpsc::SyncSender<()>>; 2],
     dirty: Arc<tokio::sync::Notify>,
 }
 type Shared = Arc<Mutex<Room>>;
@@ -224,6 +227,7 @@ impl Room {
             conn,
             control,
             cup: None,
+            arena: None,
             activity: Activity::default(),
             pose: None,
             pending: false,
@@ -336,6 +340,9 @@ async fn texts(room: &Shared, id: u32, mut rx: RecvStream) -> Result<()> {
         let mut room = room.lock().unwrap();
         if room.directory && kind == ACTIVITY {
             let next = Activity::decode(&text).ok_or("invalid map activity")?;
+            if let Some(mode) = next.arena_mode() {
+                room.admit_arena(id, mode)?;
+            }
             let p = room.peers.iter_mut().find(|p| p.id == id).ok_or("left")?;
             if next.epoch < p.activity.epoch
                 || (next.epoch == p.activity.epoch && !next.same_map(&p.activity))
@@ -349,6 +356,9 @@ async fn texts(room: &Shared, id: u32, mut rx: RecvStream) -> Result<()> {
                 p.pose = None;
                 p.pending = false;
                 p.far_sent = None;
+                if let Some(arena) = &mut p.arena {
+                    arena.inputs.clear();
+                }
             }
             p.activity = next;
             for p in room.peers.iter().filter(|p| p.id != id) {
@@ -403,6 +413,7 @@ async fn forward(room: &Shared, id: u32, conn: &Connection) -> Result<()> {
         let source = room.peers.iter_mut().find(|p| p.id == id).ok_or("left")?;
         if recipient != 0
             || world != source.activity.epoch
+            || source.activity.arena_mode().is_some()
             || sample.id != 0
             || sample.seq <= last
             || !pace.take(now)
@@ -478,13 +489,20 @@ async fn session(
         id
     };
     drop(handshake);
-    let directory = room.lock().unwrap().directory;
+    let (directory, arenas) = {
+        let room = room.lock().unwrap();
+        (
+            room.directory,
+            room.directory && room.arenas.iter().any(Option::is_some),
+        )
+    };
     tokio::select! {
         _ = conn.closed() => (),
         _ = texts(&room,id,rx) => (),
         _ = write(tx,queue) => (),
         _ = forward(&room,id,&conn) => (),
         never = optional_stream(cups::offer(&room, id, &conn)), if directory => never,
+        never = optional_stream(arenas::accept(&room, id, &conn)), if arenas => never,
     }
     room.lock().unwrap().leave(id);
     conn.close(0u32.into(), b"left");
@@ -580,7 +598,7 @@ impl Relay {
         let cert = invite_file(&dir.join("server.der"), 8192, false)?.into();
         let mut server = quinn::ServerConfig::with_single_cert(vec![cert], key.into())?;
         server
-            .transport_config(transport())
+            .transport_config(transport(false))
             .migration(false)
             .max_incoming(capacity + 8)
             .incoming_buffer_size(8192)

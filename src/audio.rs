@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Cosmetic local effects. Only completed movement ticks can emit one-shots;
 //! the renderer is free to present any number of times between them.
+#[cfg(feature = "rooms")]
+pub(crate) mod arena;
 mod pcm;
 #[cfg(test)]
 mod tests;
@@ -274,6 +276,8 @@ pub struct Audio {
     device: NonNull<c_void>,
     // The mixer borrows these buffers until sound_close joins the SDL callback.
     _samples: [Vec<f32>; sounds::COUNT],
+    #[cfg(feature = "rooms")]
+    _arena: arena::Bank,
     movement: Movement,
 }
 
@@ -296,6 +300,8 @@ impl Audio {
         Some(Self {
             device,
             _samples: samples,
+            #[cfg(feature = "rooms")]
+            _arena: arena::Bank::open(device.as_ptr()),
             movement: Movement::default(),
         })
     }

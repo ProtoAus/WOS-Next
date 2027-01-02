@@ -2,6 +2,8 @@
 //! Two rigid meshes, one pose for rendering, inspection, sockets and FX.
 //! No gameplay state or network-controlled resource lookups live here.
 use crate::console::Console;
+#[cfg(feature = "rooms")]
+pub mod arena;
 mod breakup;
 mod camera;
 mod crash;
@@ -148,7 +150,8 @@ impl Batch {
         self.equipped = 0;
     }
     // Stable palette index in the instance. Only shuffle 48-byte instances:
-    // [equipped near][bare near][far]. No sort, at most three draws.
+    // [equipped near][bare near][far]. At most three body/gear draws.
+    // Arena partitions its two prop ranges after the final body is queued.
     pub fn push(&mut self, mut instance: Instance, body: rig::Pose, gear: u8) {
         let index = self.palettes.len();
         instance.pose(index, gear);
@@ -161,7 +164,32 @@ impl Batch {
             self.equipped += 1;
         }
     }
+    /// Your own two arms: the pose is in camera axes, drawn at `size`.
+    #[cfg(feature = "rooms")]
+    fn hands(&mut self, arms: rig::Pose, paint: [u32; 2], size: f32) {
+        self.push(
+            Instance::new([0.; 3], (0., size), [0.; 3], paint, 1.),
+            arms,
+            0,
+        );
+        self.parts(HANDS | LEFT | RIGHT);
+    }
+    /// For the body just pushed, without gear.
+    #[cfg(feature = "rooms")]
+    fn parts(&mut self, bits: u8) {
+        if let Some(last) = self.palettes.len().checked_sub(1) {
+            self.instances[last].motion[2] = bits as f32;
+        }
+    }
 }
+// Beside the two gear bits (rider.vert): only the arms of this pose, in front
+// of all; and a hand of it that is drawn finger by finger instead.
+#[cfg(feature = "rooms")]
+const HANDS: u8 = 64;
+#[cfg(feature = "rooms")]
+const LEFT: u8 = 32;
+#[cfg(feature = "rooms")]
+const RIGHT: u8 = 16;
 
 pub fn paint(c: &Console) -> [u32; 2] {
     VARS.map(|k| c.num(k) as u32)
@@ -183,7 +211,7 @@ pub fn cost(count: usize, near: u32, equipped: u32) -> (usize, usize) {
     let far = count - near;
     (
         usize::from(near > 0) + usize::from(far > 0) + usize::from(equipped > 0),
-        near * 1316 + far * 192 + equipped as usize * gear::vertices().len() / 3,
+        near * 1316 + far * 192 + equipped as usize * gear::equipment_triangles(),
     )
 }
 

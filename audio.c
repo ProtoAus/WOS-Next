@@ -63,9 +63,12 @@ typedef struct {
   Mode body, plate, rim, bolt, drop;
   float bend, pitch, grit, low, arc, gate, bubble;
 } Crash;
-typedef struct {
+typedef struct Sound Sound;
+#include "arena_sound.h"
+struct Sound {
   SDL_AudioStream *stream;
   atomic_ullong state;
+  Arena arena;
   uint32_t noise;
   Clip clips[CLIPS];
   unsigned step[FAMILIES], ramp_slot;
@@ -73,7 +76,7 @@ typedef struct {
   Voice voice[CUES];
   Crash crash;
   float pan;
-} Sound;
+};
 
 static float noise(Sound *s) {
   uint32_t x = s->noise;
@@ -237,6 +240,21 @@ static float loop_sample(Sound *s, Loop *loop, unsigned slot, float target,
   return (a + t * (b - a)) * loop->level;
 }
 
+void sound_arena(Sound *s, const Shot *shot) {
+  Arena *a = &s->arena;
+  unsigned next = atomic_load_explicit(&a->posted, memory_order_relaxed);
+  if (next - atomic_load_explicit(&a->heard, memory_order_acquire) >= SHOTS)
+    return;
+  a->shots[next % SHOTS] = *shot;
+  atomic_store_explicit(&a->posted, next + 1, memory_order_release);
+}
+
+// Once, before the first shot: no shot, no reader.
+void sound_arena_takes(Sound *s, const Take *takes, size_t count) {
+  for (size_t i = 0; i < SDL_min(count, (size_t)TAKES); ++i)
+    s->arena.takes[i] = takes[i];
+}
+
 static void SDLCALL mix(void *context, SDL_AudioStream *stream, int needed,
                         int total) {
   (void)total;
@@ -246,6 +264,7 @@ static void SDLCALL mix(void *context, SDL_AudioStream *stream, int needed,
   Controls controls =
       atomic_fetch_and_explicit(&s->state, LEVELS, memory_order_relaxed);
   float gain = (controls & 255u) / 255.f;
+  arena_begin(&s->arena, !gain);
   float speed = (float)((controls >> 8) & 4095);
   unsigned cues = (controls >> 20) & 2047;
   float surf = (float)(controls >> 56);
@@ -292,6 +311,9 @@ static void SDLCALL mix(void *context, SDL_AudioStream *stream, int needed,
     int count = SDL_min(CHUNK, 1 + (needed - 1) / (int)sizeof(out[0]));
     for (int j = 0; j < count; ++j) {
       float centre = s->crash.remaining ? crash_sample(s) : 0;
+      float arena[2] = {0};
+      if (s->arena.voice_count || s->arena.echo.left || s->arena.duck > .001f)
+        arena_mix(&s->arena, arena);
       for (int k = 0; k < CUES; ++k) {
         Voice *v = &s->voice[k];
         if (v->level < .0001f)
@@ -308,15 +330,20 @@ static void SDLCALL mix(void *context, SDL_AudioStream *stream, int needed,
         }
         centre += x;
       }
-      centre += loop_sample(s, &s->strafe, STRAFE, strafe, 1, EASE(120),
+      float bed = loop_sample(s, &s->strafe, STRAFE, strafe, 1, EASE(120),
                             EASE(120), .16f);
-      centre += loop_sample(s, &s->air, AIR, air, 1 + .05f * blend, EASE(220),
+      bed += loop_sample(s, &s->air, AIR, air, 1 + .05f * blend, EASE(220),
                             EASE(220), .095f);
       float slide = loop_sample(s, &s->ramp, s->ramp_slot, ride, pitch,
                                 EASE(190), EASE(140), .27f);
       s->pan += (side - s->pan) * EASE(100);
-      out[j][0] = SDL_clamp((centre + slide * (1 - s->pan)) * gain, -.95f, .95f);
-      out[j][1] = SDL_clamp((centre + slide * (1 + s->pan)) * gain, -.95f, .95f);
+      // A hit opens a gap in the wind for itself rather than adding to it.
+      float room = 1 - .6f * s->arena.duck;
+      centre += bed * room;
+      slide *= room;
+      out[j][0] = (centre + arena[0] + slide * (1 - s->pan)) * gain;
+      out[j][1] = (centre + arena[1] + slide * (1 + s->pan)) * gain;
+      limit(&s->arena.peak, out[j]);
     }
     int bytes = count * (int)sizeof(out[0]);
     if (!SDL_PutAudioStreamData(stream, out, bytes))
@@ -349,6 +376,8 @@ Sound *sound_open(const Clip *clips, size_t count) {
     return NULL;
   }
   atomic_init(&s->state, 0);
+  atomic_init(&s->arena.posted, 0);
+  atomic_init(&s->arena.heard, 0);
   for (size_t i = 0; i < count; ++i)
     s->clips[i] = clips[i];
   s->noise = 0x7a3201u;

@@ -8,7 +8,8 @@ use crate::{
 
 const RATE: usize = 48_000;
 
-fn pcm(bytes: &[u8], seconds: usize, limit: usize) -> Result<Vec<f32>> {
+/// The samples as recorded, mixed down to one channel, and their rate.
+pub(super) fn read(bytes: &[u8], seconds: usize) -> Result<(Vec<f32>, f32)> {
     check(
         bytes.starts_with(b"RIFF") && bytes.span(8, 4)? == b"WAVE",
         "WAV header",
@@ -60,15 +61,21 @@ fn pcm(bytes: &[u8], seconds: usize, limit: usize) -> Result<Vec<f32>> {
             (value(at) + value(at + bits / 8)) * 0.5
         }
     };
-    let len = (frames as u64 * RATE as u64 / rate as u64) as usize;
+    Ok(((0..frames).map(sample).collect(), rate as f32))
+}
+
+fn pcm(bytes: &[u8], seconds: usize, limit: usize) -> Result<Vec<f32>> {
+    let (samples, rate) = read(bytes, seconds)?;
+    let (frames, rate) = (samples.len(), rate as u64);
+    let len = (frames as u64 * RATE as u64 / rate) as usize;
     let len = len.min(limit);
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
-        let phase = i as u64 * rate as u64;
+        let phase = i as u64 * rate;
         let frame = (phase / RATE as u64) as usize;
         let t = (phase % RATE as u64) as f32 / RATE as f32;
-        let a = sample(frame);
-        out.push(a + t * (sample((frame + 1).min(frames - 1)) - a));
+        let a = samples[frame];
+        out.push(a + t * (samples[(frame + 1).min(frames - 1)] - a));
     }
     Ok(out)
 }

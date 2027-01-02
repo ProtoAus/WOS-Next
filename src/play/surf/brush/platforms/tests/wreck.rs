@@ -171,7 +171,7 @@ fn wreck_follow_is_smooth_across_uneven_frames_and_live_warps() {
                 g.strafe_epoch += 1;
             }
             let mut view = g.view(&c, 1., i as f32 / 240.);
-            crash.present(&g, &mut c, &mut view, &mut scene);
+            crash.present(&g, &mut c, &mut view, &mut scene, true);
             assert!(c.chase.crashed());
             eyes.push(view.eye);
             if i == 120 {
@@ -183,7 +183,7 @@ fn wreck_follow_is_smooth_across_uneven_frames_and_live_warps() {
             c.chase.dismiss();
             let mut view = g.view(&c, 1., 0.51);
             let live = view.eye;
-            crash.present(&g, &mut c, &mut view, &mut scene);
+            crash.present(&g, &mut c, &mut view, &mut scene, true);
             assert_eq!(view.eye, live, "must not fly across the map on release");
         }
         eyes
@@ -213,7 +213,7 @@ fn crash_camera_holds_after_settling_and_a_fresh_press_gets_through() {
     let mut scene = Scene::menu();
     let mut render = |crash: &mut Crashes, g: &Game, c: &mut Console, t: f32| {
         let mut view = g.view(c, 1., t);
-        crash.present(g, c, &mut view, &mut scene);
+        crash.present(g, c, &mut view, &mut scene, true);
         scene.draw_trails(
             Frustum::new(
                 view.eye,
@@ -377,7 +377,7 @@ fn chase_camera_retracts_before_the_wall_and_never_changes_player_angles() {
     let mut scene = Scene::menu();
     let mut render = |c: &mut Console, t: f32| {
         let mut view = g.view(c, 1., t);
-        crash.present(&g, c, &mut view, &mut scene);
+        crash.present(&g, c, &mut view, &mut scene, true);
         view.eye
     };
     c.run("thirdperson;cam_idealdist 160");

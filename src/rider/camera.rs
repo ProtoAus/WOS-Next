@@ -141,6 +141,10 @@ impl Local {
             gear: if broken { 0 } else { gear },
         }
     }
+    #[cfg(feature = "rooms")]
+    pub(crate) fn opacity(&self) -> f32 {
+        (self.instance.paint[2] as u32 & 255) as f32 / 255.
+    }
     pub fn draw(&self, riders: &mut Batch) {
         riders.push(self.instance, self.pose, self.gear);
     }
@@ -208,11 +212,20 @@ impl Crashes {
             });
         }
     }
-    pub fn present(&mut self, g: &Game, c: &mut Console, view: &mut View, scene: &mut Scene) {
+    /// `own`: the picture is from the player's own eyes, so it may be pulled
+    /// back from them. Not in a replay, or while watching somebody else.
+    pub fn present(
+        &mut self,
+        g: &Game,
+        c: &mut Console,
+        view: &mut View,
+        scene: &mut Scene,
+        own: bool,
+    ) {
         if !c.on("rider_crashcam") {
             c.chase.dismiss();
         }
-        if g.watching() || g.finder.observing() || c.level.is_empty() {
+        if g.watching() || g.finder.observing() || c.level.is_empty() || !own {
             c.chase.dismiss();
             *self = Self::default();
             scene.local_rider(None);

@@ -119,6 +119,8 @@ impl Message {
     }
 }
 
+pub(crate) mod arena;
+
 // The one relay-initiated bidirectional stream is independent of those
 // opened by the player. An old WSR6 client never accepts or answers the
 // four-byte offer; never send a directory snapshot until it does.

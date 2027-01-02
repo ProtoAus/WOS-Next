@@ -904,3 +904,168 @@ fn presence_and_route_selection_do_not_rebuild_catalogue() {
     assert_eq!(b.route, (0, 4));
     assert_eq!(b.key.unwrap().map, "surf_078");
 }
+
+#[cfg(feature = "rooms")]
+mod arenas {
+    use super::*;
+    use arena::Action;
+    use surf_rooms::arena::{BUILD, LIMIT, MAP};
+
+    fn peer(name: &str, mode: Arena) -> Player {
+        Player {
+            build: BUILD,
+            ..rider(name, mode.key())
+        }
+    }
+    fn ready() -> Browser {
+        let mut b = Browser::new(false);
+        b.arena_available = [true; 2];
+        b.presence(Connection::Online, vec![]);
+        b.replace_maps(vec![Map {
+            installed: true,
+            public: true,
+            tier: 2,
+            ..Map::new(MAP)
+        }]);
+        b
+    }
+    fn key(b: &mut Browser, key: &str) -> Hit {
+        b.input(&Event::sample(0, 2, key), key, [0.; 2])
+    }
+    #[test]
+    fn pinned_rows_share_pixel_geometry_but_not_selection_or_boards() {
+        let mut b = ready();
+        for screen in [[720., 480.], [1280., 720.], [1920., 1080.], [3840., 2160.]] {
+            b.resize(screen);
+            assert_eq!(b.visible, [0]);
+            let l = b.layout;
+            assert!(l.list[1] >= l.arenas[1] + l.arenas[3]);
+            for (i, mode) in Arena::BOTH.into_iter().enumerate() {
+                let at = middle(row(l.arenas, i, 2));
+                assert_eq!(b.hit(at), Hit::Arena(mode));
+                let mut e = Event::sample(0, 6, "");
+                [e.x, e.y] = at;
+                e.key = 1;
+                e.clicks = 1;
+                assert_eq!(b.input(&e, "", at), Hit::None);
+                assert_eq!(b.arena_selection(), Some(mode));
+                assert!(b.selected().is_none() && b.key.is_none() && b.roster);
+                assert_eq!(b.hit(middle(l.source)), Hit::None);
+                assert_eq!(b.hit(middle(l.play)), Hit::Load);
+                e.clicks = 2;
+                assert_eq!(b.input(&e, "", at), Hit::Load);
+                assert_eq!(b.arena_join, None);
+            }
+            key(&mut b, "down");
+            assert_eq!(b.selected().unwrap().id, MAP);
+            assert_eq!(b.key.as_ref().unwrap().map, MAP);
+            key(&mut b, "up");
+            assert_eq!(b.arena_selection(), Some(Arena::Bomb));
+            key(&mut b, "home");
+            assert_eq!(b.arena_selection(), Some(Arena::Battle));
+            b.go(1);
+            assert_eq!(b.arena_count(), 0);
+            assert_eq!(b.selected().unwrap().id, MAP);
+            b.go(0);
+            assert_eq!(b.arena_selection(), Some(Arena::Battle));
+            key(&mut b, "end");
+        }
+    }
+    #[test]
+    fn directory_aliases_never_become_maps_or_ordinary_occupants() {
+        let mut b = ready();
+        let players = vec![
+            peer("Mint", Arena::Bomb),
+            peer("Red", Arena::Battle),
+            rider("Old", Arena::Battle.key()),
+            rider("Surfer", MAP),
+        ];
+        b.presence(Connection::Online, players.clone());
+        assert_eq!(b.arena_players(Arena::Battle).count(), 1);
+        assert_eq!(b.arena_players(Arena::Bomb).count(), 1);
+        assert_eq!(b.playing(b.selected().unwrap()).count(), 1);
+        assert_eq!(b.visible, [0]);
+        assert_eq!(b.maps.len(), 1);
+        b.act(Hit::Person(2), 1);
+        assert!(b.note.contains("different arena build"));
+        assert!(b.target.is_none());
+        b.act(Hit::Person(0), 1);
+        assert_eq!(b.arena_selection(), Some(Arena::Bomb));
+        assert_eq!(b.target.as_deref(), Some("Mint"));
+        let mut c = Console::new("", false);
+        c.browser = Some(Box::new(b));
+        c.picker.open = true;
+        c.browser_event(&Event::sample(0, 2, "return"), "return");
+        assert_eq!(c.actions.pop_front(), Some(format!("map {MAP}")));
+        let mut b = c.browser.unwrap();
+        assert_eq!(b.arena_join, Some(Arena::Bomb));
+        assert!(matches!(b.pending_join, Some(Join::Player(ref name, BUILD)) if name == "Mint"));
+        b.presence(Connection::Online, players[1..].to_vec());
+        assert!(b.target.is_none());
+        assert_eq!(b.arena_selection(), Some(Arena::Bomb));
+        assert_eq!(b.arena_players(Arena::Bomb).count(), 0);
+    }
+    #[test]
+    fn same_bsp_switches_travel_and_only_same_destination_resumes() {
+        for (current, desired) in [
+            (None, Some(Arena::Battle)),
+            (Some(Arena::Battle), Some(Arena::Bomb)),
+            (Some(Arena::Bomb), None),
+            (Some(Arena::Bomb), Some(Arena::Bomb)),
+        ] {
+            let mut c = Console::new(MAP, false);
+            let mut b = ready();
+            b.arena_current = current;
+            if let Some(mode) = desired {
+                b.select_arena(mode);
+            }
+            c.browser = Some(Box::new(b));
+            c.picker.open = true;
+            c.browser_event(&Event::sample(0, 2, "return"), "return");
+            let b = c.browser.unwrap();
+            assert!(b.pending_join.is_none());
+            if current == desired {
+                assert!(c.actions.is_empty());
+                assert_eq!(b.arena_join, None);
+            } else {
+                assert_eq!(c.actions.pop_front(), Some(format!("map {MAP}.bsp")));
+                assert_eq!(b.arena_join, desired);
+            }
+        }
+    }
+    #[test]
+    fn blocked_entries_never_queue_travel_or_silently_start_a_solo_map() {
+        let mut c = Console::new("", false);
+        c.picker.open = true;
+        c.browser = Some(Box::new(ready()));
+        for action in [
+            Action::Update,
+            Action::Missing,
+            Action::Full,
+            Action::Unavailable,
+        ] {
+            let b = c.browser.as_mut().unwrap();
+            b.select_arena(Arena::Battle);
+            match action {
+                Action::Update => b.maps[0].arena_mismatch = true,
+                Action::Missing => b.replace_maps(vec![]),
+                Action::Full => b.presence(
+                    Connection::Online,
+                    (0..LIMIT)
+                        .map(|i| peer(&i.to_string(), Arena::Battle))
+                        .collect(),
+                ),
+                _ => b.arena_available[0] = false,
+            }
+            assert_eq!(b.arena_action(Arena::Battle), action);
+            c.browser_event(&Event::sample(0, 2, "return"), "return");
+            let b = c.browser.as_ref().unwrap();
+            assert_eq!(b.note, action.reason());
+            assert!(b.arena_join.is_none() && c.actions.is_empty() && c.picker.open);
+        }
+        let b = c.browser.as_mut().unwrap();
+        b.presence(Connection::Disconnected, vec![]);
+        assert_eq!(key(b, "return"), Hit::Retry);
+        assert_eq!(b.arena_action(Arena::Bomb), Action::Unavailable);
+    }
+}

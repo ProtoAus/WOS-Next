@@ -271,6 +271,8 @@ pub(super) struct Trails {
     ghosts: Vec<(V, surf_rooms::Ghost)>,
     riders: crate::rider::Batch,
     #[cfg(feature = "rooms")]
+    arena: Option<(crate::rider::arena::Stage, crate::rider::arena::Crew)>,
+    #[cfg(feature = "rooms")]
     actors: crate::rider::Actors,
     #[cfg(feature = "rooms")]
     probe: u8,
@@ -396,6 +398,64 @@ impl Scene {
         self.trails.ghosts.clear();
         &mut self.trails.ghosts
     }
+    #[cfg(feature = "rooms")]
+    pub(crate) fn arena(
+        &mut self,
+        snapshot: &surf_rooms::arena::Snapshot,
+        me: u32,
+        fallen: &[crate::combat::Body],
+        flash: f32,
+    ) {
+        let (stage, _) = self.trails.arena.get_or_insert_with(Default::default);
+        stage.snapshot.clone_from(snapshot);
+        stage.me = me;
+        stage.own = None;
+        stage.flash = flash;
+        stage.bodies.clear();
+        stage.bodies.extend_from_slice(fallen);
+    }
+    /// After draw_trails: what the match adds to the riders and the effects.
+    #[cfg(feature = "rooms")]
+    pub(crate) fn draw_arena(
+        &mut self,
+        view: &crate::video::View,
+        camera: Frustum,
+        terrain: Option<&crate::play::surf::Hulls>,
+    ) {
+        let t = &mut self.trails;
+        let Some((stage, crew)) = &mut t.arena else {
+            return;
+        };
+        crate::rider::arena::draw(&mut t.riders, stage, crew, view, terrain);
+        let mut sparks = super::skid::Nearby::default();
+        if self.layers.particles {
+            for &(size, skid) in &crew.skids {
+                sparks.offer(size, skid);
+            }
+        }
+        sparks.draw(&mut self.effects, camera, view.t);
+        for r in &crew.ribbons {
+            if self.effects.len() + 6 > super::zones::FULL {
+                break;
+            }
+            let corner = |i: usize| Vertex {
+                pos: r.quad[i],
+                light: [
+                    // Nothing at the hands' end, all of it at the barrel's.
+                    if matches!(i, 1 | 2) {
+                        r.alpha[i / 2]
+                    } else {
+                        0.
+                    },
+                    1.,
+                ],
+                colour: [1., 0.96, 0.88],
+                ..Default::default()
+            };
+            let [a, b, c, d] = [0, 1, 2, 3].map(corner);
+            self.effects.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    }
     pub(crate) fn riders(&self) -> &crate::rider::Batch {
         &self.trails.riders
     }
@@ -403,6 +463,15 @@ impl Scene {
         self.trails.finder = rider;
     }
     pub(crate) fn local_rider(&mut self, rider: Option<crate::rider::Local>) {
+        // In a match the one you see of yourself is the one with the bat.
+        #[cfg(feature = "rooms")]
+        if let Some((stage, _)) = &mut self.trails.arena
+            && stage.me != 0
+        {
+            stage.own = rider.map(|r| (stage.me, r.opacity()));
+            self.trails.local = None;
+            return;
+        }
         self.trails.local = rider;
     }
     pub(crate) fn debris(&mut self, debris: Option<crate::rider::Debris>) {

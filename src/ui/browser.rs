@@ -18,6 +18,8 @@ use crate::console::{
 };
 use crate::rider;
 mod account;
+#[cfg(feature = "rooms")]
+mod arena;
 mod story;
 mod style;
 #[cfg(feature = "rooms")]
@@ -170,10 +172,14 @@ impl Ui {
             self.account_page(b, look);
         } else if b.page == rider::PAGE {
             self.rider_page(b, c, look);
-        } else if b.page == 0 && b.selected().is_none() {
+        } else if b.welcome() {
             self.welcome(b, c.invited());
         } else if b.page < 2 {
             self.menu_list(b, look);
+            #[cfg(feature = "rooms")]
+            if let Some(mode) = b.arena_selection() {
+                self.arena_detail(b, mode, c, look);
+            }
             if b.selected().is_some() {
                 self.menu_detail(b, c, look)
             }
@@ -247,8 +253,10 @@ impl Ui {
             "Tab / Arrows  Select    Enter  Confirm    PgUp / PgDn  Scroll    Esc  Back    F7  Chat"
         } else if b.page > 1 {
             "Enter  Maps     Esc  Back"
-        } else if b.page == 0 && b.status == Connection::Online && !b.visible.is_empty() {
-            "Enter  Join / Start lobby     F7  Chat     F5  Refresh     F10  Quit"
+        } else if b.page == 0 && b.status == Connection::Online && !b.welcome() {
+            "Enter  Join / Start lobby     Up / Down  Select     F7  Chat     F5  Refresh     F10  Quit"
+        } else if b.arena_count() > 0 {
+            "Up / Down  Select     F6  Reconnect     F10  Quit"
         } else if b.page == 0 && !b.account.enabled {
             "Enter  Browse maps     F2  Bindings     F3  HUD     F4  Rider     F5  Refresh     F10  Quit"
         } else if b.page == 0 && b.visible.is_empty() {
@@ -516,7 +524,7 @@ impl Ui {
             l.header(),
             s,
             TABS[b.page],
-            &format!("{label}  {}", b.visible.len()),
+            &format!("{label}  {}", b.visible.len() + b.arena_count()),
         );
         let summary = if catalog && b.visible_maps().any(|m| !m.podium[b.source].is_empty()) {
             format!("Top 3  /  Main  /  {}", SOURCES[b.source])
@@ -572,7 +580,11 @@ impl Ui {
             }
             self.menu_chip(b, Hit::Installed, l.installed, "Installed", b.installed);
         }
-        if b.visible.is_empty() {
+        #[cfg(feature = "rooms")]
+        if b.arena_count() > 0 {
+            self.arena_rows(b);
+        }
+        if b.visible.is_empty() && catalog {
             let message = if !b.loaded() {
                 "Reading maps..."
             } else if b.maps.is_empty() {
@@ -592,7 +604,7 @@ impl Ui {
         for (n, m) in b.visible_maps().enumerate() {
             let i = b.scroll.first() + n;
             let hit = Hit::Map(i);
-            let selected = b.selected_index == i;
+            let selected = b.selected().is_some() && b.selected_index == i;
             let r = b.scroll.row(l.list, l.rows, i);
             let [x, y, w, h] = r;
             self.row(r, selected, b.hover == hit);
@@ -858,7 +870,7 @@ impl Ui {
             reason.into()
         } else if mismatched {
             "Different BSP".into()
-        } else if can_play && m.id.eq_ignore_ascii_case(&c.level) {
+        } else if can_play && b.resume_map(&m.id, &c.level) {
             "Resume".into()
         } else if !m.installed {
             "Not installed".into()
@@ -1140,7 +1152,7 @@ impl Ui {
         let detail = if b.incompatible(level, p) {
             "Different map build"
         } else if !roster {
-            if p.map.is_empty() { "In menu" } else { &p.map }
+            p.location()
         } else if p.friend {
             "Friend"
         } else {
@@ -1241,6 +1253,10 @@ fn tier_colour(tier: u8) -> super::Colour {
     }
 }
 fn activity(p: &Player) -> String {
+    #[cfg(feature = "rooms")]
+    if surf_rooms::arena::Mode::from_key(&p.map).is_some() {
+        return "Arena".into();
+    }
     p.route
         .map_or_else(|| "Free play".into(), |r| route_name(r, false))
 }

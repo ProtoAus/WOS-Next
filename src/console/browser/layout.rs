@@ -15,6 +15,7 @@ pub struct Layout {
     pub board: Rect,
     pub social: Rect,
     pub list: Rect,
+    pub arenas: Rect,
     pub board_list: Rect,
     pub people: Rect,
     pub routes: Rect,
@@ -205,6 +206,7 @@ impl Layout {
             board,
             social,
             list,
+            arenas: [0.; 4],
             board_list,
             people,
             routes,
@@ -234,6 +236,19 @@ impl Layout {
         self.list[1] += space;
         self.list[3] -= space;
         self.rows = self.rows.saturating_sub(1).max(1);
+        self
+    }
+    /// Reserve fixed destinations before sizing the scrollable suggestion list.
+    #[cfg(feature = "rooms")]
+    pub(super) fn with_lobbies(mut self, arenas: usize) -> Self {
+        if arenas > 0 {
+            let height = (self.list[3] * arenas as f32 / self.rows.max(arenas + 1) as f32).round();
+            self.arenas = self.list;
+            self.arenas[3] = height;
+            self.list[1] += height + 4.;
+            self.list[3] -= height + 4.;
+            self.rows = self.rows.saturating_sub(arenas).max(1);
+        }
         self
     }
     pub fn welcome(&self) -> Rect {

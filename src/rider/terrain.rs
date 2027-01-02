@@ -163,6 +163,16 @@ pub(super) struct Step {
     pub bank: Option<Plane>,
 }
 impl Tracker {
+    /// The hand that leans on a bank: 1 the left one, -1 the right one.
+    #[cfg(feature = "rooms")]
+    pub fn braced(&self) -> f32 {
+        self.state.brace.unwrap_or(0.) * self.state.ramp
+    }
+    /// How much of the weight a floor carries.
+    #[cfg(feature = "rooms")]
+    pub fn planted(&self) -> f32 {
+        self.state.ground
+    }
     pub fn conform(
         &mut self,
         pose: &mut Pose,

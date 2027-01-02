@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::{Client, Console, Duration, Game, Instant, PathBuf, Status};
 use crate::console::browser::{Connection, Player, handle};
-use surf_rooms::Activity;
+use surf_rooms::{Activity, arena};
 
 pub(super) struct Directory {
     pub world: Activity,
@@ -44,17 +44,21 @@ impl Directory {
         if now >= self.update_at {
             self.world.paint = crate::rider::paint(console);
             self.world.gear = console.num("rider_gear") as u8;
-            self.world.route = game.course.as_ref().filter(|_| !hidden).map(|course| {
-                let (track, stage) = course.attempt().leg();
-                (
-                    track as u16,
-                    if track == 0 && course.staged() {
-                        stage as u16
-                    } else {
-                        0
-                    },
-                )
-            });
+            self.world.route = game
+                .course
+                .as_ref()
+                .filter(|_| !hidden && arena::Mode::from_key(&self.world.map).is_none())
+                .map(|course| {
+                    let (track, stage) = course.attempt().leg();
+                    (
+                        track as u16,
+                        if track == 0 && course.staged() {
+                            stage as u16
+                        } else {
+                            0
+                        },
+                    )
+                });
             if *client.activity() != self.world {
                 client.publish(self.world.clone());
             }
@@ -71,6 +75,12 @@ impl Directory {
             Status::Online => Connection::Online,
             Status::Offline => Connection::Disconnected,
         };
+        let current =
+            arena::Mode::from_key(&self.world.map).filter(|_| self.world.build == arena::BUILD);
+        if browser.arena_current != current {
+            browser.arena_current = current;
+            browser.changed();
+        }
         // Chat and overhead tags use these portraits during play too.
         if status == browser.status && now < self.refresh_at {
             return;

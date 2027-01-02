@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Optional directory protocol. The existing practice protocol has no
 //! activity frame, no extra datagram bytes and no cross-map announcements.
-use super::wire::{PROTOCOL, Sample};
+use super::{
+    arena::{BUILD, Mode},
+    wire::{PROTOCOL, Sample},
+};
 
 // V3 echoes the recipient's committed map boundary on the ordered stream.
 // Older readers cannot safely distinguish queued chat after A -> B -> A.
@@ -38,6 +41,12 @@ fn share_map(sender: u32, viewer: u32, same_name: bool, same_build: bool) -> boo
     sender != 0 && viewer != 0 && same_name && same_build
 }
 impl Activity {
+    pub(crate) fn arena_mode(&self) -> Option<Mode> {
+        if self.epoch == 0 || self.build != BUILD {
+            return None;
+        }
+        Mode::from_key(&self.map)
+    }
     pub fn same_map(&self, other: &Self) -> bool {
         share_map(
             self.epoch,
@@ -82,6 +91,10 @@ impl Activity {
         let mut build = [0; 32];
         for (i, b) in build.iter_mut().enumerate() {
             *b = u8::from_str_radix(&digest[2 * i..2 * i + 2], 16).ok()?;
+        }
+        // These names are reserved for the pinned authoritative matches.
+        if Mode::from_key(map).is_some() && build != BUILD {
+            return None;
         }
         let finish = parts.next()?;
         if finish.len() != 12 || !finish.bytes().all(|b| b.is_ascii_hexdigit()) {

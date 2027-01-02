@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! An opt-in social layer, independent of the player ABI, movement and recordings.
+pub mod arena;
 mod client;
 pub mod cup;
 mod directory;
@@ -71,13 +72,20 @@ impl Scope {
 
 /// Close code: the same person's previous session has not timed out yet.
 pub(crate) const STILL_HERE: u32 = 2;
-fn transport() -> std::sync::Arc<quinn::TransportConfig> {
+fn transport(directory_client: bool) -> std::sync::Arc<quinn::TransportConfig> {
+    // The per-stream ceiling is fixed at connection setup. Only a negotiated
+    // arena lane raises the connection window to fit snapshots in flight.
+    let stream = if directory_client {
+        wire::arena::UPDATE as u32
+    } else {
+        8192
+    };
     let mut t = quinn::TransportConfig::default();
     t.max_concurrent_bidi_streams(1u32.into())
         .max_concurrent_uni_streams(0u32.into())
         .max_idle_timeout(Some(quinn::VarInt::from_u32(6000).into()))
         .keep_alive_interval(Some(std::time::Duration::from_secs(2)))
-        .stream_receive_window(8192u32.into())
+        .stream_receive_window(stream.into())
         .receive_window(8192u32.into())
         .send_window(8192)
         .datagram_receive_buffer_size(Some(8192))

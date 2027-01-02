@@ -431,13 +431,16 @@ impl Room {
                 } else {
                     crate::console::browser::Connection::Disconnected
                 };
+                b.arena_join = None;
+                b.arena_available = [false; 2];
                 b.presence(status, vec![])
             }
             c.room_draft = None;
             c.can_chat = false;
             return;
         };
-        let mut hidden = game.watching()
+        let mut hidden = c.combat.is_some()
+            || game.watching()
             || game.noclip
             || game.camera.is_some()
             || client.cup().is_some_and(crate::tournament::spectator);
@@ -461,6 +464,13 @@ impl Room {
             }),
         );
         if let Some(dir) = &mut self.directory {
+            if let Some(b) = c.browser.as_mut() {
+                let available = surf_rooms::arena::Mode::BOTH.map(|m| client.arena_available(m));
+                if b.arena_available != available {
+                    b.arena_available = available;
+                    b.changed();
+                }
+            }
             dir.refresh(c, client, now)
         }
         if self.directory.is_some() {
