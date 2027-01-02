@@ -14,6 +14,36 @@ pub fn bomb_window(hits: u16, hot: bool, grace: f32) -> (f32, f32) {
     }
 }
 
+/// A bat meets the bomb this near to the chest it is swung from.
+pub const BOMB_REACH: f32 = 115.;
+/// The first and the last ms of a swing that can send it back, and how long
+/// before it lands on you the press has to be (less than 0: after it).
+pub fn bomb_swing(hits: u16, hot: bool, grace: f32) -> (u32, u32, i64) {
+    let (early, late) = bomb_window(hits, hot, grace);
+    let late = (late * 1000.).round() as i64;
+    (late.max(50) as u32, (early * 1000.).round() as u32, late)
+}
+/// Which way it comes from, seen from the chest: where it was at `t`, or if
+/// it was on top of you by then, a little further back on its way in.
+/// Near the chest the bearing flips too quickly to go by. `way`: from the
+/// chest to the bomb at a moment of this flight.
+pub fn bomb_side(t: u32, launched: u32, way: impl Fn(u32) -> Option<V>) -> Option<V> {
+    let mut t = t;
+    let mut d = way(t)?;
+    for _ in 0..25 {
+        if len(d) >= 60. || t < launched + 10 {
+            break;
+        }
+        t -= 10;
+        d = way(t)?;
+    }
+    Some(d)
+}
+/// Anywhere in the half of the world in front of you will do.
+pub fn bomb_ahead(side: V, yaw: f32, pitch: f32) -> bool {
+    len(flat(side)) < 24. || dot(side, look(yaw, 0.)) > 0. || dot(side, look(yaw, pitch)) > 0.
+}
+
 #[derive(Default)]
 pub(super) struct Bomb {
     pub obj: Object,
@@ -199,28 +229,20 @@ impl Match {
         self.players[i].swing.flight = 0;
     }
 
-    // Near the chest the bearing flips very quickly. Use the incoming side
-    // from this flight, never a new look after the press or a prior flight.
-    fn facing(&self, i: usize, view: u32) -> bool {
+    /// In front as they clicked, or as the bat gets there: `view` and `at` are
+    /// those two moments as that player saw them.
+    fn facing(&self, i: usize, view: u32, at: u32) -> bool {
         let p = &self.players[i];
-        let mut t = view.min(self.bomb.path.back().map_or(view, |v| v.0));
-        let mut d = [0.; 3];
-        for _ in 0..=25 {
-            let Some(at) = sample(&self.bomb.path, t, lerp) else {
-                return false;
-            };
-            let Some(r) = p.at(t) else {
-                return false;
-            };
-            d = sub(at, chest(r));
-            if len(d) >= 60. || t < self.bomb.launched + 10 {
-                break;
-            }
-            t -= 10;
-        }
-        len(flat(d)) < 24.
-            || dot(d, look(p.swing.yaw, 0.)) > 0.
-            || dot(d, look(p.swing.yaw, p.swing.pitch)) > 0.
+        let newest = self.bomb.path.back().map_or(view, |v| v.0);
+        let side = |t: u32| {
+            bomb_side(t.min(newest), self.bomb.launched, |t| {
+                let bomb = sample(&self.bomb.path, t, lerp)?;
+                Some(sub(bomb, chest(p.at(t)?)))
+            })
+        };
+        let turned = self.s.riders[i];
+        side(view).is_some_and(|d| bomb_ahead(d, p.swing.yaw, p.swing.pitch))
+            || side(at).is_some_and(|d| bomb_ahead(d, turned.yaw, turned.pitch))
     }
 
     fn returnable(&mut self, world: &impl World, i: usize) -> bool {
@@ -250,17 +272,16 @@ impl Match {
             return false;
         }
         let latched = self.bomb.latched() && r.id == b.target;
-        let (early, late) = bomb_window(b.hits, b.hot, if latched { self.bomb.grace } else { 0. });
-        let first = (late * 1000.).round().max(50.) as u32;
-        let last = (early * 1000.).round() as u32;
+        let grace = if latched { self.bomb.grace } else { 0. };
+        let (first, last, late) = bomb_swing(b.hits, b.hot, grace);
         if age < first || age.saturating_sub(STEP_MS) > last {
             return false;
         }
         self.players[i].swing.tried = true;
-        if latched && view as i64 + (late * 1000.).round() as i64 > b.since_ms as i64 {
+        if latched && i64::from(view) + late > i64::from(b.since_ms) {
             return false;
         }
-        if !self.facing(i, view) {
+        if !self.facing(i, view, view + age) {
             return false;
         }
         for t in age.saturating_sub(STEP_MS).max(first)..=age.min(last) {
@@ -284,7 +305,7 @@ impl Match {
                 continue;
             };
             let c = chest(pose);
-            if len(sub(pos, c)) <= 115. && (latched || clear(world, c, pos)) {
+            if len(sub(pos, c)) <= BOMB_REACH && (latched || clear(world, c, pos)) {
                 return true;
             }
         }

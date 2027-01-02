@@ -78,6 +78,8 @@ pub(super) struct Member {
     sway: Sway,
     /// 1: the left hand is off the bat, for a ball.
     pub ball: f32,
+    /// 1: sat on the floor, dizzy.
+    pub seat: f32,
     /// Steps walked, for the bounce in first person.
     pub pace: f32,
     pub footing: f32,
@@ -173,6 +175,7 @@ pub(super) struct Sweep {
 }
 #[derive(Default)]
 pub struct Crew {
+    round: u32,
     members: Vec<(u32, u32, Member)>,
     /// Those who were just knocked out, as they were at that moment.
     out: Vec<(u32, u32, Last)>,
@@ -185,6 +188,13 @@ impl Crew {
     pub(super) fn begin(&mut self, s: &Snapshot) {
         self.ribbons.clear();
         self.skids.clear();
+        if self.round != s.round {
+            // Nothing of the last round is left standing in this one.
+            self.round = s.round;
+            self.members.clear();
+            self.out.clear();
+            self.sweeps.clear();
+        }
         let down = |id: u32| s.rider(id).filter(|r| !r.alive);
         self.out
             .retain(|&(id, ko, _)| down(id).is_some_and(|r| r.ko_ms == ko));

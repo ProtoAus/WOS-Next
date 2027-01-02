@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::*;
+use super::{flare::lit, *};
 
 pub(super) use surf_rooms::arena::sim::reach;
 
@@ -143,6 +143,13 @@ fn offhand(toss: u32) -> V {
         mix(HIP, REST, ease((t - 400.) / 440.))
     }
 }
+/// On the visor: forward, apart and up of the head's joint, and their size.
+const EYES: [f32; 4] = [6.55, 2.15, 0.55, 1.9];
+/// An angle as a colour, for a surface that turns (rider.frag).
+fn spun(angle: f32) -> u32 {
+    let n = (angle.rem_euclid(TAU) / TAU * 65_535.) as u32;
+    (n >> 8) << 16 | (n & 255) << 8
+}
 /// That hand is open to the sky, its fingers forward and a little in.
 const FACE: V = [-0.14, -0.22, 1.];
 const FINGERS: V = [0.86, -0.5, 0.];
@@ -202,7 +209,16 @@ impl Art<'_> {
         }
 
         let lance = r.weapon == Weapon::Lance;
-        let low = ease(r.dizzy_until.saturating_sub(now) as f32 / 320.);
+        // Down in a quarter of a second once there is a floor, and up again in
+        // time to be on both feet when it is over.
+        let left = r.dizzy_until.saturating_sub(now) as f32;
+        let goal = f32::from(r.ground && left > 150.);
+        m.seat += (goal - m.seat).clamp(-3.3 * dt, 2.6 * dt);
+        if m.fresh {
+            m.seat = goal;
+        }
+        let seated = ease(m.seat);
+        let low = ease(left / 320.).max(seated);
         let stock = snap.mode == Mode::Battle && r.balls > 0 && !lance;
         let action = action(ms);
         // Down to the floor in 200 ms and back: the free hand, or both with
@@ -210,9 +226,9 @@ impl Art<'_> {
         let u = took as f32;
         let scoop = ease(u / 200.) * ease((640. - u) / 440.) * (1. - action);
         let mut pose = m.stand(r, t, r.pitch + 38. * scoop, self.map, own);
-        if dizzy && r.ground {
-            let sit = rig::animate([9., 9., 0.], t, 40., 0., false);
-            pose = rig::blend(&pose, &sit, low);
+        let wobble = t + (r.id % 16) as f32 * 1.37;
+        if low > 0. && seated > 0. {
+            rig::sit(&mut pose, seated, wobble);
         }
         let plant = m.planted() * (1. - low) * if r.duck { 0. } else { 1. };
         // One hand leans on a bank, whoever carries what. It only leaves for
@@ -277,9 +293,10 @@ impl Art<'_> {
             axis = mix(axis, chest.rotate(mirrored(REST_AXIS, side)), weight);
             axis = along(axis, chest.rotate(Z), over);
         }
-        // Sat down with your head spinning: across the lap, hands on it.
-        grip = mix(grip, add(centre, [10., -5., -25.]), low);
-        axis = mix(axis, [0.47, 0.87, 0.12], low);
+        // Sat down with your head spinning: across the lap, hands on it, the
+        // barrel over the left knee.
+        grip = mix(grip, add(centre, [8.5, -4., -17.5]), low);
+        axis = mix(axis, [0.46, 0.87, 0.17], low);
         let loose = freedom(ms) * (1. - 0.9 * on_right.max(on_left));
         axis = scale(axis, 1. / dot(axis, axis).max(1e-4).sqrt());
         axis = add(axis, scale(m.sway(dt, r, axis, false), loose));
@@ -342,7 +359,7 @@ impl Art<'_> {
             self.marks(&pose, r, paint, world);
         }
         if dizzy && distance < 1800. {
-            self.stars(world(pose[10].pos()));
+            self.dazed(&pose[10], wobble, rot, distance, world);
         }
         let mut drawn = 0;
         // Finger by finger only as near as you see yourself from behind.
@@ -418,15 +435,92 @@ impl Art<'_> {
             }
         }
     }
-    fn stars(&mut self, crown: V) {
-        for i in 0..3 {
-            let a = self.time * 5. + i as f32 * TAU / 3.;
-            let p = add(
-                crown,
-                [11. * a.cos(), 11. * a.sin(), 10. + (a * 2.).sin() * 2.],
+    /// Spirals for eyes, one turning each way, and three little birds round
+    /// the head: one yellow, one blue, one pink.
+    fn dazed(
+        &mut self,
+        head: &rig::Joint,
+        t: f32,
+        rot: (f32, f32),
+        distance: f32,
+        world: impl Fn(V) -> V,
+    ) {
+        let on = |v: V| world(head.transform(v));
+        let ahead = yaw(head.rotate([1., 0., 0.]), rot);
+        for side in [1., -1.] {
+            let eye = on([EYES[0], EYES[1] * side, EYES[2]]);
+            self.taper(
+                eye,
+                along(eye, ahead, 0.22),
+                [EYES[3]; 2],
+                [spun(side * t * 11.), 0],
+                Finish::Swirl,
             );
-            self.glow(along(p, Z, -2.), along(p, Z, 2.), 0.75, AMBER);
-            self.glow(add(p, [0., -2., 0.]), add(p, [0., 2., 0.]), 0.75, WHITE);
+        }
+        for (i, color) in [0xffdb33, 0x66bfff, 0xff8cb3].into_iter().enumerate() {
+            let n = i as f32;
+            let (s, c) = (t * 3.6 + n * TAU / 3.).sin_cos();
+            let at = [10. * s, 10. * c, 11. + 1.2 * (t * 6. + n).sin()];
+            let flap = (t * 22. + 1.7 * n).sin();
+            let bird = |v: V| {
+                // Forward along its circle, left, up.
+                let [x, y, z] = scale(v, 1.8);
+                on(add(at, [x * c + y * s, y * c - x * s, z]))
+            };
+            self.bird(bird, flap, color, distance < 700.);
+        }
+    }
+    fn bird(&mut self, at: impl Fn(V) -> V, flap: f32, color: u32, near: bool) {
+        let dark = lit(color, 0.72);
+        let paint = Finish::Plume;
+        // Breast, tail and head.
+        self.taper(
+            at([0.9, 0., 0.]),
+            at([-0.9, 0., 0.08]),
+            [0.92, 0.5],
+            [color, dark],
+            paint,
+        );
+        self.taper(
+            at([-0.9, 0., 0.08]),
+            at([-2., 0., 0.34]),
+            [0.5, 0.26],
+            [dark; 2],
+            paint,
+        );
+        self.orb(at([1.25, 0., 0.42]), 1.12, 0., [color; 2], Finish::Light);
+        self.taper(
+            at([1.7, 0., 0.4]),
+            at([2.5, 0., 0.3]),
+            [0.46, 0.05],
+            [0xff8c1a; 2],
+            paint,
+        );
+        for side in [1., -1.] {
+            let tip = [side * 2.5, 1.9 * flap + 0.5];
+            let feathers: &[[f32; 3]] = if near {
+                &[[0.6, 0.35, 1.], [0.2, -0.3, 0.94], [-0.2, -0.95, 0.82]]
+            } else {
+                &[[0.2, -0.3, 1.]]
+            };
+            for &[root, end, long] in feathers {
+                self.taper(
+                    at([root, 0.3 * side, 0.3]),
+                    at([end, tip[0] * long, tip[1] * long]),
+                    [0.5, 0.24],
+                    [color, lit(color, 1.12)],
+                    paint,
+                );
+            }
+            if near {
+                self.orb(
+                    at([1.62, 0.36 * side, 0.66]),
+                    0.2,
+                    0.,
+                    [INK; 2],
+                    Finish::Light,
+                );
+            }
         }
     }
     /// Where the barrel has just been.
@@ -454,8 +548,10 @@ impl Art<'_> {
         let Some(distance) = camera.distance(b.hips, 48.) else {
             return;
         };
-        let mut body = Instance::new(b.hips, (0., 1.), [0.; 3], paint, b.fade);
-        body.light(b.fade, 0.12);
+        // The picture leaves from the head it was in: not through the chest.
+        let solid = b.fade * ((distance - 30.) / 35.).clamp(0., 1.);
+        let mut body = Instance::new(b.hips, (0., 1.), [0.; 3], paint, solid);
+        body.light(solid, 0.12);
         // From how they stood into the fall, not from one pose to another.
         let last = self.crew.last(b.id).filter(|_| b.struck < Body::GIVE);
         if let Some(last) = last
@@ -474,8 +570,8 @@ impl Art<'_> {
                 shape.pose = rig::mix(&from.pose, &shape.pose, k);
                 shape.hips = mix(from.hips, shape.hips, k);
             }
-            body = Instance::new(shape.hips, (0., 1.), [0.; 3], paint, b.fade);
-            body.light(b.fade, 0.12);
+            body = Instance::new(shape.hips, (0., 1.), [0.; 3], paint, solid);
+            body.light(solid, 0.12);
             self.batch.push(body, shape.pose, 0);
             self.loose_bat(b, paint, distance);
             return;

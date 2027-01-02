@@ -151,6 +151,9 @@ enum Finish {
     Gleam,
     Streak,
     Beam,
+    // Solid again: a dizzy eye, a feather.
+    Swirl,
+    Plume,
 }
 struct Art<'a> {
     batch: &'a mut Batch,

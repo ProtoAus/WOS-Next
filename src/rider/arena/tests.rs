@@ -371,7 +371,8 @@ fn a_fire_ball_burns_wherever_it_is() {
     s.riders[0].balls = 1;
     assert_eq!(flames(&s, 1, -26.), 0);
     s.riders[0].fires = 1;
-    assert_eq!(flames(&s, 1, -26.), 3);
+    // Three behind it and one that licks over it.
+    assert_eq!(flames(&s, 1, -26.), 4);
 }
 
 #[test]
@@ -579,10 +580,8 @@ fn hitboxes_are_drawn_only_when_asked_for_and_fit_the_budget() {
     };
     assert_eq!(lines(&plain, 0xdfe6f5), 0);
     // Eleven others, twelve edges each; never the one you look out of.
-    assert!(lines(&boxed, 0x46f07c) > 11 * 12);
-    let loose = std::mem::take(&mut stage.snapshot.objects);
-    assert_eq!(lines(&paint(&stage, &camera()), 0x46f07c), 11 * 12);
-    stage.snapshot.objects = loose;
+    // Green is for riders alone, not for the balls.
+    assert_eq!(lines(&boxed, 0x46f07c), 11 * 12);
     // Nor the ball you throw up: in the match it starts in your chest.
     let mut tossed = stage.snapshot.clone();
     tossed.objects = vec![Object {

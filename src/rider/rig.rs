@@ -431,6 +431,44 @@ pub(super) fn coil(p: &mut Pose, twist: f32, lean: f32, load: f32, plant: f32, s
     }
     hang(p);
 }
+/// Dizzy, `k` of the way down to the floor: cross-legged, bent forward, the
+/// head rolling round. The hands are for the caller.
+#[cfg(feature = "rooms")]
+pub(super) fn sit(p: &mut Pose, k: f32, t: f32) {
+    use contact::towards;
+    const SEAT: V = [-2., 0., 6.];
+    let none = [0., 0., 0., 1.];
+    let k1 = 1. - k;
+    let hips = add(scale(p[0].pos(), k1), scale(SEAT, k));
+    p[0] = Joint::new(towards(p[0].q, none, k), hips);
+    for (leg, side) in [(1, 1.), (4, -1.)] {
+        attach(p, leg, 0, [0., 5. * side, -1.]);
+        let under = [if side < 0. { 12. } else { 10. }, -4.5 * side, 2.2];
+        let foot = add(scale(p[leg + 2].pos(), k1), scale(under, k));
+        // No further than the leg is long, on the way down.
+        let way = sub(foot, p[leg].pos());
+        let long = (26.9 / dot(way, way).sqrt()).min(1.);
+        let foot = add(p[leg].pos(), scale(way, long));
+        p[leg + 2] = Joint::new(p[leg + 2].q, foot);
+        bend(p, leg, 13.5, [1. - 0.75 * k, side * k, 0.4 * k]);
+        // The boots lie on their sides, in line with the shins.
+        p[leg + 2].q = towards(p[leg + 2].q, p[leg + 1].q, 0.85 * k);
+    }
+    let deg = |d: f32| d.to_radians();
+    let back = turn(Y, deg(12.));
+    let roll = product(
+        product(
+            turn(Z, deg(12. * (0.8 * t).sin())),
+            turn(Y, deg(8. + 7. * (1.3 * t).sin())),
+        ),
+        turn(X, deg(16. * (1.9 * t).sin())),
+    );
+    for (i, j) in p.iter_mut().enumerate().take(11).skip(7) {
+        let q = if i < 9 { back } else { product(back, roll) };
+        j.q = towards(j.q, q, k);
+    }
+    hang(p);
+}
 /// First person: only the two arms, each from its fist back to a shoulder
 /// under the picture. Camera axes; the links are drawn at `size`.
 #[cfg(feature = "rooms")]

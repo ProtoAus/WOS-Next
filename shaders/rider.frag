@@ -7,7 +7,13 @@ layout(location=3) flat in vec4 shell;
 layout(location=4) flat in vec4 trim;
 layout(location=5) flat in float aperture;
 layout(location=0) out vec4 colour;
-float hash(vec2 p){ return fract(sin(dot(p,vec2(41.3,289.1)))*43758.5); }
+// Whole numbers in, and worked out in whole numbers: the same corner has to
+// come out the same from every cell around it, or the noise has edges.
+float hash(vec2 p){
+    uvec2 q=uvec2(ivec2(p))*uvec2(1597334673u,3812015801u);
+    uint n=(q.x^q.y)*1597334673u;
+    return float(n>>8)/16777216.;
+}
 float noise(vec2 p){
     vec2 i=floor(p), f=fract(p);
     f*=f*(3.-2.*f);
@@ -58,7 +64,7 @@ void main(){
     // Depth-writing coverage avoids showing the far side through each link.
     if (trim.a<1. && fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837))))>trim.a) discard;
     int id=int(shell.w);
-    if(id>=24){ colour=vec4(light(id),0.); return; }
+    if(id>=24 && id<31){ colour=vec4(light(id),0.); return; }
     vec3 n=normalize(normal), v=normalize(viewDir);
     float nv=clamp(dot(n,v),0.,1.);
     float rim=1.-nv; rim=rim*rim*rim;
@@ -119,21 +125,35 @@ void main(){
         vec3 p=normalize(local);
         float seam=abs(p.x+.34*(p.y*p.y-p.z*p.z))-.42;
         float aa=clamp(fwidth(seam),.01,.25);
-        if(id==19){
-            float thread=sin(20.*atan(p.y,p.z+.00001)+seam*14.);
-            float width=.036+.075*smoothstep(.25,.65,thread)*(1.-smoothstep(.025,.12,aa));
-            lit=mix(lit,accent,(1.-smoothstep(width-aa,width+aa,abs(seam)))*(1.-smoothstep(.12,.24,aa)));
-        }else{
-            float gap=min(abs(seam),abs(p.y+.18*p.z));
-            lit+=accent*(1.-smoothstep(.04,.16+aa,gap));
-            lit+=vec3(.82,.13,.015)*rim;
+        if(id==20){
+            // On fire: scorched in patches, embers along their edges.
+            float burn=.5*noise(p.xy*2.3+7.)+.3*noise(p.yz*3.7+3.)+.2*noise(p.zx*7.1);
+            float soot=smoothstep(.5,.72,burn);
+            float ember=smoothstep(.44,.52,burn)*(1.-smoothstep(.52,.6,burn));
+            lit=mix(lit,vec3(.16,.09,.06),.72*soot)+vec3(1.,.3,.03)*.55*ember;
         }
+        float thread=sin(20.*atan(p.y,p.z+.00001)+seam*14.);
+        float width=.036+.075*smoothstep(.25,.65,thread)*(1.-smoothstep(.025,.12,aa));
+        lit=mix(lit,accent,(1.-smoothstep(width-aa,width+aa,abs(seam)))*(1.-smoothstep(.12,.24,aa)));
+        // Lit by its own flames, from behind.
+        if(id==20) lit=lit*vec3(.96,.91,.86)+vec3(1.,.34,.04)*pow(1.-nv,2.4)*.8;
     }
     if(id==21){
         float band=fract(7.*local.z+.28*local.y);
         lit*=.64+.36*smoothstep(.015,.13,band);
     }
     if(id==23) lit=mix(paint,accent,local.z);
+    if(id==31){
+        // A dizzy eye: one spiral on white, turned by what the colour holds.
+        float turn=6.2831853*(shell.r*65280.+shell.g*255.)/65535.;
+        float r=length(local.xy), wide=.46;
+        float at=fract(r/wide-(atan(local.y,local.x)+turn)/6.2831853);
+        float line=abs(at-.5)*wide, aa=clamp(fwidth(r),.01,.3);
+        float ink=1.-smoothstep(.105-aa,.105+aa,line);
+        vec3 eye=mix(vec3(.97),vec3(.26,.05,.36),ink*(1.-smoothstep(.86,.9,r)));
+        lit=mix(eye,vec3(.05,.03,.08),smoothstep(.93-aa,.93+aa,r))*(.9+.1*nv);
+    }
+    if(id==32) lit=mix(paint,accent,local.z)*(.72+.2*n.z+.3*key)+.1*rim;
     if(id==22){
         float h=abs(local.z);
         if(h<.26) lit=h<.18 ? accent*(.91+.18*key) : ink;

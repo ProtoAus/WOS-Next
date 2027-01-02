@@ -475,8 +475,47 @@ fn bomb_return_and_late_press_matrix() {
     assert_eq!(g.m.s.score, [1, 0]);
 }
 
+/// Half a circle: where you look as you click or as the bat gets there.
 #[test]
-fn click_direction_not_follow_through_and_miss_lock() {
+fn the_bomb_only_has_to_be_in_front_of_you() {
+    // It comes from where 180 degrees looks.
+    for (click, then, hit) in [
+        (180., 180., true),
+        (100., 100., true),
+        (260., 260., true),
+        (80., 80., false),
+        (0., 0., false),
+        (280., 280., false),
+        // Turned towards it, or away from it, during the swing.
+        (0., 180., true),
+        (180., 0., true),
+    ] {
+        for close in [false, true] {
+            let mut g = Game::live(Mode::Bomb, 1600.);
+            g.launch();
+            let far = |g: &Game| len(sub(g.m.bomb.obj.pos, chest(g.m.s.riders[1])));
+            // At arm's length, or so late that it is on top of you already.
+            while far(&g) > if close { 45. } else { 330. } {
+                g.advance(1);
+            }
+            g.press(1, 1);
+            g.seats[1].inputs[0].yaw = click;
+            g.advance(1);
+            for _ in 0..30 {
+                g.press(1, 0);
+                g.seats[1].inputs[0].yaw = then;
+                g.advance(1);
+                if g.m.bomb.obj.owner == 2 {
+                    break;
+                }
+            }
+            let back = g.m.bomb.obj.owner == 2 && g.m.bomb.obj.hits == 1;
+            assert_eq!(back, hit, "click {click}, then {then}, close {close}");
+        }
+    }
+}
+#[test]
+fn click_with_your_back_to_it_and_miss_lock() {
     let mut g = Game::live(Mode::Bomb, 1600.);
     g.launch();
     g.advance(12);
@@ -492,7 +531,7 @@ fn click_direction_not_follow_through_and_miss_lock() {
     g.seats[1].inputs[0].yaw = 0.;
     g.advance(1);
     g.press(1, 0);
-    g.seats[1].inputs[0].yaw = 180.;
+    g.seats[1].inputs[0].yaw = 0.;
     g.advance(32);
     assert_eq!(g.m.s.score, [1, 0]);
 }
@@ -909,6 +948,134 @@ fn aim_table() {
                     reach(1.)
                 );
             }
+        }
+    }
+}
+
+/// Without any travel time a player's picture can be a few ms ahead of the
+/// match. Their click is as good as anybody's.
+#[test]
+fn a_click_from_a_clock_that_runs_ahead_still_counts() {
+    for ahead in [0, 1, 14, 30, 60] {
+        let mut g = Game::live(Mode::Bomb, 900.);
+        g.press(0, 1);
+        g.seats[0].inputs[0].seen_ms = g.m.s.now_ms + STEP_MS + ahead;
+        g.advance(1);
+        assert_eq!(g.m.s.riders[0].swing_ms, g.m.s.now_ms, "{ahead} ms ahead");
+    }
+}
+/// The next swing is clicked the moment the last one is over on that
+/// player's screen. That it travelled less than the one before is not theirs.
+#[test]
+fn the_next_swing_is_not_lost_to_a_quicker_trip() {
+    for (first, second) in [(0, 0), (15, 0), (30, 0), (45, 0), (30, 15), (0, 45)] {
+        let mut g = Game::live(Mode::Bomb, 900.);
+        for s in &mut g.seats {
+            s.rtt_ms = 60;
+        }
+        // A frame of the match every 15 ms; `first` and `second` ms to travel.
+        let click = g.m.s.now_ms + STEP_MS;
+        let mut due = vec![(click + first, click), (click + 660 + second, click + 660)];
+        let mut swings = vec![];
+        while !due.is_empty() {
+            if g.m.s.now_ms + STEP_MS >= due[0].0 {
+                g.press(0, 1);
+                g.seats[0].inputs[0].seen_ms = due.remove(0).1;
+            }
+            g.advance(1);
+            swings.push(g.m.s.riders[0].swing_ms);
+        }
+        swings.dedup();
+        let swings = swings.into_iter().filter(|&ms| ms != 0).count();
+        assert_eq!(swings, 2, "{first} ms, then {second} ms on the way");
+    }
+    // Not sooner than that, whatever is claimed.
+    let mut g = Game::live(Mode::Bomb, 900.);
+    g.press(0, 1);
+    g.advance(1);
+    let first = g.m.s.riders[0].swing_ms;
+    g.advance(38);
+    g.press(0, 1);
+    g.advance(1);
+    assert!(g.m.s.now_ms < first + 600 && g.m.s.riders[0].swing_ms == first);
+}
+
+/// Whatever was thrown, dropped or still in the air, a round begins with what
+/// belongs on the map and nothing else.
+#[test]
+fn every_round_begins_with_a_clean_map() {
+    let stock = vec![
+        (Kind::Ball, [0., 900., 20.]),
+        (Kind::Fire, [0., 1100., 20.]),
+        (Kind::Stick, [0., 1300., 20.]),
+    ];
+    let mut g = Game::new(Mode::Battle, 2, 500.);
+    g.w.stock = stock.clone();
+    g.advance(201);
+    assert_eq!(g.m.s.phase, Phase::Live);
+    let fresh = |m: &Match| {
+        m.s.objects
+            .iter()
+            .map(|o| (o.kind, o.state, o.pos, o.owner, o.target, o.hot))
+            .collect::<Vec<_>>()
+    };
+    let first = fresh(&g.m);
+    assert_eq!(first.len(), stock.len());
+    for round in 0..4 {
+        // A stick and a lance are dropped, one ball flies, one rolls away.
+        g.m.s.riders[0].weapon = if round % 2 == 0 {
+            Weapon::Stick
+        } else {
+            Weapon::Lance
+        };
+        g.press(1, 2);
+        g.advance(4);
+        g.m.ball(
+            Kind::Fire,
+            Flight::Flying,
+            [60., 2000., 90.],
+            [900., 0., 300.],
+        );
+        g.m.ball(Kind::Ball, Flight::Rest, [90., 2100., 4.], [0.; 3]);
+        g.m.s.riders[0].dizzy_until = g.m.s.now_ms + 60_000;
+        let old = g.m.s.round;
+        let hit = blow::Hit {
+            blow: Blow::default(),
+            launch: [200., 0., 200.],
+            way: [1., 0., 0.],
+        };
+        g.m.knockout(&g.w, 0, 2, hit);
+        g.advance(2);
+        assert!(fresh(&g.m).len() > first.len() + 1, "{:?}", fresh(&g.m));
+        while g.m.s.round == old {
+            g.advance(1);
+        }
+        assert_eq!(fresh(&g.m), first, "round {round}");
+        for r in &g.m.s.riders {
+            assert!(r.alive && r.dizzy_until == 0 && r.toss_ms == 0 && r.swing_ms == 0);
+        }
+        while g.m.s.phase != Phase::Live {
+            g.advance(1);
+        }
+    }
+    // And the bomb: one, in somebody's hands, however the last one ended.
+    let mut g = Game::live(Mode::Bomb, 700.);
+    for _ in 0..3 {
+        let holder = g.m.bomb.obj.target as usize - 1;
+        g.press(holder, 1);
+        g.advance(8);
+        assert_eq!(g.m.bomb.obj.state, Flight::Flying);
+        let (old, now) = (g.m.s.round, g.m.s.now_ms);
+        while g.m.s.round == old {
+            g.advance(1);
+            assert!(g.m.s.now_ms < now + 90_000);
+        }
+        let [o] = g.m.s.objects[..] else {
+            panic!("{:?}", g.m.s.objects)
+        };
+        assert!(o.kind == Kind::Bomb && o.state == Flight::Held && o.hits == 0);
+        while g.m.s.phase != Phase::Live {
+            g.advance(1);
         }
     }
 }

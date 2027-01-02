@@ -66,6 +66,8 @@ pub(crate) struct Match<'a> {
     pub picture: Picture,
     /// How long this phase has been on, in ms.
     pub since: u32,
+    /// The kinds of `hitboxes` that are drawn.
+    pub boxes: u8,
 }
 impl<'a> Match<'a> {
     fn raw(&self, who: u32) -> &'a str {
@@ -188,6 +190,7 @@ impl Ui {
             return;
         }
         self.headline(m);
+        self.box_key(m);
         match m.picture {
             Picture::Replay { killer, victim } => {
                 let line = if killer == 0 {
@@ -236,16 +239,62 @@ impl Ui {
         }
         if m.s.mode == Mode::Bomb {
             self.hunted(m);
-        } else if r.toss_ms != 0 && m.s.now_ms.saturating_sub(r.toss_ms) < 700 {
-            // When to hit the ball that you threw up.
-            let age = (m.s.now_ms - r.toss_ms) as f32;
-            self.rect(x - 71., y + 55., 142., 8., 3., WELL);
-            self.rect(x - 18., y + 56., 46., 6., 3., GREEN);
-            self.rect(x - 72. + age * 0.2, y + 52., 4., 14., 2., INK);
         } else if m.s.phase == Phase::Warmup {
             let line = "M1 Swing    /    M2 Toss    /    M1 to hit the toss";
             self.notice(below + 34. * k, ICE, line);
         }
+    }
+
+    /// What the boxes in the picture are, one line for each kind that is on.
+    fn box_key(&mut self, m: &Match) {
+        const KINDS: [(Colour, &str, &str); 4] = [
+            (
+                [1., 0.23, 0.18, 1.],
+                "Red",
+                "hits: swings, hit balls, the bomb",
+            ),
+            ([0.27, 0.94, 0.49, 1.], "Green", "can be hit: every rider"),
+            ([0.87, 0.9, 0.96, 1.], "White", "stops at walls"),
+            ([1., 0.78, 0.23, 1.], "Yellow", "touch it to pick it up"),
+        ];
+        if m.boxes & 15 == 0 {
+            return;
+        }
+        let k = self.grain();
+        let (x, px, row) = (16. * k, 15. * k, 22. * k);
+        let rows = (m.boxes & 15).count_ones() as f32;
+        let hint = "F3 or type hitboxes to change";
+        let wide = KINDS
+            .iter()
+            .map(|(_, name, what)| self.width(px, name).max(56. * k) + self.width(px, what))
+            .fold(self.width(px * 0.9, hint), f32::max)
+            + 50. * k;
+        let tall = (rows + 1.) * row + 14. * k;
+        let mut y = self.screen[1] * 0.5 - tall * 0.5;
+        self.rect(x, y, wide, tall, 9. * k, WELL);
+        y += 7. * k;
+        for (i, (col, name, what)) in KINDS.iter().enumerate() {
+            if m.boxes >> i & 1 == 0 {
+                continue;
+            }
+            let base = y + row * 0.5 + px * 0.36;
+            let side = 11. * k;
+            let (bx, by) = (x + 12. * k, y + (row - side) * 0.5);
+            self.rect(bx, by, side, side, 2. * k, *col);
+            self.rect(
+                bx + 2. * k,
+                by + 2. * k,
+                side - 4. * k,
+                side - 4. * k,
+                1.,
+                WELL,
+            );
+            self.text(x + 31. * k, base, px, *col, name, true, false);
+            self.text(x + 92. * k, base, px, INK, what, false, false);
+            y += row;
+        }
+        let base = y + row * 0.5 + px * 0.34;
+        self.text(x + 12. * k, base, px * 0.9, DIM, hint, false, false);
     }
 
     /// 3, 2, 1, and who won: high in the picture, and soon gone again.
@@ -363,8 +412,13 @@ impl Ui {
                         alpha(EMBER, 0.55),
                         [5., 0., 0., 0.],
                     );
-                    self.mark(Mark::Ball, c, d, EMBER);
-                    self.mark(Mark::Flame, c, d * 0.72, [1., 0.93, 0.62, 1.]);
+                    // A ball like the others, in flames.
+                    let up = [c[0], c[1] - d * 0.34];
+                    self.mark(Mark::Flame, up, d * 1.5, EMBER);
+                    self.mark(Mark::Flame, up, d * 1.05, [1., 0.8, 0.3, 1.]);
+                    let (c, d) = ([c[0], c[1] + d * 0.1], d * 0.8);
+                    self.mark(Mark::Ball, c, d, [1., 0.95, 0.86, 1.]);
+                    self.mark(Mark::Seam, c, d, [0.82, 0.1, 0.12, 1.]);
                 } else {
                     self.mark(Mark::Ball, c, d, [1., 0.97, 0.9, 1.]);
                     self.mark(Mark::Seam, c, d, [0.82, 0.1, 0.12, 1.]);

@@ -26,6 +26,10 @@
 
 - **Teleports**: `trigger_teleport_relative` works, which 15 surf maps such as Excavation, Sodacity, Dune and Crucible use, and so do Momentum's own teleports, as on Colin Blaster, including those that lead back to the last progress trigger. Runs on these maps are recorded under rules of their own; recordings of all other maps stay valid. Teleports that depend on a player's name are still missing.
 
+- **BattleSurf and BombSurf**: you no longer have to look at the bomb to hit it, anywhere in the half in front of you will do. A hit you hear is a hit, also right as your last swing ends. The replay of a knockout runs smoothly, and so do the turn keys. Dizzy riders sit down with spirals for eyes and birds round the head, a fire ball is a baseball on fire, and every round starts on a clean map. The timing bar for tosses is gone.
+
+- **Hit boxes** are bolder, with a list on the screen that says what each colour is. Balls no longer have a green one: it was how close a bat had to come, not the ball's size.
+
 ## v0.1.0-alpha.5 — Rankings, updates and livelier matches
 
 - **[Rankings, medals and ratings](TOURNAMENTS.md#rankings-medals-and-ratings)**: tournaments on a server that checks the times now count. The winner gets gold, in larger fields there is silver and bronze, and everybody gets a rating that moves with each tournament. Open **Tournaments → Rankings**. Guests keep their results too and can choose a name.

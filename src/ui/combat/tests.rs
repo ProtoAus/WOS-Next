@@ -45,6 +45,7 @@ fn view() -> View {
 }
 fn look<'a>(s: &'a Snapshot, view: &'a View, scores: bool) -> Match<'a> {
     Match {
+        boxes: 0,
         s,
         me: 1,
         client: None,
@@ -177,4 +178,25 @@ fn there_are_five_places_for_balls_and_as_many_lit_as_you_have() {
     assert_eq!(count(5, 0), [5, 0, 0]);
     assert_eq!(count(3, 1), [2, 1, 2]);
     assert_eq!(count(0, 0), [0, 0, 5]);
+}
+
+#[test]
+fn the_boxes_in_the_picture_are_explained_while_they_are_drawn() {
+    let s = shot(Mode::Battle, 4);
+    let view = view();
+    for size in [[720., 480.], [1920., 1080.], [3440., 1440.]] {
+        let count = |boxes| {
+            let mut ui = blank();
+            ui.resize(size);
+            let mut m = look(&s, &view, false);
+            m.boxes = boxes;
+            ui.box_key(&m);
+            for q in &ui.verts {
+                assert!(q[0] >= 0. && q[1] >= 0. && q[0] + q[2] <= size[0] * 0.7);
+            }
+            ui.verts.len()
+        };
+        assert_eq!(count(0), 0);
+        assert!(count(1) > 2 && count(3) > count(1) && count(15) > count(3));
+    }
 }

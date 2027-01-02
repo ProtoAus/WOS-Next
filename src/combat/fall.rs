@@ -192,8 +192,8 @@ impl Fall {
         self.limp.finish();
     }
     /// `live` is the picture of right now, not of a replay.
-    pub fn at(&mut self, now: u32, live: bool) -> Body {
-        let total = now.saturating_sub(self.ko_ms) as f32 * 0.001;
+    pub fn at(&mut self, now: f64, live: bool) -> Body {
+        let total = (now - f64::from(self.ko_ms)).max(0.) as f32 * 0.001;
         let wait = (self.wait - if live { self.early } else { 0. }).max(0.);
         let struck = total - wait;
         let age = struck.max(0.);
@@ -254,15 +254,15 @@ mod tests {
             ..Default::default()
         };
         let mut fall = Fall::new(&|_, _, _| None, |_| vec![], r, true, 0);
-        let top = fall.at(500 + 537, true);
+        let top = fall.at(500. + 537., true);
         // 430^2 / (2 * 800) = 115 units over the hips, 150 along.
         assert!((top.hips[2] - HIPS - 115.).abs() < 5., "{top:?}");
         assert!((top.hips[1] - 150.).abs() < 1. && top.hips[0] == 100.);
         assert_eq!(top.landed, 0.);
-        assert_eq!(fall.at(500, true).hips, [100., 0., HIPS]);
+        assert_eq!(fall.at(500., true).hips, [100., 0., HIPS]);
         // Tips the head along the launch, not back towards the hitter.
         assert_eq!(fall.axis, [-1., 0., 0.]);
-        let end = fall.at(60_000, true);
+        let end = fall.at(60_000., true);
         assert!(end.fade == 0. && end.hips.into_iter().all(f32::is_finite));
         let (_, axis) = end.bat.unwrap();
         assert!((length(axis) - 1.).abs() < 0.001);
@@ -291,10 +291,10 @@ mod tests {
         };
         let mut fall = Fall::new(&sweep, |_| vec![], r, true, 0);
         for age in (0..7000).step_by(7) {
-            let b = fall.at(1 + age, true);
+            let b = fall.at(f64::from(1 + age), true);
             assert!(b.hips[2] > 7.9 && b.hips[1] < 212.1, "{b:?}");
         }
-        let end = fall.at(4000, true);
+        let end = fall.at(4000., true);
         assert_eq!(end.landed, 1.);
         assert!(length(sub(end.hips, end.rest)) < 0.001 && end.hips[2] < 9.);
         // On its back or front: a quarter turn and whole ones.
@@ -313,19 +313,19 @@ mod tests {
         let fall = |early| Fall::new(&|_, _, _| None, |_| vec![], r, false, early);
         let mut f = fall(0);
         for (ms, x) in [(1000, 0.), (1030, 15.), (1060, 30.)] {
-            let b = f.at(ms, true);
+            let b = f.at(f64::from(ms), true);
             assert!((b.feet[0] - x).abs() < 0.01 && b.feet[1] == 0., "{b:?}");
             assert!((b.hips[2] - HIPS).abs() < 0.01 && b.struck <= 0.001);
         }
-        let b = f.at(1160, true);
+        let b = f.at(1160., true);
         assert!(b.hips[1] > 20. && b.hips[2] > HIPS + 30.);
         // Your own swing was there 40 ms sooner: so is the hit, without a jump,
         // and the replay shows it as everybody else saw it.
         let mut f = fall(40);
-        let (a, b) = (f.at(1019, true), f.at(1021, true));
+        let (a, b) = (f.at(1019., true), f.at(1021., true));
         assert!(a.struck < 0. && b.struck > 0. && length(sub(a.hips, b.hips)) < 3.);
-        assert!(f.at(1021, false).struck < 0.);
-        let late = length(sub(f.at(1900, true).hips, f.at(1940, false).hips));
+        assert!(f.at(1021., false).struck < 0.);
+        let late = length(sub(f.at(1900., true).hips, f.at(1940., false).hips));
         assert!(late < 1., "{late}");
     }
 }

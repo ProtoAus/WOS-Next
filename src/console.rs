@@ -27,11 +27,7 @@ const BOXES: [(&str, &str, &str); 4] = [
         "hud_hitboxes",
         "red, what knocks somebody out: swings, hit balls, the bomb",
     ),
-    (
-        "hurt",
-        "hud_hurtboxes",
-        "green, what can be hit: riders, and balls for your bat",
-    ),
+    ("hurt", "hud_hurtboxes", "green, what can be hit: riders"),
     (
         "collision",
         "hud_collisionboxes",

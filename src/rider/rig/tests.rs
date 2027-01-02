@@ -161,3 +161,34 @@ fn look_and_bank_follow_model_axes_without_moving_planted_feet() {
         close(a[i].pos(), b[i].pos());
     }
 }
+
+/// Dizzy: down on the floor and up again, legs whole and nothing under it.
+#[test]
+#[cfg(feature = "rooms")]
+fn sitting_down_keeps_the_legs_whole_and_over_the_floor() {
+    let long = |a: V, b: V| dot(sub(a, b), sub(a, b)).sqrt();
+    for start in [[0., 7., 0.], [9., 9., 0.]] {
+        let mut last: Option<Pose> = None;
+        for i in 0..=60 {
+            let mut p = sample(start);
+            sit(&mut p, i as f32 / 60., 2.3 + i as f32 * 0.008);
+            for leg in [1, 4] {
+                let [hip, knee, foot] = [0, 1, 2].map(|j| p[leg + j].pos());
+                assert!((long(hip, knee) - 13.5).abs() < 0.05, "{i} {leg}");
+                assert!((long(knee, foot) - 13.5).abs() < 0.05, "{i} {leg}");
+                assert!(knee[2] > 1.5 && foot[2] > 1.5, "{i}: {knee:?} {foot:?}");
+            }
+            if let Some(last) = last {
+                // A quarter of a second all the way: no joint may leap.
+                for j in 0..17 {
+                    assert!(long(last[j].pos(), p[j].pos()) < 3., "{i} joint {j}");
+                }
+            }
+            last = Some(p);
+        }
+        let p = last.unwrap();
+        close(p[0].pos(), [-2., 0., 6.]);
+        // Cross-legged: each foot in front of the other leg's hip.
+        assert!(p[3].pos()[1] < 0. && p[6].pos()[1] > 0. && p[10].pos()[2] < 44.);
+    }
+}

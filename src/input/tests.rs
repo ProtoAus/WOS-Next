@@ -258,22 +258,24 @@ fn held_turn_interpolates_committed_yaw_but_not_mouse_or_repressed_keys() {
         at(&mut q, 25, step - 4., 2. * sign - 4.);
         at(&mut q, 30, 2. * step - 4., step - 4.);
         let held = 2. * step - 4.;
-        // Both events arrive in one poll. Looking only at the final button
-        // state would incorrectly resume the old tick's interpolation.
+        // Letting go, or going on after that, does not cut a step short.
         q.pending.push(sample(31, 3, key, 0., 0.));
         q.pending.push(sample(32, 2, key, 0., 0.));
-        at(&mut q, 33, held, held);
+        at(&mut q, 33, held, held - 0.8 * step);
         at(&mut q, 45, held + step, held);
         at(&mut q, 50, held + step, held + sign);
         q.pending.push(sample(51, 3, key, 0., 0.));
-        at(&mut q, 51, held + step, held + step);
+        at(&mut q, 51, held + step, held + 0.4 * step);
+        at(&mut q, 57, held + step, held + 0.8 * step);
+        at(&mut q, 60, held + step, held + step);
         at(&mut q, 70, held + step, held + step);
     }
 }
 
 #[test]
-fn turn_timestamp_boundary_capture_and_opposition_cancel_partial_angles() {
-    for loss in [pad(53, 2, 53, 0), sample(53, 9, "", 0., 0.)] {
+fn turn_timestamp_boundary_and_opposition_keep_partial_angles() {
+    // The console stops the view at once, losing the focus does not.
+    for (loss, shown) in [(pad(53, 2, 53, 0), -1.), (sample(53, 9, "", 0., 0.), 0.2)] {
         let (mut c, mut g) = preview();
         c.run("bind q +left;bind e +right;cl_yawspeed 200;setang 0 359");
         g.actions(&mut c);
@@ -283,17 +285,17 @@ fn turn_timestamp_boundary_capture_and_opposition_cancel_partial_angles() {
         turn_frame(&mut q, &mut c, &mut g, 29 * MS, 359., 359.);
         turn_frame(&mut q, &mut c, &mut g, 35 * MS, 2., 0.);
         q.pending.push(sample(36, 2, "E", 0., 0.));
-        turn_frame(&mut q, &mut c, &mut g, 37 * MS, 2., 2.);
+        turn_frame(&mut q, &mut c, &mut g, 37 * MS, 2., 0.4);
         q.pending.push(sample(38, 3, "Q", 0., 0.));
         turn_frame(&mut q, &mut c, &mut g, 50 * MS, -1., 1.);
         q.pending.push(loss);
-        turn_frame(&mut q, &mut c, &mut g, 54 * MS, -1., -1.);
+        turn_frame(&mut q, &mut c, &mut g, 54 * MS, -1., shown);
         turn_frame(&mut q, &mut c, &mut g, 75 * MS, -1., -1.);
     }
 }
 
 #[test]
-fn turn_reversal_in_one_poll_cancels_old_interpolation() {
+fn turn_reversal_in_one_poll_finishes_the_old_step() {
     let (mut c, mut g) = preview();
     c.run("cl_yawspeed 200");
     let mut q = Input::new(0);
@@ -301,7 +303,7 @@ fn turn_reversal_in_one_poll_cancels_old_interpolation() {
     q.pending.push(key(1, 2, "Q"));
     turn_frame(&mut q, &mut c, &mut g, 15 * MS, 3., 0.);
     q.pending.extend([key(16, 2, "E"), key(17, 3, "E")]);
-    turn_frame(&mut q, &mut c, &mut g, 20 * MS, 3., 3.);
+    turn_frame(&mut q, &mut c, &mut g, 20 * MS, 3., 1.);
     turn_frame(&mut q, &mut c, &mut g, 35 * MS, 6., 4.);
     q.pending
         .extend([key(36, 2, "E"), key(37, 3, "Q"), key(38, 2, "Q")]);
@@ -309,7 +311,7 @@ fn turn_reversal_in_one_poll_cancels_old_interpolation() {
     q.pending.push(key(51, 3, "Q"));
     turn_frame(&mut q, &mut c, &mut g, 65 * MS, 6., 8.);
     q.pending.push(key(66, 3, "E"));
-    turn_frame(&mut q, &mut c, &mut g, 67 * MS, 6., 6.);
+    turn_frame(&mut q, &mut c, &mut g, 67 * MS, 6., 7.6);
 }
 
 #[test]

@@ -111,7 +111,7 @@ fn miss(b: Object, r: Rider) -> Option<(V, f32, f32)> {
 }
 
 impl Match {
-    fn ball(&mut self, kind: Kind, state: Flight, pos: V, vel: V) -> Option<&mut Ball> {
+    pub(super) fn ball(&mut self, kind: Kind, state: Flight, pos: V, vel: V) -> Option<&mut Ball> {
         if self.balls.len() >= POOL {
             return None;
         }

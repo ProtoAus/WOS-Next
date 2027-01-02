@@ -81,16 +81,110 @@ pub(super) struct Replay {
     pub victim: u32,
     pub killer: u32,
     pub last: Shot,
-    left: Option<(u32, Shot, f32)>,
-    course: V,
+    left: Option<(f64, Shot, f32)>,
+    chase: Option<Chase>,
+    /// How fast that was moving as the picture left it.
+    glide: V,
     /// Last moment shown from outside, and how far it looks down.
-    high: (u32, f32),
+    high: (f64, f32),
+}
+/// Behind the bomb on its way. It hangs on a spring: it falls back as the bomb
+/// gets faster and rolls up to it when it hits, never stops with it.
+#[derive(Clone, Copy)]
+struct Chase {
+    at: f64,
+    bomb: u32,
+    /// Where the bomb was drawn last, and what trails behind it.
+    lead: V,
+    pos: V,
+    course: V,
+    /// Share of the room behind it that is free.
+    room: f32,
+    /// 1: looking at whom it hits, not along its way.
+    near: f32,
+}
+impl Chase {
+    const LAG: f32 = 0.075;
+    const FAR: f32 = 120.;
+    const BACK: f32 = 62.;
+    fn new(at: f64, o: &Object, way: V) -> Self {
+        let lag = (length(o.vel) * Self::LAG).min(Self::FAR);
+        Self {
+            at,
+            bomb: o.id,
+            lead: o.pos,
+            pos: add(o.pos, scale(way, -lag)),
+            course: way,
+            room: 1.,
+            near: 0.,
+        }
+    }
+    fn step(&mut self, map: Option<&Hulls>, at: f64, o: Option<&Object>, victim: Option<&Rider>) {
+        let dt = (at - self.at).clamp(0., 100.) as f32 * 0.001;
+        let first = self.at == at;
+        self.at = at;
+        let part = |time: f32| 1. - (-dt / time).exp();
+        let chest = victim.map(|v| add(v.pos, [0., 0., 42.]));
+        let to = o.map_or(self.lead, |o| o.pos);
+        if dt > 0. {
+            // Exactly what follows a point that moves evenly in between.
+            let (k, w) = (dt / Self::LAG, part(Self::LAG));
+            let gone = sub(to, self.lead);
+            let behind = add(scale(sub(self.lead, self.pos), 1. - w), scale(gone, w / k));
+            let far = length(behind);
+            self.pos = sub(to, scale(behind, Self::FAR.min(far) / far.max(0.001)));
+        }
+        self.lead = to;
+        let d = chest.map(|c| sub(c, to));
+        let left = d.map_or(0., length);
+        if let Some(o) = o.filter(|o| o.state == Flight::Flying)
+            && left > 130.
+        {
+            let way = add(unit(o.vel), d.map_or([0.; 3], |d| scale(unit(d), 1.3)));
+            self.course = unit(add(
+                self.course,
+                scale(sub(unit(way), self.course), part(0.16)),
+            ));
+        }
+        let near = smooth((520. - left) / 400.);
+        self.near += (near - self.near) * if first { 1. } else { part(0.12) };
+        let free = room(map, to, self.eye(1.));
+        let time = if free < self.room { 0.03 } else { 0.3 };
+        self.room += (free - self.room) * if first { 1. } else { part(time) };
+    }
+    fn eye(&self, room: f32) -> V {
+        let from = add(
+            self.pos,
+            add(scale(self.course, -Self::BACK), [0., 0., 27.]),
+        );
+        add(
+            self.lead,
+            scale(sub(from, self.lead), (room - 0.04).max(0.)),
+        )
+    }
+    fn shot(&self) -> Shot {
+        let eye = self.eye(self.room);
+        // Over the bomb along its way; at the end at what it is stuck to.
+        let along = add(self.pos, scale(self.course, 260.));
+        let on = add(self.pos, scale(self.course, 40.));
+        let aim = sub(add(along, scale(sub(on, along), self.near)), eye);
+        Shot {
+            eye,
+            pitch: -aim[2].atan2(aim[0].hypot(aim[1])).to_degrees(),
+            yaw: aim[1].atan2(aim[0]).to_degrees(),
+        }
+    }
+}
+fn unit(v: V) -> V {
+    scale(v, 1. / length(v).max(0.001))
 }
 /// What the camera is doing at this moment.
 pub(super) enum Stage {
-    Live(u32),
-    Eyes(u32),
-    Outside(u32),
+    Live(f64),
+    /// Match time to show. Not whole milliseconds: at 300 pictures a second
+    /// those are 3, 3 and then 4 of them, and that is seen.
+    Eyes(f64),
+    Outside(f64),
     Over,
 }
 impl Replay {
@@ -103,28 +197,30 @@ impl Replay {
             killer: victim.killer,
             last: from,
             left: None,
-            course: [0.; 3],
-            high: (0, 25.),
+            chase: None,
+            glide: [0.; 3],
+            high: (0., 25.),
         }
     }
     /// Match time to show, and from where.
     pub fn stage(&self, now: Instant) -> Stage {
-        let t = now.saturating_duration_since(self.start).as_millis() as u32;
-        if t < self.hold {
+        let t = now.saturating_duration_since(self.start).as_secs_f64() * 1000.;
+        let hold = f64::from(self.hold);
+        if t < hold {
             return Stage::Live(t);
         }
-        let t = t - self.hold;
-        let at = (self.ko + t).saturating_sub(LEAD);
-        if t < LEAD + LINGER {
+        let t = t - hold;
+        let at = (f64::from(self.ko) + t - f64::from(LEAD)).max(0.);
+        if t < f64::from(LEAD + LINGER) {
             Stage::Eyes(at)
-        } else if t < LEAD + TAIL {
+        } else if t < f64::from(LEAD + TAIL) {
             Stage::Outside(at)
         } else {
             Stage::Over
         }
     }
     /// Your own body leaves your head, from where you last saw yourself.
-    pub fn fall(&self, map: Option<&Hulls>, t: u32, body: Option<&Body>) -> Shot {
+    pub fn fall(&self, map: Option<&Hulls>, t: f64, body: Option<&Body>) -> Shot {
         let Some(body) = body else { return self.last };
         let pivot = add(body.hips, [0., 0., 14.]);
         let out = smooth(t as f32 / OUT);
@@ -138,44 +234,33 @@ impl Replay {
         map: Option<&Hulls>,
         s: &Snapshot,
         avoid: u32,
-        dt: f32,
+        at: f64,
     ) -> Option<(Shot, u32)> {
         let bomb = s
             .objects
             .iter()
             .find(|o| o.kind == Kind::Bomb && matches!(o.state, Flight::Flying | Flight::Latched));
-        if let Some(o) = bomb {
-            let speed = length(o.vel);
-            let mut way = if speed > 1. {
-                scale(o.vel, 1. / speed)
-            } else {
-                self.course
-            };
-            if let Some(v) = s.rider(self.victim) {
-                let d = sub(add(v.pos, [0., 0., 40.]), o.pos);
-                if length(d) > 60. {
-                    way = add(way, scale(d, 1. / length(d)));
-                }
+        if bomb.is_some() || self.chase.is_some() {
+            let victim = s.rider(self.victim);
+            if let Some(o) = bomb.filter(|o| self.chase.is_none_or(|c| c.bomb != o.id)) {
+                // A return is a cut, not a swing over the top of the bomb.
+                let to = victim.map_or(o.vel, |v| sub(add(v.pos, [0., 0., 42.]), o.pos));
+                let way = if length(o.vel) > 1. { o.vel } else { to };
+                let way = add(unit(way), scale(unit(to), 1.3));
+                self.chase = Some(Chase::new(at, o, unit(way)));
             }
-            // A return is a cut, not a swing over the top of the bomb.
-            let ease = if dot(self.course, way) <= 0. {
-                1.
-            } else {
-                1. - 0.5_f32.powf(dt / 0.09)
-            };
-            let course = add(self.course, scale(sub(way, self.course), ease));
-            self.course = scale(course, 1. / length(course).max(0.001));
-            let back = add(scale(self.course, -72.), [0., 0., 26.]);
-            let free = room(map, o.pos, add(o.pos, back));
-            let eye = add(o.pos, scale(back, (free - 0.05).max(0.)));
-            let aim = sub(add(o.pos, scale(self.course, 220.)), eye);
-            let shot = Shot {
-                eye,
-                pitch: -aim[2].atan2(aim[0].hypot(aim[1])).to_degrees(),
-                yaw: aim[1].atan2(aim[0]).to_degrees(),
-            };
+            // Gone off: stay with the one it hit, not with who sent it.
+            let chase = self.chase.as_mut()?;
+            let dt = (at - chase.at) as f32 * 0.001;
+            chase.step(map, at, bomb, victim);
+            let shot = chase.shot();
+            let gone = sub(shot.eye, self.last.eye);
+            self.glide = scale(gone, if dt > 0.0001 { 1. / dt } else { 0. });
+            if length(self.glide) > 4000. {
+                self.glide = [0.; 3];
+            }
             self.last = shot;
-            return Some((shot, 0));
+            return Some((self.last, 0));
         }
         // If you were the one who hit them, see it from their side.
         let pov = [self.killer, self.victim]
@@ -185,7 +270,7 @@ impl Replay {
         self.last = Shot::of(pov);
         Some((self.last, pov.id))
     }
-    pub fn outside(&mut self, map: Option<&Hulls>, at: u32, body: Option<&Body>) -> Shot {
+    pub fn outside(&mut self, map: Option<&Hulls>, at: f64, body: Option<&Body>) -> Shot {
         let Some(body) = body else {
             return self.left.map_or(self.last, |(_, from, _)| from);
         };
@@ -210,9 +295,10 @@ impl Replay {
                     best = (free, turn);
                 }
             }
-            (at, self.last, yaw + best.1)
+            let since = self.chase.map_or(at, |c| c.at);
+            (since, self.last, yaw + best.1)
         });
-        let t = at.saturating_sub(since) as f32;
+        let t = (at - since).max(0.) as f32;
         let pivot = lift(body.hips);
         // Look down from higher up where a wall is close on that side.
         let yaw = side + t * 0.024;
@@ -225,11 +311,17 @@ impl Replay {
             }
         }
         let (last, pitch) = self.high;
-        let dt = at.saturating_sub(last.max(since)) as f32 * 0.001;
+        let dt = (at - last.max(since)).max(0.) as f32 * 0.001;
         let pitch = pitch + (best.1 - pitch) * (1. - 0.5_f32.powf(dt / 0.09));
         self.high = (at, pitch);
         let to = orbit(map, pivot, pitch, yaw, 130.);
-        from.toward(to, smooth(t / OUT))
+        let on = add(from.eye, scale(self.glide, 0.1 * (1. - (-0.01 * t).exp())));
+        let eye = if room(map, from.eye, on) < 1. {
+            from.eye
+        } else {
+            on
+        };
+        Shot { eye, ..from }.toward(to, smooth(t / OUT))
     }
 }
 
@@ -310,12 +402,12 @@ mod tests {
         let now = Instant::now();
         let r = Replay::new(now, FALL, &victim(), Shot::default());
         let at = |ms| r.stage(now + Duration::from_millis(ms));
-        assert!(matches!(at(0), Stage::Live(0)));
-        assert!(matches!(at(699), Stage::Live(699)));
-        assert!(matches!(at(700), Stage::Eyes(7000)));
-        assert!(matches!(at(2700), Stage::Eyes(9000)));
-        assert!(matches!(at(2800), Stage::Outside(9100)));
-        assert!(matches!(at(5399), Stage::Outside(11_699)));
+        assert!(matches!(at(0), Stage::Live(0.)));
+        assert!(matches!(at(699), Stage::Live(699.)));
+        assert!(matches!(at(700), Stage::Eyes(7000.)));
+        assert!(matches!(at(2700), Stage::Eyes(9000.)));
+        assert!(matches!(at(2800), Stage::Outside(9100.)));
+        assert!(matches!(at(5399), Stage::Outside(11_699.)));
         assert!(matches!(at(5400), Stage::Over));
     }
     #[test]
@@ -340,8 +432,8 @@ mod tests {
             ..Default::default()
         };
         let mut r = Replay::new(Instant::now(), 0, &victim(), Shot::default());
-        assert_eq!(r.eyes(None, &s, 2, 0.01).unwrap().1, 1);
-        assert_eq!(r.eyes(None, &s, 1, 0.01).unwrap().1, 2);
+        assert_eq!(r.eyes(None, &s, 2, 8000.).unwrap().1, 1);
+        assert_eq!(r.eyes(None, &s, 1, 8000.).unwrap().1, 2);
         s.objects.push(Object {
             kind: Kind::Bomb,
             state: Flight::Flying,
@@ -349,7 +441,7 @@ mod tests {
             pos: [100., 0., 40.],
             ..Default::default()
         });
-        let (shot, eyes) = r.eyes(None, &s, 2, 0.01).unwrap();
+        let (shot, eyes) = r.eyes(None, &s, 2, 8900.).unwrap();
         assert_eq!(eyes, 0);
         // Behind and over it, looking at whom it is after.
         assert!(shot.eye[0] < 60. && shot.eye[2] > 50. && shot.yaw.abs() < 1. && shot.pitch > 0.);
@@ -364,10 +456,10 @@ mod tests {
             false,
             0,
         )
-        .at(9100, true);
-        let out = r.outside(None, 9100, Some(&body));
-        assert!(length(sub(out.eye, shot.eye)) < 0.001);
-        let out = r.outside(None, 9600, Some(&body));
+        .at(9100., true);
+        let out = r.outside(None, 8901., Some(&body));
+        assert!(length(sub(out.eye, shot.eye)) < 1.);
+        let out = r.outside(None, 9600., Some(&body));
         assert!((length(sub(out.eye, add(body.hips, [0., 0., 12.]))) - 130.).abs() < 7.);
     }
     #[test]

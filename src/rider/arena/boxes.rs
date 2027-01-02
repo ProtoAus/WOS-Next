@@ -2,7 +2,7 @@
 //! `hitboxes`: what the match measures with, drawn over what you see.
 //! Every size comes from the rules themselves (rooms/src/arena/sim).
 use super::{crew::Sweep, *};
-use surf_rooms::arena::sim::{self, BALL, NEAR};
+use surf_rooms::arena::sim::{self, BALL};
 
 /// `Stage::boxes`, as in console.rs.
 const HITS: u8 = 1;
@@ -13,7 +13,7 @@ const PICK: u8 = 8;
 const RED: u32 = 0xff3b2e;
 /// The reach of a bat at rest.
 const CALM: u32 = 0xa8605a;
-/// Riders; a ball and the bomb for a bat.
+/// Riders.
 const GREEN: u32 = 0x46f07c;
 /// What walls stop.
 const PALE: u32 = 0xdfe6f5;
@@ -27,10 +27,10 @@ const STAYS: u32 = 1400;
 const LIVE: std::ops::RangeInclusive<u32> = 100..=250;
 
 impl Art<'_> {
-    /// As thin far away as close by.
+    /// As bold far away as close by.
     fn edge(&mut self, a: V, b: V, color: u32) {
         let d = sub(scale(add(a, b), 0.5), self.camera.eye);
-        let thick = (dot(d, d).sqrt() * 0.0016 * self.camera.tan).clamp(0.06, 3.);
+        let thick = (dot(d, d).sqrt() * 0.0027 * self.camera.tan).clamp(0.09, 5.);
         self.glow(a, b, thick, color)
     }
     fn cage(&mut self, lo: V, hi: V, color: u32) {
@@ -156,9 +156,6 @@ impl Art<'_> {
             let half = if bomb { 7. } else { BALL };
             if (round || bomb) && on(COLLISION) {
                 self.around(o.pos, half, PALE);
-            }
-            if round && on(HURT) && d < 500. {
-                self.around(o.pos, NEAR, GREEN);
             }
             if (round && o.hot || bomb && o.state == Flight::Flying) && on(HITS) {
                 self.around(o.pos, half + 0.7, RED);

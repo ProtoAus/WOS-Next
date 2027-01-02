@@ -111,7 +111,7 @@ impl Input {
         let spectating = false;
         if c.captured() || spectating {
             g.gamepad.release();
-            g.release_turn(c);
+            g.turn_done();
         }
         let end = now.max(self.cursor);
         // Timing and graph rates must observe the same SDL interval that
@@ -258,7 +258,9 @@ impl Input {
                     if wosnext::SURF_TRIAL {
                         g.discard_parked_taps(c);
                     }
-                    g.release_turn(c);
+                    if c.captured() {
+                        g.turn_done();
+                    }
                     if g.quit {
                         // A map command can precede focus, controller or close
                         // events already polled from SDL in this same frame.

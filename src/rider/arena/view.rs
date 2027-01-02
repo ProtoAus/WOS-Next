@@ -328,7 +328,7 @@ impl Art<'_> {
             let size = size * ease(4. * held - 2.);
             self.ball(p, r.fires > 0, self.time * 0.65, size);
             if r.fires > 0 {
-                self.flame(p, [0.; 3], 1., size * 0.8);
+                self.burning(p, [0.; 3], 1., size * 0.8);
             }
         }
         // The barrel's path: a crossing is only a few pictures long.

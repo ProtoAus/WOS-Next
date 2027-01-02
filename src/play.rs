@@ -1033,7 +1033,9 @@ impl Game {
                 walk: cmd.walk,
                 ..Cmd::native_defaults()
             };
+            // A match turns in steps as free surf does; the picture does not.
             self.gamepad.turned(pad_turn);
+            self.live_turn = Some(key_turn);
             return Some([self.player.pitch, self.player.yaw]);
         }
         // Other rules, or slow motion: a try like that has no time.
@@ -1237,19 +1239,6 @@ impl Game {
         let axis = |a, b| (c.down(a) as i32 - c.down(b) as i32) as f32;
         [axis("+forward", "+back"), axis("+moveright", "+moveleft")]
     }
-    fn turn_held(&self, c: &Console) -> bool {
-        let turn = self.live_turn.unwrap_or_default();
-        turn != 0.
-            && !c.captured()
-            && c.down("+left") == (turn > 0.)
-            && c.down("+right") == (turn < 0.)
-    }
-    pub(crate) fn release_turn(&mut self, c: &Console) {
-        // Do not revive the previous increment on a release/re-press within one tick.
-        if !self.turn_held(c) {
-            self.live_turn = self.live_turn.map(|_| 0.);
-        }
-    }
     /// A new tick: the picture has caught up with the last one's turn. If this
     /// tick is held back, nothing is left over to swing the view with.
     pub(crate) fn turn_done(&mut self) {
@@ -1258,11 +1247,13 @@ impl Game {
     }
     pub(crate) fn render_yaw(&self, c: &Console, alpha: f32) -> f32 {
         // The command already committed the whole turn. Interpolate only that
-        // contribution, never mouse samples, teleports or recorded angles.
+        // contribution, never mouse samples, teleports or recorded angles. A
+        // key let go in between does not cut it short: that is a jerk at the
+        // end of every turn.
         let mut yaw = self.player.yaw;
         let rest = 1. - alpha.clamp(0., 1.);
-        if self.turn_held(c) {
-            yaw = (yaw - self.live_turn.unwrap_or_default() * rest) % 360.;
+        if let Some(turn) = self.live_turn.filter(|t| *t != 0. && !c.captured()) {
+            yaw = (yaw - turn * rest) % 360.;
         }
         // The stick turns in ticks too, and would shake on a faster screen.
         let behind = self.gamepad.behind()[0];

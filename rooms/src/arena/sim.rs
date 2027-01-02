@@ -20,7 +20,7 @@ use battle::Ball;
 mod bomb;
 pub use battle::pace;
 use bomb::Bomb;
-pub use bomb::bomb_window;
+pub use bomb::{BOMB_REACH, bomb_ahead, bomb_side, bomb_swing, bomb_window};
 pub use geometry::{BALL, NEAR, chest, height, pickup, reach, shaft};
 #[cfg(test)]
 #[path = "sim/tests.rs"]
@@ -29,10 +29,14 @@ mod tests;
 const DT: f32 = STEP_MS as f32 / 1000.;
 const HISTORY: usize = 96;
 const CAP: u8 = 5;
+/// How many ms less than the one before it a click may have travelled.
+const QUICKER: u32 = 60;
 
 #[derive(Clone, Copy, Default)]
 struct Swing {
     seq: u32,
+    /// When it was clicked: as the match has it, and on that player's screen.
+    at: u32,
     view: u32,
     yaw: f32,
     pitch: f32,
@@ -427,8 +431,11 @@ impl Match {
             {
                 edges.swap(0, 1);
             }
-            for edge in edges.into_iter().flatten() {
-                if edge.seen_ms == 0 || (since..=now).contains(&edge.seen_ms) {
+            for mut edge in edges.into_iter().flatten() {
+                // With next to no travel time the clock on their screen can be
+                // a few ms ahead of this one. That is no reason to lose a click.
+                edge.seen_ms = edge.seen_ms.min(now);
+                if edge.seen_ms == 0 || since <= edge.seen_ms {
                     self.action(i, edge, trade);
                 }
             }
@@ -445,10 +452,18 @@ impl Match {
         }
         let mut next = r;
         next.alive = true;
+        // They click again as the last swing is over on their own screen. This
+        // click may have travelled faster than that one.
+        if (1..=QUICKER).contains(&r.ready_ms.saturating_sub(now))
+            && view.saturating_sub(p.swing.view) >= r.ready_ms - p.swing.at
+        {
+            next.ready_ms = 0;
+        }
         predict_action(&mut next, self.s.mode, cmd.press, now);
         if next.swing_ms != r.swing_ms {
             p.swing = Swing {
                 seq: cmd.seq,
+                at: now,
                 view,
                 yaw: cmd.yaw,
                 pitch: cmd.pitch,

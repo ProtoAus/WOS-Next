@@ -339,11 +339,9 @@ impl Art<'_> {
         self.girth = wide;
     }
     pub(super) fn ball(&mut self, p: V, fire: bool, spin: f32, size: f32) {
-        if fire {
-            self.orb(p, 3.82 * size, spin, [0x421f29, AMBER], Finish::Fire);
-        } else {
-            self.orb(p, 3.74 * size, spin, [WHITE, 0xb91738], Finish::Stitch);
-        }
+        // The same white leather and red seam, scorched if it is on fire.
+        let finish = if fire { Finish::Fire } else { Finish::Stitch };
+        self.orb(p, 3.74 * size, spin, [WHITE, 0xb91738], finish);
     }
     fn pickup(&mut self, o: &Object, dist: f32) {
         let phase = self.time * 2.7 + (o.id % 53) as f32;

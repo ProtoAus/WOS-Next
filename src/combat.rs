@@ -24,6 +24,8 @@ use surf_rooms::{
     },
 };
 mod camera;
+#[cfg(test)]
+mod duel;
 mod fall;
 mod flight;
 mod sound;
@@ -182,13 +184,15 @@ fn between(s: &mut Snapshot, next: &Snapshot, at: f64) {
             r.yaw = bend(r.yaw, n.yaw, f);
         }
     }
-    for o in s.objects.iter_mut().filter(|o| o.state == Flight::Flying) {
+    // Also what sits on somebody or is in a hand: it goes where they go.
+    for o in s.objects.iter_mut().filter(|o| o.state != Flight::Rest) {
         if let Some(n) = next.objects.iter().find(|n| n.id == o.id)
-            && n.state == Flight::Flying
             && length(sub(n.pos, o.pos)) < 400.
         {
             o.pos = mix(o.pos, n.pos);
-            o.vel = mix(o.vel, n.vel);
+            if n.state == o.state {
+                o.vel = mix(o.vel, n.vel);
+            }
         }
     }
     s.now_ms = at as u32;
@@ -204,10 +208,12 @@ fn recorded(history: &VecDeque<Snapshot>, at: f64) -> Option<(&Snapshot, Option<
 
 /// Absolute age of a local gesture in the *rendered* timeline. Never restart
 /// its animation when the server echoes it after a long round trip.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Gesture {
     seq: u32,
     at: u32,
+    yaw: f32,
+    pitch: f32,
     press: u8,
     toss: bool,
     confirmed: u32,
@@ -220,6 +226,10 @@ pub struct Session {
     received: Instant,
     latest: Snapshot,
     pending: VecDeque<Input>,
+    /// The last two commands that went out.
+    sent: [Input; 2],
+    /// Match time of the picture.
+    moment: f64,
     flight: flight::Preview,
     gestures: VecDeque<Gesture>,
     history: VecDeque<Snapshot>,
@@ -259,6 +269,8 @@ impl Session {
                 ..Default::default()
             },
             pending: VecDeque::with_capacity(96),
+            sent: [Input::default(); 2],
+            moment: 0.,
             flight: flight::Preview::default(),
             gestures: VecDeque::new(),
             history: VecDeque::new(),
@@ -313,6 +325,7 @@ impl Session {
         }
         r
     }
+    /// `r` is turned the way they look as they click.
     fn gesture(&mut self, r: Rider, press: u8, at: u32, seq: u32) -> bool {
         let mut next = r;
         predict_action(&mut next, self.mode, press, at);
@@ -324,6 +337,8 @@ impl Session {
         self.gestures.push_back(Gesture {
             seq,
             at,
+            yaw: r.yaw,
+            pitch: r.pitch,
             press,
             toss,
             confirmed: 0,
@@ -391,11 +406,21 @@ impl Session {
         if !client.arena_send(input) {
             return;
         }
+        self.sent = [self.sent[1], input];
         if !active || !r.alive {
             return;
         }
         if press != 0
-            && self.gesture(local, press, now, self.seq)
+            && self.gesture(
+                Rider {
+                    yaw: input.yaw,
+                    pitch: input.pitch,
+                    ..local
+                },
+                press,
+                now,
+                self.seq,
+            )
             && let Some(a) = &mut audio
         {
             a.arena(&sound::swing(local.weapon));
@@ -414,6 +439,20 @@ impl Session {
             a.tick(g, None);
         }
     }
+    /// The match has answered these clicks, or never took them.
+    fn echoed(&mut self, r: Rider) {
+        self.gestures.retain_mut(|a| {
+            if a.seq > r.ack {
+                return true;
+            }
+            let echo = if a.toss { r.toss_ms } else { r.swing_ms };
+            if echo == 0 || (a.confirmed != 0 && a.confirmed != echo) {
+                return false;
+            }
+            a.confirmed = echo;
+            true
+        });
+    }
     fn reconcile(&mut self, g: &mut Game, r: Rider, reset: bool) {
         let Some(world) = &mut g.surf else { return };
         let (old, before, bank) = (g.player, g.prev, world.ramp_normal);
@@ -429,17 +468,7 @@ impl Session {
             while self.pending.front().is_some_and(|p| p.seq <= r.ack) {
                 self.pending.pop_front();
             }
-            self.gestures.retain_mut(|a| {
-                if a.seq > r.ack {
-                    return true;
-                }
-                let echo = if a.toss { r.toss_ms } else { r.swing_ms };
-                if echo == 0 || (a.confirmed != 0 && a.confirmed != echo) {
-                    return false;
-                }
-                a.confirmed = echo;
-                true
-            });
+            self.echoed(r);
         }
         let mut prev = p;
         for (i, &input) in self.pending.iter().enumerate() {
@@ -513,6 +542,12 @@ impl Session {
         }
         if s.phase != self.latest.phase || s.round != self.latest.round {
             self.phase_at = s.now_ms;
+        }
+        if self.id != id {
+            c.log(
+                "In a match: hitboxes shows what hits and what can be hit, \
+                 thirdperson your own rider, firstperson goes back.",
+            );
         }
         let old = self.latest.rider(id).copied();
         let reset = !self.live
@@ -652,7 +687,7 @@ impl Session {
         });
         let stage = replay.as_ref().map_or(Stage::Over, |p| p.stage(now));
         let past = match stage {
-            Stage::Eyes(t) | Stage::Outside(t) => Some(f64::from(t)),
+            Stage::Eyes(t) | Stage::Outside(t) => Some(t),
             Stage::Over => {
                 replay = None;
                 None
@@ -703,6 +738,7 @@ impl Session {
         if past.is_none() {
             self.drift.ease(s, self.latest.now_ms, delta);
         }
+        self.moment = at.max(f64::from(self.rendered.now_ms.saturating_sub(40)));
         self.knocked(g, past.is_none());
         let s = &self.rendered;
         let now_ms = s.now_ms;
@@ -717,9 +753,9 @@ impl Session {
             let body = self.bodies.iter().find(|b| b.id == p.victim);
             let (shot, who) = if matches!(stage, Stage::Eyes(_)) {
                 let avoid = if p.victim == self.id { 0 } else { self.id };
-                p.eyes(map, s, avoid, step).unwrap_or((p.last, 0))
+                p.eyes(map, s, avoid, at).unwrap_or((p.last, 0))
             } else {
-                (p.outside(map, now_ms, body), 0)
+                (p.outside(map, at, body), 0)
             };
             shot.apply(view);
             eyes = who;
@@ -771,6 +807,7 @@ impl Session {
             local.duck = g.player.ducked != 0;
             local.ground = g.player.grounded != 0;
             let s = &mut self.rendered;
+            let then = *s.rider(self.id).unwrap_or(&local);
             if let Some(p) = s.riders.iter_mut().find(|p| p.id == self.id) {
                 // Seen from behind, the body moves as the camera does: between
                 // two steps, not from one to the next.
@@ -801,7 +838,13 @@ impl Session {
                     o.since_ms = local.toss_ms;
                 }
             }
-            if self.flight.show(g, s, local, &self.gestures)
+            let known = flight::Known {
+                map,
+                history: &self.history,
+                then,
+                sent: self.sent,
+            };
+            if self.flight.show(&known, s, local, &self.gestures)
                 && let Some(a) = &mut audio
             {
                 a.arena(&sound::crack(local.weapon, clock));
@@ -884,7 +927,9 @@ impl Session {
                     .push(fall::Fall::new(&sweep, mesh, *r, bat, early));
                 self.falls.len() - 1
             });
-            self.bodies.push(self.falls[i].at(now, live));
+            // To the fraction: a whole millisecond more or less is seen.
+            let at = self.moment.max(f64::from(r.ko_ms));
+            self.bodies.push(self.falls[i].at(at, live));
         }
     }
     /// A bomb that goes off nearby.
@@ -893,7 +938,7 @@ impl Session {
             return;
         }
         for r in self.rendered.riders.iter().filter(|r| !r.alive) {
-            let age = self.rendered.now_ms.saturating_sub(r.ko_ms) as f32 * 0.001;
+            let age = (self.moment - f64::from(r.ko_ms)).max(0.) as f32 * 0.001;
             let near = 1. - length(sub(r.pos, view.eye)) / 900.;
             if r.ko_ms == 0 || age >= 0.45 || near <= 0. {
                 continue;
@@ -917,6 +962,7 @@ impl Session {
                 scores: c.swings.scores,
                 picture: self.picture,
                 since: self.latest.now_ms.saturating_sub(self.phase_at),
+                boxes: c.boxes(),
             };
             let feed = self.feed.iter().filter(|k| k.at + STAYS > s.now_ms);
             ui.combat(&look, feed);

@@ -51,6 +51,30 @@ impl Art<'_> {
     pub(super) fn pop(&mut self, p: V, r: f32, color: u32, k: f32) {
         self.flare(p, r, [0.; 3], 0., [lit(color, 0.8 * k); 2], Finish::Gleam);
     }
+    /// A ball on fire: the flames come from behind it and round its edge, and
+    /// only a thin one licks over the leather, so it stays a baseball.
+    pub(super) fn burning(&mut self, p: V, vel: V, level: f32, size: f32) {
+        let eye = if self.local { [0.; 3] } else { self.camera.eye };
+        let away = sub(p, eye);
+        let away = scale(away, 1. / dot(away, away).sqrt().max(1.));
+        self.flame(along(p, away, 3.9 * size), vel, level, size);
+        let t = self.time * 1.3;
+        let lick = along(along(p, away, -3.9 * size), Z, -1.2 * size);
+        let speed = dot(vel, vel).sqrt();
+        let up = if speed > 60. {
+            along(scale(vel, -4. * size / speed), Z, 4. * size)
+        } else {
+            [0., 0., 8. * size]
+        };
+        self.flare(
+            lick,
+            3.1 * size,
+            up,
+            t.rem_euclid(64.) + 31.,
+            [lit(0xff4a0c, 0.3), lit(0xffa030, 0.12)],
+            Finish::Flame,
+        );
+    }
     /// Three tongues and a few sparks, streaming back from `vel` or standing.
     pub(super) fn flame(&mut self, p: V, vel: V, level: f32, size: f32) {
         let far = !self.local && self.camera.distance(p, 40.).is_none_or(|d| d > 700.);
@@ -134,7 +158,7 @@ impl Art<'_> {
             self.flare(floor, 24., [0.; 3], 0., [c; 2], Finish::Pool);
         }
         if fire && dist < 1500. {
-            self.flame(p, [0.; 3], 1., 0.9);
+            self.burning(p, [0.; 3], 1., 0.9);
         }
     }
     /// A stick or a lance to pick up, seen from afar: a spot of light on the
@@ -168,7 +192,7 @@ impl Art<'_> {
         let fire = o.kind == Kind::Fire;
         if o.state != Flight::Flying || !o.hot {
             if fire {
-                self.flame(p, [0.; 3], 1., 0.8 * size);
+                self.burning(p, [0.; 3], 1., 0.8 * size);
             }
             return;
         }
@@ -180,7 +204,12 @@ impl Art<'_> {
         };
         self.halo(p, 3.9 * size, color, k, false);
         if fire || o.hits > 0 {
-            self.flame(p, o.vel, f32::from(o.hits).max(1.), 1.);
+            let level = f32::from(o.hits).max(1.);
+            if fire {
+                self.burning(p, o.vel, level, 1.);
+            } else {
+                self.flame(p, o.vel, level, 1.);
+            }
         } else if self.particles && dist < 2600. {
             // A short streak of air.
             let speed = dot(o.vel, o.vel).sqrt().max(1.);
