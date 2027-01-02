@@ -329,3 +329,65 @@ fn strata_main_route_beats_the_respawn_room_only_when_safe() {
         ents.reverse();
     }
 }
+
+fn slabs(tris: &[[V; 3]]) -> Hulls {
+    let mut h = Hulls::default();
+    for t in tris {
+        h.slab(*t, Default::default());
+    }
+    h.build(0, tris.len());
+    h.event_root = h.nodes.len();
+    h
+}
+
+#[test]
+fn slabs_stop_a_rider_at_a_wall_but_not_beside_it() {
+    // A wall in the plane y = 0, 200 wide and 200 high, solid towards +y.
+    let (a, b) = ([-100., 0., 0.], [100., 0., 0.]);
+    let (c, d) = ([100., 0., 200.], [-100., 0., 200.]);
+    let h = slabs(&[[a, c, b], [a, d, c]]);
+    let hull = ([-16., -16., 0.], [16., 16., 72.]);
+    let ride = |x: f32, z: f32| h.sweep([x, -60., z], [x, 60., z], hull.0, hull.1, false);
+    let hit = ride(20., 40.);
+    assert!((hit.time - 44. / 120.).abs() < 0.01 && hit.normal[1] < -0.99);
+    assert!(ride(120., 40.).time >= 1. && ride(20., 205.).time >= 1.);
+}
+
+#[test]
+fn nobody_stands_on_the_air_in_front_of_an_overhang() {
+    // The ridge in surf_demise that a scout hopped off, 5 units beside it.
+    let ridge = [[-192., -5775., 12704.], [64., -5749., 12668.]];
+    let h = slabs(&[
+        [ridge[0], ridge[1], [64., -5663., 12430.]],
+        [ridge[0], [65., -5701., 12900.], ridge[1]],
+    ]);
+    let (lo, hi) = ([-16., -16., 0.], [16., 16., 72.]);
+    let fall = |y: f32| h.sweep([-11.6, y, 12700.], [-11.6, y, 12600.], lo, hi, false);
+    assert!(fall(-5778.1).time >= 1., "{:?}", fall(-5778.1).normal);
+    assert!(fall(-5760.).time < 1.);
+}
+
+#[test]
+fn a_rider_stays_on_a_ramp_across_the_seam_of_two_slabs() {
+    // Neighbours on a terrain ramp in surf_demise, ridden from left to right.
+    let crease = [[-9663.2, -3897., 13102.9], [-9408., -4131.7, 12802.2]];
+    let before = [crease[0], crease[1], [-9663.9, -4109.5, 12817.2]];
+    let after = [crease[0], [-9407.4, -3946.9, 13090.1], crease[1]];
+    let (lo, hi) = ([-16., -16., 0.], [16., 16., 72.]);
+    let h = slabs(&[before, after]);
+    let d = h.planes[0].expanded(Bounds { lo, hi });
+    let n = h.planes[0].normal;
+    assert!(n[2] > 0.5);
+    for i in 0..200 {
+        // Contacts leave a rider up to EPS off a surface, to either side.
+        let (y, gap) = (
+            -3935. - (i % 40) as f32 * 2.,
+            (i / 40) as f32 * 0.0075 - 0.03,
+        );
+        let at = |x: f32| [x, y, (d + gap - n[0] * x - n[1] * y) / n[2]];
+        assert!(
+            h.sweep(at(-9700.), at(-9500.), lo, hi, false).time < 1.,
+            "{y} {gap}"
+        );
+    }
+}

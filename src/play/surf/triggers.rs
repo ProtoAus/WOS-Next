@@ -151,7 +151,7 @@ pub(super) struct Trigger {
     pub event: Event,
     pub need: Option<Need>,
     /// WOSLOC01 left this one out, or did something else with it.
-    newer: bool,
+    pub newer: bool,
 }
 #[cfg(test)]
 impl From<(i32, Event)> for Trigger {
@@ -227,7 +227,22 @@ pub(super) fn read(
             continue;
         }
         let event = match class {
-            "trigger_teleport" => {
+            // Momentum's named subclass uses the same destination and
+            // VelocityMode fields. Only handle the ordinary on-entry form;
+            // progress-dependent and on-leave triggers are not instant warps.
+            "trigger_momentum_teleport"
+                if [
+                    "ProgressTeleport",
+                    "progressteleport",
+                    "TeleportOnEndTouch",
+                    "teleportonendtouch",
+                ]
+                .iter()
+                .any(|k| !matches!(field(e, k), "" | "0")) =>
+            {
+                continue;
+            }
+            "trigger_teleport" | "trigger_momentum_teleport" => {
                 let Some(&dest) = targets.get(&field(e, "target").to_ascii_lowercase()) else {
                     continue;
                 };
@@ -280,8 +295,9 @@ pub(super) fn read(
         };
         check(events.len() < 16384, "too many local triggers")?;
         builder.model(id, origin, Some(events.len()))?;
-        let newer = matches!(event, Event::Speed { dir, upward, .. }
-            if dir == ZERO || matches!(upward, Gauge::AtLeast(_) | Gauge::AtMost(_)));
+        let newer = class == "trigger_momentum_teleport"
+            || matches!(event, Event::Speed { dir, upward, .. }
+                if dir == ZERO || matches!(upward, Gauge::AtLeast(_) | Gauge::AtMost(_)));
         events.push(Trigger {
             id: id as i32,
             event,
@@ -292,8 +308,9 @@ pub(super) fn read(
     Ok((events, doors))
 }
 impl Surf {
-    /// Speed pads were once sent along their own angle on every map. Here that
-    /// was wrong, so recordings on this map go by other rules than before.
+    /// Speed pads were once sent along their own angle on every map, and
+    /// Momentum's teleports did nothing. Where that was wrong, recordings go by
+    /// other rules than before.
     pub(crate) fn newer_pads(&self) -> bool {
         self.events.iter().any(|t| t.newer)
     }

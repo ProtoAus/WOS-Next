@@ -70,7 +70,7 @@ fn steering(p: Player, yaw: f32, jump: bool, duck: bool) -> Result<Input> {
         duck: i32::from(duck),
         ..Cmd::default()
     };
-    Input::capture([0., angle(wish)], &cmd)
+    wosnext::labsteer::drive(p, angle(wish), cmd)
 }
 struct TrialWorld<'a> {
     checker: Checker,

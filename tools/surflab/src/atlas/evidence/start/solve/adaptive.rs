@@ -111,6 +111,11 @@ impl Search<'_> {
                 if next.is_empty() {
                     break;
                 }
+                if self.advance(&beam, &mut next)? {
+                    reserves = Reserve::default();
+                    *best = None;
+                    nearest = f32::INFINITY;
+                }
                 let distance = next
                     .iter()
                     .map(|n| self.target.distance(n.state.p))

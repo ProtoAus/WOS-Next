@@ -63,18 +63,64 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
 fn turn(a: f32, b: f32, t: f32) -> f32 {
     a + ((b - a + 180.).rem_euclid(360.) - 180.) * t
 }
-fn sample(line: &Batch, at: f32) -> Dot {
+// Smooth steering corrections and support older guides whose yaw pointed
+// straight into the ramp. Show travel on generated previews and replays only.
+// Work from samples rather than camera history so seeks, pause and
+// different frame rates agree. Only look around within this continuous leg.
+fn travel(line: &Batch, i: usize) -> f32 {
+    let mut lo = i;
+    let mut hi = i;
+    for _ in 0..5 {
+        if lo > 0 && line.lead[lo].flags & CUT == 0 {
+            lo -= 1;
+        }
+        if hi + 1 < line.lead.len() && line.lead[hi + 1].flags & CUT == 0 {
+            hi += 1;
+        }
+    }
+    let mut v = [0.; 2];
+    for j in lo..=hi {
+        let weight = (6 - i.abs_diff(j)) as f32;
+        for (k, f) in v.iter_mut().enumerate() {
+            *f += line.lead[j].vel[k] * weight;
+        }
+    }
+    if v[0].hypot(v[1]) > 1. {
+        return v[1].atan2(v[0]).to_degrees();
+    }
+    // At rest hold the previous heading rather than an arbitrary new wish.
+    // Bound this lookup for long idle gaps; never cross a portal.
+    for j in (i.saturating_sub(64)..=i).rev() {
+        let d = line.lead[j];
+        if d.vel[0].hypot(d.vel[1]) > 1. {
+            return d.vel[1].atan2(d.vel[0]).to_degrees();
+        }
+        if d.flags & CUT != 0 || j == 0 {
+            return d.yaw;
+        }
+    }
+    line.lead[i].yaw
+}
+fn sample(line: &Batch, at: f32, generated: bool) -> Dot {
     let t = at.clamp(0., (line.lead.len() - 1) as f32);
     let i = t as usize;
-    let a = line.lead[i];
+    let pose = |j: usize| {
+        let mut d = line.lead[j];
+        if generated {
+            d.yaw = travel(line, j);
+        }
+        d
+    };
+    let a = pose(i);
     // A final stage gate can drop the player into the next room. End the
     // presentation on this side of the gate; never fly through the wall.
     if a.flags & CUT != 0 && i + 1 == line.lead.len() && i > 0 {
-        return line.lead[i - 1];
+        return pose(i - 1);
     }
-    let Some(b) = line.lead.get(i + 1).filter(|d| d.flags & CUT == 0) else {
+    if i + 1 == line.lead.len() || line.lead[i + 1].flags & CUT != 0 {
         return a;
-    };
+    }
+    let b = pose(i + 1);
     let f = t.fract();
     Dot {
         pos: std::array::from_fn(|j| mix(a.pos[j], b.pos[j], f)),
@@ -108,8 +154,8 @@ fn start(line: &Batch) -> Camera {
         pitch: 8.,
     }
 }
-fn chase(p: Dot, world: Option<&Hulls>) -> Camera {
-    let yaw = bearing(p);
+fn chase(p: Dot, world: Option<&Hulls>, recorded: bool) -> Camera {
+    let yaw = if recorded { bearing(p) } else { p.yaw };
     let (s, c) = yaw.to_radians().sin_cos();
     let pivot = add(p.pos, [0., 0., p.eye.clamp(30., 60.)]);
     let offset = [-c * 142., -s * 142., 44.];
@@ -123,7 +169,9 @@ fn chase(p: Dot, world: Option<&Hulls>) -> Camera {
 
 impl Finder {
     pub fn sample(&self) -> Option<Dot> {
-        self.frame.as_ref().map(|b| sample(b, self.cursor))
+        self.frame
+            .as_ref()
+            .map(|b| sample(b, self.cursor, !self.public_replay))
     }
     pub fn observing(&self) -> bool {
         self.camera != Mode::Player && self.frame.is_some()
@@ -162,7 +210,7 @@ impl Finder {
     }
     pub(super) fn camera_at(&self, world: Option<&Hulls>) -> Option<Camera> {
         let line = self.frame.as_ref()?;
-        let p = sample(line, self.cursor);
+        let p = self.sample()?;
         let cam = match self.camera {
             Mode::Player => return None,
             Mode::First => Camera {
@@ -171,8 +219,10 @@ impl Finder {
                 pitch: p.pitch,
             },
             Mode::Start => start(line),
-            Mode::Chase => chase(p, world),
-            Mode::Free => self.free.unwrap_or_else(|| chase(p, world)),
+            Mode::Chase => chase(p, world, self.public_replay),
+            Mode::Free => self
+                .free
+                .unwrap_or_else(|| chase(p, world, self.public_replay)),
         };
         Some(cam)
     }

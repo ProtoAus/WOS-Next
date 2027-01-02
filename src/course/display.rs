@@ -94,6 +94,37 @@ impl Course {
             .collect()
     }
 
+    /// Bounding boxes of the same goals, for seeding a route from the whole
+    /// gate instead of the one point at its centre.
+    pub fn guide_volumes(&self, track: usize) -> Vec<Vec<(crate::V, crate::V)>> {
+        let Some(route) = self.tracks.get(track).filter(|r| !r.starts.is_empty()) else {
+            return vec![];
+        };
+        let boxes = |regions: &[super::region::Region]| {
+            regions
+                .iter()
+                .map(|r| {
+                    let (ring, z) = r.outline();
+                    let edge = |axis: usize, pick: fn(f32, f32) -> f32| {
+                        ring.iter().map(|p| p[axis]).reduce(pick).unwrap()
+                    };
+                    (
+                        [edge(0, f32::min), edge(1, f32::min), z[0]],
+                        [edge(0, f32::max), edge(1, f32::max), z[1]],
+                    )
+                })
+                .collect()
+        };
+        route
+            .starts
+            .iter()
+            .skip(1)
+            .map(|s| boxes(&s.regions))
+            .chain(route.checkpoints.iter().map(|c| boxes(&c.0)))
+            .chain(std::iter::once(boxes(&route.ends)))
+            .collect()
+    }
+
     // Visit the actual collision rings. Alternate checkpoint polygons are
     // distinct volumes of the same gate; neither convexify nor join them.
     pub fn outlines(&self, mut emit: impl FnMut(Zone, bool, &[[f32; 2]], [f32; 2])) {

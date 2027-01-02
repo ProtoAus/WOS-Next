@@ -2,7 +2,7 @@
 //! Project only visual samples, with the same clipping as demoline. All
 //! geometry is advisory and visible through the map. Never draw over a warp.
 use super::{Eye, Ui, V, View, add, with};
-use wosnext::labfeed::{BOARD, Batch, CUT, JUMP, Phase};
+use wosnext::labfeed::{BOARD, Batch, CUT, JUMP, PREVIEW_PATHS, Phase};
 
 const MINT: V = [0.24, 1., 0.64];
 const SKY: V = [0.14, 0.83, 1.];
@@ -65,10 +65,12 @@ impl Ui {
         let main = ink(b.phase);
         // Non-winning paths are tails only. Limit overdraw along shared trunks.
         for (group, col, alpha) in [(&b.pruned, RUST, 0.47), (&b.paths, SKY, 0.54)] {
-            for path in group {
-                for (i, edge) in path.windows(2).enumerate() {
-                    if let Some(seg) = eye.way(lift(edge[0]), lift(edge[1])) {
-                        let t = (i + 1) as f32 / path.len() as f32;
+            for path in group.iter().take(PREVIEW_PATHS) {
+                let stride = path.len().div_ceil(8).max(1);
+                for i in (1..path.len()).step_by(stride) {
+                    let end = (i + stride - 1).min(path.len() - 1);
+                    if let Some(seg) = eye.way(lift(path[i - 1]), lift(path[end])) {
+                        let t = (end + 1) as f32 / path.len() as f32;
                         self.stroke(seg, 2.0 * px, with(col, alpha * (0.2 + 0.8 * t)));
                     }
                 }
@@ -100,17 +102,27 @@ impl Ui {
         let mut signs = vec![];
         let mut walk = 0.;
         let mut arrows = vec![];
+        // Only simplify the overlay. The camera, rider, foot contacts and
+        // export all use the original 1:1 command samples. Keep full detail
+        // around the playhead and start a fresh strip on each teleport.
+        let stride = samples
+            .len()
+            .div_ceil(if b.final_line() { 512 } else { 192 });
+        let mut prev = 0;
         for (i, d) in samples.iter().enumerate() {
-            let p = lift(d.pos);
             if d.flags & CUT != 0 {
+                prev = i;
                 walk = 0.;
                 continue;
             }
             let enter = d.flags & BOARD != 0 && (i == 0 || samples[i - 1].flags & BOARD == 0);
             let jump = d.flags & JUMP != 0;
-            if (jump || i == b.zero || enter)
-                && let Some(xy) = visible(&eye, p)
-            {
+            let mark = jump || i == b.zero || enter;
+            if !mark && i - prev < stride && i.abs_diff(head) > 12 && i + 1 != samples.len() {
+                continue;
+            }
+            let p = lift(d.pos);
+            if mark && let Some(xy) = visible(&eye, p) {
                 signs.push((
                     xy,
                     if jump {
@@ -125,7 +137,8 @@ impl Ui {
             if i == 0 {
                 continue;
             }
-            let Some(seg) = eye.way(lift(samples[i - 1].pos), p) else {
+            let from = std::mem::replace(&mut prev, i);
+            let Some(seg) = eye.way(lift(samples[from].pos), p) else {
                 continue;
             };
             let col = if i <= b.zero { SUN } else { main };

@@ -6,6 +6,14 @@ pub mod commands;
 pub mod course;
 #[cfg(any(feature = "checker", feature = "desktop"))]
 pub mod labfeed;
+#[cfg(any(feature = "checker", feature = "desktop"))]
+pub mod labmemory;
+#[cfg(any(feature = "desktop", feature = "local-checker"))]
+pub mod labrank;
+#[cfg(any(feature = "checker", feature = "desktop"))]
+pub mod labroute;
+#[cfg(any(feature = "checker", feature = "desktop"))]
+pub mod labsteer;
 mod sha256;
 pub mod simulation;
 

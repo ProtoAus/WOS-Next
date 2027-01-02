@@ -48,6 +48,41 @@ fn box_map(wide: bool) -> Files {
 }
 
 #[test]
+fn momentum_teleport_only_arms_named_entry_triggers() {
+    use crate::play::surf::{Event, triggers};
+    let mut f = box_map(false);
+    f.get_mut("14").unwrap().extend_from_within(..);
+    let sounds = Footings::default();
+    for (key, value, enabled) in [
+        ("VelocityMode", "1", true),
+        ("ProgressTeleport", "1", false),
+        ("TeleportOnEndTouch", "1", false),
+        ("StartDisabled", "1", false),
+    ] {
+        let ents = vec![
+            vec![
+                ("classname", "info_teleport_destination"),
+                ("targetname", "stage2"),
+                ("origin", "12 34 56"),
+            ],
+            vec![
+                ("classname", "trigger_momentum_teleport"),
+                ("model", "*1"),
+                ("target", "stage2"),
+                (key, value),
+            ],
+        ];
+        let mut b = Builder::new(&f, &sounds).unwrap();
+        let (t, _) = triggers::read(&ents, &mut b, &mut Default::default(), &[]).unwrap();
+        assert_eq!(t.len(), usize::from(enabled), "{key}");
+        assert_eq!(t.iter().any(|t| t.newer), enabled);
+        if enabled {
+            assert!(matches!(t[0].event, Event::Teleport { mode: 1, .. }));
+        }
+    }
+}
+
+#[test]
 fn speed_pads_follow_their_own_mode_and_the_rider_steers_all_but_the_first() {
     use crate::play::{Cmd, Player, surf::Surf};
     let mut f = box_map(false);

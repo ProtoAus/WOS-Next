@@ -57,7 +57,7 @@ impl Ui {
                     ),
                 )
             } else {
-                progress = b.round as f32 / 96.;
+                progress = b.round as f32 / wosnext::labfeed::ROUNDS as f32;
                 (
                     ICE,
                     "Searching".into(),

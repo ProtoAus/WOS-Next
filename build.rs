@@ -73,14 +73,41 @@ fn contract(motion: u64) -> (String, String) {
     (format!("{id:016x}"), format!("{sources:016x}"))
 }
 
-/// Speed pads once pushed every rider along one axis, whatever the map said.
-/// Recordings on maps where that made a difference mean something else since
-/// then, so they have a name of their own. All others keep theirs.
+/// Speed pads once pushed every rider along one axis, whatever the map said,
+/// and trigger_momentum_teleport did nothing. Recordings on maps where that made
+/// a difference mean something else since then, so they have a name of their
+/// own. All others keep theirs.
 fn pads(contract: &str) -> String {
     format!(
         "{:016x}",
         include_bytes(START, format!("{contract} speed pads 1").as_bytes())
     )
+}
+
+// Private SurfLab prefixes are more disposable than submitted recordings.
+// Invalidate local hints when the Rust-side mover or trigger code changes,
+// without ever changing the public recording contract or hashing the planner.
+fn local_guide_id() -> u64 {
+    let mut hash = START;
+    for file in ["src/play/surf.rs", "src/course/local.rs"] {
+        track(file);
+        hash = include_source(hash, file);
+    }
+    track("src/play/surf");
+    fn visit(path: &std::path::Path, sources: &mut Vec<std::path::PathBuf>) {
+        for file in fs::read_dir(path).expect("local mover") {
+            let file = file.unwrap().path();
+            if file.is_dir() {
+                visit(&file, sources);
+            } else if file.extension().is_some_and(|ext| ext == "rs") {
+                sources.push(file);
+            }
+        }
+    }
+    let mut sources = Vec::new();
+    visit(std::path::Path::new("src/play/surf"), &mut sources);
+    sources.sort();
+    sources.into_iter().fold(hash, include_source)
 }
 
 fn main() {
@@ -101,6 +128,11 @@ pub fn build(motion_dir: &std::path::Path) {
     let pads = pads(&contract);
     println!("cargo:rustc-env=PADS_ID={pads}");
     println!("cargo:rustc-env=COURSE_SOURCES={sources}");
+    if env::var_os("CARGO_FEATURE_DESKTOP").is_some()
+        || env::var_os("CARGO_FEATURE_LOCAL_CHECKER").is_some()
+    {
+        println!("cargo:rustc-env=LAB_LOCAL_ID={:016x}", local_guide_id());
+    }
     // rooms/desktop uses this same engine without adding registry dependencies
     // to the default build or the standalone checker.
     println!("cargo:rustc-check-cfg=cfg(feature, values(\"rooms\", \"shadow\"))");

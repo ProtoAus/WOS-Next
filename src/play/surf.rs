@@ -72,6 +72,48 @@ pub(crate) struct Moment {
     ramp_normal: V,
     logic: logic::State,
 }
+/// A teleport that leads somewhere new: trigger box and exit.
+pub(crate) struct Warp {
+    pub lo: V,
+    pub hi: V,
+    pub to: V,
+}
+/// Brushes and triggers at rest, for planning on another thread while the
+/// mover works on its own copy. Never steps a player.
+pub(crate) struct Chart {
+    pub hulls: Hulls,
+    events: Vec<Trigger>,
+}
+impl Chart {
+    pub fn read(files: &Files, slabs: bool) -> Result<Self> {
+        let (hulls, _, events, _) = Surf::geometry(files, &entities(files)?, slabs)?;
+        Ok(Self { hulls, events })
+    }
+    /// Whether each trigger only throws the rider back (`lost`), and where
+    /// the other teleports lead.
+    pub fn warps(&self, lost: impl Fn(V) -> bool) -> (Vec<bool>, Vec<Warp>) {
+        let exit = |i: usize| match &self.events[i].event {
+            Event::Teleport { dest, landmark, .. } => Some((dest.pos, *landmark)),
+            _ => None,
+        };
+        let avoid: Vec<_> = (0..self.events.len())
+            .map(|i| exit(i).is_some_and(|(to, mark)| mark.is_none() && lost(to)))
+            .collect();
+        let warps = self
+            .hulls
+            .volumes()
+            .filter(|&(i, ..)| !avoid[i])
+            .filter_map(|(i, lo, hi)| {
+                let (to, mark) = exit(i)?;
+                // A seam keeps the offset from its landmark.
+                let centre = scale(add(lo, hi), 0.5);
+                let to = mark.map_or(to, |m| add(to, sub(centre, m)));
+                Some(Warp { lo, hi, to })
+            })
+            .collect();
+        (avoid, warps)
+    }
+}
 impl Hulls {
     /// Read-only presentation probe. Never feeds contacts into the mover.
     pub(crate) fn visual_contact(&self, a: V, b: V) -> Option<(V, V)> {
@@ -184,10 +226,14 @@ impl Surf {
     // Native practice still uses the pinned native mover. Only the cosmetic
     // query tree is retained from this independent read of the same snapshot.
     pub(crate) fn scenery(files: &Files) -> Result<Box<Hulls>> {
-        let (hulls, ..) = Self::geometry(files, &entities(files)?)?;
+        let (hulls, ..) = Self::geometry(files, &entities(files)?, false)?;
         Ok(Box::new(hulls))
     }
-    fn geometry(files: &Files, ents: &[Entity]) -> Result<(Hulls, Logic, Vec<Trigger>, Vec<Door>)> {
+    fn geometry(
+        files: &Files,
+        ents: &[Entity],
+        slabs: bool,
+    ) -> Result<(Hulls, Logic, Vec<Trigger>, Vec<Door>)> {
         let legacy = crate::maps::version(files) == 30;
         let (logic, mut deeds) = Logic::read(ents);
         let surfaces = if legacy {
@@ -208,6 +254,9 @@ impl Surf {
             let moving: Vec<_> = riders.iter().map(|r| r.0).collect();
             let (events, doors) = triggers::read(ents, &mut builder, &mut deeds, &moving)?;
             builder.props();
+            if slabs {
+                builder.slabs()?;
+            }
             let mut hulls = builder.finish()?;
             for (at, train) in riders {
                 hulls.add_rider(files, &ents[at], train, &surfaces)?;
@@ -219,14 +268,23 @@ impl Surf {
             hulls.add_platforms(
                 files,
                 spawn::needs_platforms(&hulls, ents, &events),
+                slabs,
                 &surfaces,
             )?;
         }
         Ok((hulls, logic, events, doors))
     }
     pub fn read(files: &Files) -> Result<Self> {
+        Self::build(files, false)
+    }
+    /// Terrain as solid slabs, which is how the native mover has it. Only for
+    /// scouting a map that the native mover will ride.
+    pub(crate) fn read_slabs(files: &Files) -> Result<Self> {
+        Self::build(files, true)
+    }
+    fn build(files: &Files, slabs: bool) -> Result<Self> {
         let ents = entities(files)?;
-        let (hulls, logic, events, doors) = Self::geometry(files, &ents)?;
+        let (hulls, logic, events, doors) = Self::geometry(files, &ents, slabs)?;
         let spawn = spawn::choose(&hulls, &ents, &events, crate::maps::version(files) == 30)?;
         eprintln!(
             "local surf: {} trigger models, {} linked doors",

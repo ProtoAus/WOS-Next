@@ -50,6 +50,21 @@ fn scores_and_lab_are_mutually_exclusive_and_escape_goes_back_to_play() {
 }
 
 #[test]
+fn memory_shortcuts_preserve_the_selected_route_and_camera() {
+    for (key, verb) in [("l", "load"), ("r", "resume"), ("d", "deep")] {
+        let mut c = Console::new("surf_anubis", false);
+        c.lab.open = true;
+        c.lab.routes = vec![Target::Main, Target::Bonus(4)];
+        c.lab.selected = 1;
+        c.lab.camera = Mode::Chase;
+        press(&mut c, key);
+        assert_eq!(
+            c.actions.pop_back(),
+            Some(format!("lab_find {verb} b4 chase"))
+        );
+    }
+}
+#[test]
 fn preview_follows_the_settled_selection_not_the_active_guide() {
     let mut c = Console::new("surf_garden", false);
     c.lab.routes = vec![Target::Main, Target::Stage(5), Target::Bonus(2)];

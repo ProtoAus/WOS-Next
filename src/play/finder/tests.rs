@@ -6,7 +6,7 @@ use wosnext::{
     simulation::Player,
 };
 
-fn line() -> Batch {
+pub(super) fn line() -> Batch {
     let p = Player {
         pos: [10., 20., 30.],
         vel: [500., 0., -90.],
@@ -36,14 +36,42 @@ fn line() -> Batch {
     }
 }
 #[test]
-fn first_person_uses_exact_eyes_and_shortest_yaw_not_direction_of_travel() {
+fn saved_and_resumed_finishes_have_no_submission_authority() {
+    for mode in [SearchMode::Watch, SearchMode::Resume] {
+        let mut g = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
+        let mut c = Console::new("surf_garden", false);
+        c.run("tas_prompt 1");
+        g.tas.allowed = true;
+        g.finder.target = Some(Target::Stage(7));
+        let report = job::Report {
+            mode,
+            storage: memory::Saved::Loaded,
+            stop: wosnext::labmemory::Stop::Replay,
+            resumed: 0,
+            stage: 7,
+            gates: 0,
+            approaches: 0,
+        };
+        let p = g.player;
+        g.finder.event(Event::Done(line(), report), 0.).unwrap();
+        assert!(!g.finder.can_submit());
+        g.offer_tas(&mut c);
+        assert!(!c.board.open && g.finder.receipt.is_none());
+        assert_eq!(g.player, p);
+    }
+}
+#[test]
+fn first_person_uses_exact_eyes_but_faces_along_the_guide() {
     let mut f = Finder::default();
     f.show_line(Target::Main, line());
     f.control("camera first").unwrap();
     f.cursor = 0.5;
     let v = f.camera_at(None).unwrap();
     assert_eq!(v.eye, [11., 21., 86.]);
-    assert_eq!((v.yaw, v.pitch), (360., 35.));
+    assert_eq!((v.yaw, v.pitch), (0., 35.));
+    f.public_replay = true;
+    assert_eq!(f.camera_at(None).unwrap().yaw, 360.);
+    f.public_replay = false;
     assert!(f.rider([400.; 3]).is_none());
     f.control("camera chase").unwrap();
     assert!(f.rider([400.; 3]).is_some());
@@ -52,6 +80,31 @@ fn first_person_uses_exact_eyes_and_shortest_yaw_not_direction_of_travel() {
     let a = f.camera_at(None).unwrap();
     f.cursor = 1.;
     assert_eq!(a.eye, f.camera_at(None).unwrap().eye);
+}
+#[test]
+fn guide_strafes_face_forward_without_altering_commands_or_blending_portals() {
+    let mut f = Finder::default();
+    let mut b = line();
+    b.lead.resize(12, b.lead[0]);
+    for (i, d) in b.lead.iter_mut().enumerate() {
+        d.yaw = if i % 2 == 0 { 0. } else { 180. };
+        d.vel = if i < 6 {
+            [0., 700., 200.]
+        } else {
+            [-800., 0., 100.]
+        };
+    }
+    b.lead[6].flags |= CUT;
+    f.show_line(Target::Main, b.clone());
+    for (at, yaw) in [(0., 90.), (5.7, 90.), (6., 180.), (10.4, 180.), (2., 90.)] {
+        f.cursor = at;
+        f.set_camera(Mode::First);
+        assert_eq!(f.camera_at(None).unwrap().yaw, yaw);
+        f.set_camera(Mode::Chase);
+        assert_eq!(f.camera_at(None).unwrap().yaw, yaw);
+        assert_eq!(f.rider([300.; 3]).unwrap().yaw, yaw);
+    }
+    assert_eq!(f.frame.as_ref(), Some(&b));
 }
 #[test]
 fn never_blend_across_a_gate_or_follow_a_finish_into_the_next_spawn() {

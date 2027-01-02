@@ -61,10 +61,11 @@ impl Search<'_> {
     ) -> Result<Option<Node>> {
         let mut p = prefix.restore(&mut self.world.course)?;
         let mut path = best.path[..at].to_vec();
-        let mut vis = feed::Trail::default();
-        if self.feed.enabled {
-            vis.dots.extend_from_slice(&best.vis.dots[..at]);
-        }
+        let mut vis = if self.feed.enabled {
+            best.vis.prefix(at)
+        } else {
+            feed::Trail::default()
+        };
         let departure = best.path.len() - best.elapsed as usize;
         for i in at..best.path.len() - 1 {
             let mut input = best.path[i];

@@ -20,7 +20,7 @@ fn score(p: Player, t: Target) -> [f32; 3] {
     ]
 }
 
-fn cell(p: Player) -> [i32; 6] {
+pub(super) fn cell(p: Player) -> [i32; 6] {
     let [x, y, z] = p.pos;
     let [u, v, w] = p.vel;
     [x / 96., y / 96., z / 64., u / 100., v / 100., w / 100.].map(|a| a.floor() as i32)
@@ -28,7 +28,7 @@ fn cell(p: Player) -> [i32; 6] {
 
 // A coarse corridor and the direction of travel distinguish different
 // approaches even when several paths are currently aiming at the same gate.
-fn corridor(p: Player) -> [i32; 4] {
+pub(super) fn corridor(p: Player) -> [i32; 4] {
     let [x, y, z] = p.pos;
     let sector = (p.vel[1].atan2(p.vel[0]) / std::f32::consts::FRAC_PI_4).round() as i32;
     [
@@ -64,7 +64,13 @@ pub(super) fn select(
             // Gradually turn off landing pressure close to the gate: flying
             // straight through is better than finding another surface there.
             let risk = forecast.penalty(p) * ((target.distance(p) - 400.) / 700.).clamp(0., 1.);
-            [forward + 0.8 * risk, energy + 0.5 * risk, up + 0.1 * risk]
+            let miss = target.passage.map_or(0., |passage| passage.miss(p));
+            let arc = target.passage.map_or(0., |passage| passage.lift_deficit(p));
+            [
+                forward + 0.8 * risk + 1.5 * miss,
+                energy + 0.5 * risk,
+                up + 0.1 * risk + arc,
+            ]
         })
         .collect();
     let mut order = [0, 1, 2].map(|axis| {

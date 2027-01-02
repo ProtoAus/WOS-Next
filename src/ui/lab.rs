@@ -130,12 +130,18 @@ impl Ui {
         );
         let detail = if active && l.status.searching {
             "Close this window to watch the search live."
+        } else if active && !l.status.memory_note.is_empty() {
+            l.status.memory_note
         } else if active && l.status.result.is_some() {
             "Practise starts an unranked attempt."
         } else if l.status.target.is_some() && !active {
             "Starting a new search replaces the current guide."
         } else {
-            "No demo needed. A search can return a partial line."
+            if l.untimed {
+                "Free play is not saved."
+            } else {
+                "Find starts fresh. Timed lines save automatically."
+            }
         };
         self.clipped(
             [x, y + if geo.compact { 76. } else { 88. }],
@@ -193,6 +199,12 @@ impl Ui {
         });
         let help = if let Some(message) = &l.error {
             message.as_str()
+        } else if l.hover == Hit::Deep {
+            "D   Search stage by stage. Can take several minutes."
+        } else if l.hover == Hit::Load {
+            "L   Replay the saved line from rest. No posting."
+        } else if l.hover == Hit::Resume {
+            "R   Try new exits from saved approaches. No posting."
         } else if l.hover == Hit::Submit {
             "Publish this TAS? Sign in and confirm on WOS."
         } else if l.hover == Hit::Practice {

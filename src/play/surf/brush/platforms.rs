@@ -4,19 +4,93 @@
 use super::*;
 #[cfg(test)]
 mod tests;
+impl Builder<'_> {
+    /// Terrain as the native mover has it: every triangle is a slab. Instead
+    /// of the one-sided floors, for a scout that must not find a way which the
+    /// native mover then cannot ride.
+    pub(in crate::play::surf) fn slabs(&mut self) -> Result<()> {
+        let (hulls, surfaces) = (&mut self.hulls, self.surfaces);
+        crate::scene::terrain(self.f, BLOCK, |tri, id, second| {
+            hulls.slab(tri, surfaces.get(id, second))
+        })
+    }
+}
+/// Solid behind a terrain triangle, in BIH_ClipToTriangle.
+const THICK: f32 = 4.;
+/// Triangles steeper than this are no one-sided floor.
+const STEEP: f32 = 0.12;
 impl Hulls {
+    /// The planes of BIH_TriangleNextPlane, in its order. Without the nine that
+    /// pair an edge with a side of the player's box, the top of an overhang
+    /// would hold a player who is still a body's width away from it.
+    fn slab(&mut self, tri: [V; 3], sound: Footing) {
+        let [a, b, c] = tri;
+        let cross = |[x, y, z]: V, [u, v, w]: V| [y * w - z * v, z * u - x * w, x * v - y * u];
+        // A Source face turns clockwise: this points out of the ground.
+        let face = cross(sub(c, a), sub(b, a));
+        let len = dot(face, face).sqrt();
+        if !tri.iter().flatten().all(|x| x.abs() < WORLD) || len < 0.01 {
+            return;
+        }
+        let n = scale(face, 1. / len);
+        let start = self.planes.len();
+        let mut plane = |normal: V, dist: f32| self.planes.push(Plane { normal, dist });
+        plane(n, dot(n, a));
+        plane(scale(n, -1.), THICK - dot(n, a));
+        let edges = [(a, b, c), (b, c, a), (c, a, b)];
+        let mut side = |axis: V, (p, q, other): (V, V, V)| {
+            let out = cross(sub(q, p), axis);
+            let size = dot(out, out).sqrt();
+            if size < 1e-5 {
+                return; // The edge runs along this axis.
+            }
+            let mut out = scale(out, 1. / size);
+            if dot(out, sub(other, p)) > 0. {
+                out = scale(out, -1.);
+            }
+            // Keep the back of the slab inside as well.
+            plane(out, dot(out, p) + THICK * (-dot(out, n)).max(0.));
+        };
+        for e in edges {
+            side(n, e);
+        }
+        for e in edges {
+            for i in 0..3 {
+                side(from_fn(|k| f32::from(u8::from(k == i))), e);
+            }
+        }
+        let lo: V = from_fn(|i| a[i].min(b[i]).min(c[i]));
+        let hi: V = from_fn(|i| a[i].max(b[i]).max(c[i]));
+        for (sign, at) in [(1., hi), (-1., lo)] {
+            for i in 0..3 {
+                plane(from_fn(|k| if k == i { sign } else { 0. }), sign * at[i]);
+            }
+        }
+        let end = self.planes.len();
+        self.sounds.resize(end, sound);
+        self.solids.push(Solid {
+            bounds: Bounds { lo, hi },
+            start,
+            end,
+            event: None,
+            contents: SOLID,
+        });
+    }
     pub(in crate::play::surf) fn add_platforms(
         &mut self,
         files: &Files,
         models: bool,
+        slabs: bool,
         surfaces: &Footings,
     ) -> Result<()> {
         let mut mesh = Self::default();
         // Terrain can cover the whole level, but its raw vertices are already
         // in the BSP snapshot. Decode prop models only for unsupported starts.
-        crate::scene::terrain(files, BLOCK, |tri, id, second| {
-            mesh.floor_triangle(tri, surfaces.get(id, second))
-        })?;
+        if !slabs {
+            crate::scene::terrain(files, BLOCK, |tri, id, second| {
+                mesh.floor_triangle(tri, surfaces.get(id, second))
+            })?;
+        }
         if models && files.contains_key("props") {
             crate::scene::platforms(files, |tri, sound| mesh.floor_triangle(tri, sound))?;
         }
@@ -36,7 +110,7 @@ impl Hulls {
         let [u, v, w] = sub(c, a);
         let cross = [y * w - z * v, z * u - x * w, x * v - y * u];
         let len = dot(cross, cross).sqrt();
-        if len < 0.01 || cross[2].abs() < 0.12 * len {
+        if len < 0.01 || cross[2].abs() < STEEP * len {
             return;
         }
         let n = scale(cross, cross[2].signum() / len);

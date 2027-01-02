@@ -2,9 +2,13 @@
 //! Bounded search from rest. Geometry suggests actions, never player states.
 //! Every child extends one exact prefix, including its timer and native events.
 mod adaptive;
+mod aperture;
+mod deep;
 mod feed;
+mod follow;
 mod itinerary;
 mod landing;
+mod memory;
 mod pilot;
 mod rank;
 mod refine;
@@ -21,11 +25,13 @@ use wosnext::{
     checker::Checker,
     commands::{Input, Map, Route, Tape},
     course::Course,
+    labfeed::LAST,
+    labmemory::Session,
     simulation::{self, Cmd, Player},
 };
 
 const HOP: usize = 14;
-const ROUNDS: usize = 96;
+const ROUNDS: usize = wosnext::labfeed::ROUNDS;
 const LAUNCH: usize = 200;
 
 // A curved contact can end on a different patch from the one we boarded.
@@ -51,6 +57,14 @@ impl Contact {
         false
     }
 
+    fn remember(&self, chart: &Chart, via: &mut [Option<usize>; 2]) {
+        if let Some(id) = self.exit_patch(chart)
+            && via[1] != Some(id)
+        {
+            *via = [via[1], Some(id)];
+        }
+    }
+
     fn exit_patch(&self, chart: &Chart) -> Option<usize> {
         let ids = self.tail.map(|s| chart.atlas.identify(&s.p, s.normal));
         match endpoint(&ids, false) {
@@ -74,11 +88,8 @@ impl Node {
     // Carry the last two distinct ramp exits into the next generation. Only
     // confirmed contacts count, not graph predictions or visual breadcrumbs.
     fn remember_exit(&mut self, chart: &Chart) {
-        if self.off
-            && let Some(id) = self.contact.exit_patch(chart)
-            && self.via[1] != Some(id)
-        {
-            self.via = [self.via[1], Some(id)];
+        if self.off {
+            self.contact.remember(chart, &mut self.via);
         }
     }
 
@@ -110,6 +121,7 @@ struct Search<'a> {
     cmd: Cmd,
     stats: Stats,
     feed: feed::Feed,
+    frontier: Option<memory::Frontier>,
 }
 
 impl Search<'_> {
@@ -144,12 +156,29 @@ impl Search<'_> {
     // No native fork until departure. Include pre-strafe in the eventual
     // replay but never count it toward the elapsed ticks.
     fn launch(&mut self, yaw: f32, jump_at: usize) -> Result<Option<Node>> {
-        let mut p = self.reset()?;
-        let mut path = Vec::new();
-        let mut vis = feed::Trail::default();
+        self.launch_from(yaw, jump_at, None)
+    }
+
+    fn launch_from(
+        &mut self,
+        yaw: f32,
+        jump_at: usize,
+        previous: Option<&Node>,
+    ) -> Result<Option<Node>> {
+        let (mut p, mut path, mut vis) = match previous {
+            Some(n) => (
+                n.state.restore(&mut self.world.course)?,
+                n.path.clone(),
+                n.vis.extend(),
+            ),
+            None => (self.reset()?, Vec::new(), feed::Trail::default()),
+        };
+        // Only the first pad is untimed. A later approach must retain every
+        // tick, including the walk off the pad, and the native warp count.
+        let initial_warps = previous.map_or(0, |n| n.state.p.teleports);
         let mut ground = 0;
         let mut jumped = false;
-        for _ in 0..LAUNCH {
+        for ticks in 1..=LAUNCH.min(LAST - path.len()) {
             ground += usize::from(p.grounded != 0);
             // A held button auto-hops on landing. Pulse once instead. Never
             // keep a candidate which lands again before leaving the pad.
@@ -158,20 +187,38 @@ impl Search<'_> {
             self.tick(&mut p, input)?;
             self.feed.note(&mut vis, &p, self.stats.steps);
             jumped |= jump && p.grounded == 0;
-            if jumped && p.grounded != 0 && !self.world.course.attempt().running() {
+            let a = self.world.course.attempt();
+            let departed = if let Some(n) = previous {
+                if a.leg() != n.state.attempt.leg() {
+                    break;
+                }
+                !a.stage_waits() && !self.over_pad(p)
+            } else {
+                a.running()
+            };
+            if jumped && p.grounded != 0 && !departed {
                 break;
             }
             path.push(input);
-            if p.teleports != 0 || !matches!(self.finished(false), Ok(false)) {
+            if p.teleports != initial_warps
+                || !matches!(self.finished(previous.is_some()), Ok(false))
+            {
                 break;
             }
-            if self.world.course.attempt().running() {
+            if departed {
+                let elapsed = previous.map_or(0, |n| n.elapsed + ticks as u32);
+                if previous.is_some() {
+                    check(
+                        a.clock() == Some(f64::from(elapsed) * f64::from(self.cmd.dt)),
+                        "handover clock mismatch",
+                    )?;
+                }
                 self.stats.launches += 1;
                 return Ok(Some(Node {
                     vis,
                     state: Snapshot::capture(p, &self.world.course)?,
+                    elapsed,
                     path,
-                    elapsed: 0,
                     contact: Contact::default(),
                     via: [None; 2],
                     off: false,
@@ -182,8 +229,20 @@ impl Search<'_> {
     }
 
     fn branch(&mut self, node: &Node, action: Action) -> Result<Option<Node>> {
+        self.drive(node, |p, i| action.control(p, i))
+    }
+
+    fn drive(
+        &mut self,
+        node: &Node,
+        mut control: impl FnMut(Player, usize) -> Result<Input>,
+    ) -> Result<Option<Node>> {
+        let ticks = HOP.min(LAST.saturating_sub(node.path.len()));
+        if ticks == 0 {
+            return Ok(None);
+        }
         let mut p = node.state.restore(&mut self.world.course)?;
-        let mut path = Vec::with_capacity(node.path.len() + HOP);
+        let mut path = Vec::with_capacity(node.path.len() + ticks);
         path.extend_from_slice(&node.path);
         let mut vis = if self.feed.enabled {
             node.vis.extend()
@@ -191,8 +250,8 @@ impl Search<'_> {
             feed::Trail::default()
         };
         let mut contact = node.contact;
-        for i in 0..HOP {
-            let input = action.control(p, i)?;
+        for i in 0..ticks {
+            let input = control(p, i)?;
             let before = p;
             self.tick(&mut p, input)?;
             let Ok(done) = self.finished(true) else {
@@ -209,7 +268,7 @@ impl Search<'_> {
             self.feed.note(&mut vis, &p, self.stats.steps);
             let elapsed = node.elapsed + i as u32 + 1;
             let off = contact.update(before, Sample::read(p));
-            if done || advanced || off || i + 1 == HOP {
+            if done || advanced || off || i + 1 == ticks {
                 check(
                     self.world.course.attempt().clock()
                         == Some(f64::from(elapsed) * f64::from(self.cmd.dt)),
@@ -235,10 +294,11 @@ impl Search<'_> {
         self.pass(start, width, false)
     }
 
-    fn pass(&mut self, start: Player, width: usize, adaptive: bool) -> Result<Option<Node>> {
-        let mut reserve = adaptive::Reserve::default();
-        let forecast = landing::Forecast::new(&self.world.chart.atlas);
-        let mut headings = vec![heading(start.pos, self.target.0.map(f64::from)), start.yaw];
+    fn headings(&self, start: Player) -> Vec<f32> {
+        let mut headings = vec![
+            heading(start.pos, self.target.point.map(f64::from)),
+            start.yaw,
+        ];
         for policy in [Policy::Approach, Policy::Nearby] {
             for goal in self.world.chart.goals(start, policy) {
                 if !headings.iter().any(|h| angle(*h - goal.yaw).abs() < 0.5) {
@@ -246,6 +306,11 @@ impl Search<'_> {
                 }
             }
         }
+        headings
+    }
+
+    fn pass(&mut self, start: Player, width: usize, adaptive: bool) -> Result<Option<Node>> {
+        let headings = self.headings(start);
         self.feed.width = width;
         self.feed.round = 0;
         let mut beam = Vec::new();
@@ -256,21 +321,41 @@ impl Search<'_> {
                 }
             }
         }
+        self.expand(beam, adaptive, None)
+    }
+
+    fn expand(
+        &mut self,
+        mut beam: Vec<Node>,
+        adaptive: bool,
+        resume: Option<memory::Resume>,
+    ) -> Result<Option<Node>> {
+        let mut reserve = adaptive::Reserve::default();
+        let forecast = landing::Forecast::new(&self.world.chart.atlas);
+        let width = self.feed.width;
         self.publish(&beam, vec![])?;
         let mut best = None;
         for round in 1..=ROUNDS {
             self.feed.round = round;
             let mut next = Vec::new();
             for node in &mut beam {
-                if adaptive {
+                if adaptive || resume.is_some() {
                     node.remember_exit(self.world.chart);
                 }
                 self.stats.exit_forks += usize::from(node.off);
-                for action in pilot::menu(node, self.world.chart, self.target) {
+                let mut actions = pilot::menu(node, self.world.chart, self.target);
+                if let Some(pass) = resume {
+                    pass.vary(&mut actions, round);
+                }
+                for action in actions {
                     let Some(child) = self.branch(node, action)? else {
                         continue;
                     };
+                    if resume.is_some_and(|pass| child.elapsed >= pass.limit) {
+                        continue;
+                    }
                     if child.finished() {
+                        self.remember(&beam, false);
                         return Ok(Some(child));
                     }
                     next.push(child);
@@ -280,20 +365,25 @@ impl Search<'_> {
                 break;
             }
             if self.advance(&beam, &mut next)? {
+                reserve = adaptive::Reserve::default();
                 best = None;
             }
             let candidates = self.feed.candidates(&next);
             let spare = if adaptive { reserve.capacity(round) } else { 0 };
-            if spare == 0 {
+            if spare == 0 && resume.is_none() {
                 beam = rank::keep(next, self.target, width, &forecast);
             } else {
                 let (kept, alternatives, _) =
-                    rank::select(next, self.target, width, &forecast, false, spare);
+                    rank::select(next, self.target, width, &forecast, resume.is_some(), spare);
                 reserve.save(round, alternatives);
                 beam = kept;
             }
             self.publish(&beam, candidates)?;
             self.retain_closest(&beam, &mut best)?;
+            if round == ROUNDS || beam.iter().all(|n| n.path.len() == LAST) {
+                self.remember(&beam, true);
+                break;
+            }
         }
         if adaptive {
             let before = self.stats.steps;
@@ -317,21 +407,23 @@ impl Search<'_> {
                 self.target.distance(beam[index].state.p) < self.target.distance(n.state.p)
             })
         {
-            let n = &beam[index];
-            // Retain an independent snapshot; never consume a beam slot to
-            // keep a partial diagnostic, nor use it as a future checkpoint.
-            let p = n.state.restore(&mut self.world.course)?;
-            *best = Some(Node {
-                state: Snapshot::capture(p, &self.world.course)?,
-                path: n.path.clone(),
-                vis: n.vis.clone(),
-                ..*n
-            });
+            self.remember(beam, false);
+            *best = Some(self.copy_running(&beam[index])?);
         }
         Ok(())
     }
 
-    fn report(&mut self, node: Node) -> Result<()> {
+    fn copy_running(&mut self, n: &Node) -> Result<Node> {
+        let p = n.state.restore(&mut self.world.course)?;
+        Ok(Node {
+            state: Snapshot::capture(p, &self.world.course)?,
+            path: n.path.clone(),
+            vis: n.vis.clone(),
+            ..*n
+        })
+    }
+
+    fn report(&mut self, node: Node, memory: &mut Session) -> Result<()> {
         let map = self.world.map;
         let route = self.world.route;
         let elapsed = node.elapsed;
@@ -367,7 +459,7 @@ impl Search<'_> {
             frames.push(p);
             Ok(())
         };
-        if done && self.bonus.is_none() {
+        let (attempt, inputs) = if done && self.bonus.is_none() {
             // Re-decode, reset and replay every input, not just the last fork.
             let tape = Tape {
                 map,
@@ -376,27 +468,49 @@ impl Search<'_> {
                 inputs: node.path,
                 elapsed_ticks: elapsed,
             };
-            self.world
-                .checker
-                .verify_observed(&Tape::decode(&tape.encode()?)?, |_, _, p, _| observe(*p))?;
+            let mut last = None;
+            self.world.checker.verify_observed(
+                &Tape::decode(&tape.encode()?)?,
+                |i, _, p, course| {
+                    let now = course.attempt();
+                    memory::check_clock(now, i, zero, self.cmd.dt)?;
+                    last = Some(now);
+                    observe(*p)
+                },
+            )?;
+            (last.ok_or("empty replay")?, tape.inputs)
         } else {
             self.replay_local(&node, zero, done, observe)?;
-        }
+            (self.world.course.attempt(), node.path)
+        };
         check(
-            frames.last() == Some(&node.state.p),
-            "final player diverged on replay",
+            attempt.text() == node.state.attempt.text(),
+            "replay progress diverged",
         )?;
+        let terminal = *frames.last().ok_or("empty replay")?;
+        check(terminal == node.state.p, "final player diverged on replay")?;
         check(frames[..=zero] == prefix, "launch diverged on replay")?;
         let flights = audit.finish()?;
         if self.feed.enabled {
-            return self.feed.result(
+            self.feed.result(
                 &node.vis,
                 &frames,
                 zero,
                 launch_jump,
                 done,
                 self.stats.steps,
-            );
+            )?;
+        }
+        memory::record(
+            memory,
+            self.frontier.take(),
+            inputs,
+            zero,
+            attempt,
+            terminal,
+        );
+        if self.feed.enabled {
+            return Ok(());
         }
         println!(
             "Departure sample {zero}; {} accepted takeoff(s) through departure, no re-landing on pad.",
@@ -469,27 +583,52 @@ impl Chart {
         draw: bool,
     ) -> Result<()> {
         let (mut search, start) = Search::open(self, maps, map, route, draw, None)?;
-        let target = search.target;
+        search.solve(start, width, &mut Session::default())
+    }
+}
+
+impl Search<'_> {
+    fn solve(&mut self, start: Player, width: Option<usize>, memory: &mut Session) -> Result<()> {
+        if let Some(node) = self.find(start, width)? {
+            return self.report(node, memory);
+        }
+        let none = "No usable timed line; no verified finish.";
+        check(!self.feed.enabled, none)?;
+        println!("{none}");
+        Ok(())
+    }
+
+    /// The best line of one leg from rest, finished or not.
+    fn find(&mut self, start: Player, width: Option<usize>) -> Result<Option<Node>> {
+        let draw = self.feed.enabled;
+        let map = self.world.map;
+        let route = self.world.route;
+        let target = self.target;
         if !draw {
             println!(
                 "{} {route} from rest; no reference input; aim={:?}",
-                map.name, target.0
+                map.name, target.point
             );
         }
         // Keep explicit widths as reproducible controls. In automatic mode
         // try unused branches before a full restart at the fallback width.
         let mut result: Option<Node> = None;
+        let mut partial_target = target;
         let mut finish: Option<Node> = None;
         let widths = match &width {
             Some(w) => std::slice::from_ref(w),
+            // Preserve competing approach angles through a series of rings
+            // instead of paying for a narrow pass that prunes them early.
+            None if target.passage.is_some() => &[56, 24][..],
             None => &[24, 56][..],
         };
         for &w in widths {
             if !draw {
                 println!("Searching width {w}...");
             }
-            search.feed.thin = width.is_none() && w == 56;
-            if let Some(n) = search.pass(start, w, width.is_none() && w == 24)? {
+            self.target = target;
+            self.feed.thin = w != widths[0];
+            if let Some(n) = self.pass(start, w, width.is_none() && w == 24)? {
                 if n.finished() {
                     if width.is_some() {
                         result = Some(n);
@@ -499,42 +638,51 @@ impl Chart {
                     // fallback. A first-pass failure must still get its full
                     // width-56 attempt even when we recovered a valid finish.
                     if finish.as_ref().is_none_or(|old| n.elapsed < old.elapsed) {
-                        search.checked(&n)?;
-                        if w == 24 && search.stats.resumed != 0 {
-                            search.stats.recovered_ticks = n.elapsed;
+                        self.checked(&n)?;
+                        if w == 24 && self.stats.resumed != 0 {
+                            self.stats.recovered_ticks = n.elapsed;
                         }
                         finish = Some(n);
                     }
-                    if search.stats.resumed == 0 {
+                    if self.stats.resumed == 0 {
                         break;
                     }
                     continue;
                 }
-                if result
-                    .as_ref()
-                    .is_none_or(|old| target.distance(n.state.p) < target.distance(old.state.p))
-                {
+                if result.as_ref().is_none_or(|old| {
+                    let key = |node: &Node| {
+                        (
+                            node.state.attempt.checkpoints(),
+                            -self.target.distance(node.state.p),
+                        )
+                    };
+                    key(&n) > key(old)
+                }) {
+                    partial_target = self.target;
                     result = Some(n);
                 }
             }
         }
+        if finish.is_none() && result.as_ref().is_some_and(|n| !n.finished()) {
+            self.target = partial_target;
+        }
         if let Some(winner) = finish {
-            search.feed.width = winner.vis.width.max(1);
-            search.feed.round = winner.vis.round;
-            let before = search.stats.steps;
-            result = Some(search.refine(winner)?);
-            search.stats.refine_steps = search.stats.steps - before;
+            self.feed.width = winner.vis.width.max(1);
+            self.feed.round = winner.vis.round;
+            let before = self.stats.steps;
+            result = Some(self.refine(winner)?);
+            self.stats.refine_steps = self.stats.steps - before;
         }
         let Stats {
             steps,
             launches,
             exit_forks,
             ..
-        } = search.stats;
+        } = self.stats;
         if !draw {
             println!("launches={launches} exit_forks={exit_forks} search_steps={steps}");
             if width.is_none() {
-                let s = &search.stats;
+                let s = &self.stats;
                 println!(
                     "recovered_forks={} recovery_rounds={} recovery_steps={} recovered_ticks={} peak_width={} peak_corridors={} refinement_trials={} refinement_steps={} ticks_saved={}",
                     s.resumed,
@@ -549,14 +697,7 @@ impl Chart {
                 );
             }
         }
-        if let Some(node) = result {
-            search.report(node)?;
-        } else if draw {
-            return Err("No usable timed line; no verified finish.".into());
-        } else {
-            println!("No usable timed line; no verified finish.");
-        }
-        Ok(())
+        Ok(result)
     }
 }
 

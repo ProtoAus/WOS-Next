@@ -9,6 +9,7 @@ use crate::{
 };
 use std::array::from_fn;
 mod platforms;
+mod probe;
 mod sound;
 #[cfg(test)]
 mod tests;

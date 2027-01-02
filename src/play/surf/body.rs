@@ -84,6 +84,9 @@ pub(super) struct Body(NonNull<c_void>);
 // SAFETY: unique heap allocation with no thread affinity or stored pointers.
 // A prepared map moves from a loading thread to the game, never shared.
 unsafe impl Send for Body {}
+// SAFETY: a shared body is only ever read, as the source of copy() or an arena
+// record. Everything that writes to it takes &mut self.
+unsafe impl Sync for Body {}
 
 impl Body {
     pub fn new() -> Result<Self> {

@@ -9,8 +9,17 @@ pub const GROUND: u8 = 2;
 pub const CUT: u8 = 4;
 pub const JUMP: u8 = 8;
 pub const DUCK: u8 = 16;
-pub const LAST: usize = 1600;
+/// One Quick, or one older Deep pass.
+pub const MAX_STEPS: u32 = 10_000_000;
+/// A planned Deep search with its fallback. Minutes, not a frame budget.
+pub const DEEP_STEPS: u32 = 1_200_000_000;
+pub const ROUNDS: usize = 288;
+// A resumed run can span multiple search windows, including its full approach.
+pub const LAST: usize = ROUNDS * 16 * 4;
 pub const PATHS: usize = 24;
+/// Keep accepting older previews, but send and draw fewer alternatives.
+pub const PREVIEW_PATHS: usize = 8;
+pub const PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(125);
 pub const TAIL: usize = 96;
 const MAGIC: &[u8] = b"@surf8\n";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,10 +110,10 @@ impl Batch {
     }
     pub fn validate(&self) -> Result<()> {
         check(
-            (1..=96).contains(&self.width)
-                && self.round <= 96
-                && self.kept <= 136
-                && self.steps <= 10_000_000,
+            (1..=256).contains(&self.width)
+                && self.round <= ROUNDS as u32
+                && self.kept <= 256
+                && self.steps <= DEEP_STEPS,
             "bad preview counters",
         )?;
         check(
@@ -273,6 +282,20 @@ mod tests {
         assert_eq!(Batch::read_from(&mut r).unwrap().unwrap(), b);
         assert_eq!(Batch::read_from(&mut r).unwrap().unwrap(), b);
         assert!(Batch::read_from(&mut r).unwrap().is_none());
+    }
+    #[test]
+    fn long_line_round_trip_and_limits() {
+        let mut b = example();
+        b.round = ROUNDS as u32;
+        b.lead.resize(LAST, b.lead[1]);
+        let mut wire = Vec::new();
+        b.write_to(&mut wire).unwrap();
+        assert_eq!(Batch::read_from(&mut &wire[..]).unwrap(), Some(b.clone()));
+        b.lead.push(b.lead[0]);
+        assert!(b.validate().is_err());
+        b.lead.pop();
+        b.round += 1;
+        assert!(b.validate().is_err());
     }
     #[test]
     fn invalid_never_reaches_ui() {

@@ -3,9 +3,15 @@
 mod camera;
 mod job;
 mod local;
+mod memory;
+pub(crate) use job::headless;
+use job::{Action, Event};
+pub(crate) use local::study::run as study;
 #[cfg(test)]
 pub(super) use local::test_line;
 pub(crate) use local::{LocalFiles, local_worker};
+pub(crate) use memory::worker;
+use wosnext::labmemory::Mode as SearchMode;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -71,7 +77,8 @@ impl Target {
 
 #[derive(Default)]
 pub struct Finder {
-    // Only the live worker can originate a submission, never a WOS download.
+    // Never post saved runs, continuations or downloads as live finishes.
+    pub(crate) memory_note: &'static str,
     fresh_finish: bool,
     pub(crate) local_guide: bool,
     pub public_replay: bool,
@@ -148,14 +155,37 @@ impl Finder {
     }
     fn update(&mut self, t: f32) -> Result<Option<String>> {
         if let Some(job) = &mut self.job
-            && let Some(frame) = job.poll()?
+            && let Some(event) = job.poll()?
         {
-            self.cursor = (frame.lead.len() - 1) as f32;
-            let mut message = None;
-            if frame.final_line() {
+            self.last = Some(t);
+            return self.event(event, t);
+        }
+        let dt = (t - self.last.replace(t).unwrap_or(t)).clamp(0., 0.1);
+        if let Some(b) = &self.frame
+            && b.final_line()
+            && !self.paused
+        {
+            self.cursor = (self.cursor + dt / 0.015 * self.speed()) % b.lead.len() as f32;
+        }
+        Ok(None)
+    }
+    fn event(&mut self, event: Event, t: f32) -> Result<Option<String>> {
+        match event {
+            Event::Forgotten => {
+                *self = Self::default();
+                Ok(Some(
+                    "Forgot this route's saved line and approaches.".into(),
+                ))
+            }
+            Event::Preview(frame) => {
+                self.cursor = (frame.lead.len() - 1) as f32;
+                self.frame = Some(frame);
+                Ok(None)
+            }
+            Event::Done(frame, report) => {
                 let target = self.target.ok_or("missing route")?;
                 let ticks = frame.lead.len() - frame.zero - 1;
-                message = Some(if frame.phase == Phase::Verified {
+                let mut message = if frame.phase == Phase::Verified {
                     let kind = if self.local_guide {
                         "local replay finish"
                     } else if matches!(target, Target::Bonus(_)) {
@@ -170,27 +200,24 @@ impl Finder {
                     )
                 } else {
                     format!("{}: partial guide only. No finish found.", target.label())
-                });
+                };
                 let (mode, free, local) = (self.camera, self.free, self.local_guide);
                 self.show_line(target, frame);
                 self.local_guide = local;
-                self.fresh_finish = true;
+                self.fresh_finish = report.fresh();
+                self.memory_note = report.storage.label();
+                if !self.memory_note.is_empty() {
+                    message.push_str(&format!(
+                        " {}  Stage {}, CP {}, {} resumed. Stop: {:?}.",
+                        self.memory_note, report.stage, report.gates, report.resumed, report.stop
+                    ));
+                }
                 self.camera = mode;
                 self.free = free;
-            } else {
-                self.frame = Some(frame);
+                self.last = Some(t);
+                Ok(Some(message))
             }
-            self.last = Some(t);
-            return Ok(message);
         }
-        let dt = (t - self.last.replace(t).unwrap_or(t)).clamp(0., 0.1);
-        if let Some(b) = &self.frame
-            && b.final_line()
-            && !self.paused
-        {
-            self.cursor = (self.cursor + dt / 0.015 * self.speed()) % b.lead.len() as f32;
-        }
-        Ok(None)
     }
 }
 impl Game {
@@ -221,6 +248,15 @@ impl Game {
             c.release();
             return Ok(());
         }
+        let (first, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+        let (action, arg) = Action::parse(first)
+            .map_or((Action::Search(SearchMode::Fresh), arg), |a| {
+                (a, rest.trim())
+            });
+        check(
+            action != Action::Forget || !arg.is_empty(),
+            "Specify a route: surfline forget main | N | bN",
+        )?;
         let target = if let Some(course) = &self.course {
             let target = Target::parse(arg, course.staged(), course.attempt().leg())?;
             check(
@@ -230,7 +266,9 @@ impl Game {
             target
         } else {
             check(
-                self.guide_files.is_some() && matches!(arg, "" | "main"),
+                self.guide_files.is_some()
+                    && matches!(arg, "" | "main")
+                    && matches!(action, Action::Search(SearchMode::Off | SearchMode::Fresh)),
                 "No timed route on this map.",
             )?;
             Target::Main
@@ -239,7 +277,9 @@ impl Game {
             !wosnext::SURF_TRIAL,
             "Route search uses standard physics. Restart with ./wosnext --standard --practice.",
         )?;
-        if self.finder.target == Some(target) && self.finder.searching() {
+        if self.finder.target == Some(target)
+            && self.finder.job.as_ref().is_some_and(|j| j.action == action)
+        {
             return Ok(());
         }
         let camera = if self.finder.active() {
@@ -252,13 +292,7 @@ impl Game {
             target: Some(target),
             camera,
             local_guide: self.guide_files.is_some(),
-            job: Some(match self.guide_files {
-                Some(files) => job::Job::local(&c.level, target, files)?,
-                None => job::Job::start(
-                    Map::named(&c.level).ok_or("No search for this map.")?,
-                    target,
-                )?,
-            }),
+            job: Some(job::Job::start(&c.level, target, self.guide_files, action)?),
             ..Finder::default()
         };
         c.release();
@@ -280,7 +314,8 @@ impl Game {
                     None => "Guide hidden.".into(),
                     Some(target) if self.finder.searching() => {
                         format!(
-                            "Searching {} from rest. Open SurfLab for cameras.",
+                            "{} {}. Open SurfLab for cameras.",
+                            self.finder.job.as_ref().unwrap().action.label(),
                             target.label()
                         )
                     }
@@ -324,7 +359,7 @@ impl Game {
         if error {
             c.lab.message(&text);
             self.saves.news(&text, true);
-        } else {
+        } else if self.finder.can_submit() {
             self.offer_tas(c);
         }
     }

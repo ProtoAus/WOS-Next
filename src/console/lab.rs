@@ -30,6 +30,9 @@ pub enum Hit {
     Route(usize),
     Camera(Mode),
     Find,
+    Deep,
+    Load,
+    Resume,
     Watch,
     Practice,
     Hide,
@@ -41,6 +44,7 @@ pub enum Hit {
 pub struct Status {
     pub target: Option<Target>,
     pub searching: bool,
+    pub memory_note: &'static str,
     pub progress: Option<(u32, u32)>,
     pub result: Option<(Phase, usize)>,
     pub submission: Submission,
@@ -143,26 +147,43 @@ impl Layout {
             let half = (w - gap) / 2.;
             visit([x, top, half, button], Watch, "Watch line");
             visit([x + half + gap, top, half, button], Practice, "Practise");
-            visit([x, top + button + gap, half, button], Hide, "Hide guide");
-            if l.status.submission == Submission::Ready {
+            let submit = l.status.submission == Submission::Ready;
+            let n = 1 + usize::from(!l.untimed) + usize::from(submit);
+            let col = (w - (n - 1) as f32 * gap) / n as f32;
+            let rect = |i: usize| [x + i as f32 * (col + gap), top + button + gap, col, button];
+            visit(
+                rect(0),
+                Hide,
+                if col < 110. { "Hide" } else { "Hide guide" },
+            );
+            if !l.untimed {
+                visit(rect(1), Resume, "Resume");
+            }
+            if submit {
                 visit(
-                    [x + half + gap, top + button + gap, half, button],
+                    rect(n - 1),
                     Submit,
-                    "Post to WOS",
+                    if col < 110. { "Post" } else { "Post to WOS" },
                 );
             }
         } else if active && l.status.searching {
             visit([x, top, w, button], Hide, "Cancel search");
+        } else if l.untimed {
+            visit([x, top, w, button], Find, "Find line");
         } else {
+            let col = (w - 3. * gap) / 4.;
             visit(
-                [x, top, w, button],
+                [x, top, col, button],
                 Find,
                 if l.status.searching {
-                    "Replace search"
+                    "Replace"
                 } else {
-                    "Find line"
+                    if col < 100. { "Find" } else { "Find line" }
                 },
             );
+            visit([x + col + gap, top, col, button], Deep, "Deep");
+            visit([x + 2. * (col + gap), top, col, button], Load, "Load");
+            visit([x + 3. * (col + gap), top, col, button], Resume, "Resume");
         }
         if l.routes.len() > self.rows {
             let [x, y, w, h] = self.side;
@@ -220,6 +241,7 @@ impl Lab {
         let status = Status {
             target: f.target,
             searching: f.searching(),
+            memory_note: f.memory_note,
             progress: f
                 .frame
                 .as_ref()
@@ -376,6 +398,9 @@ impl Console {
                         Hit::Watch
                     }
                 }
+                "d" if !l.untimed && !l.status.searching => Hit::Deep,
+                "l" if !l.untimed && !l.status.searching => Hit::Load,
+                "r" if !l.untimed && !l.status.searching => Hit::Resume,
                 "p" if l.current() && l.status.result.is_some() => Hit::Practice,
                 "h" if l.current() => Hit::Hide,
                 _ => match self
@@ -415,6 +440,11 @@ impl Console {
                 format!("surfline camera {}", mode.id())
             }
             Hit::Find => format!("lab_find {} {}", target.token(), l.camera.id()),
+            Hit::Deep => format!("lab_find deep {} {}", target.token(), l.camera.id()),
+            Hit::Load | Hit::Resume => {
+                let act = if hit == Hit::Load { "load" } else { "resume" };
+                format!("lab_find {act} {} {}", target.token(), l.camera.id())
+            }
             Hit::Watch => {
                 self.actions
                     .push_back(format!("surfline camera {}", l.camera.id()));

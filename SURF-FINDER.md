@@ -9,6 +9,17 @@ Choose a camera, then click **Find line** or press **Enter**. Try `surfline 5`
 on Garden for a short example with several ramp transfers. You don't need a
 demo or an online account. Reopen SurfLab to check progress or cancel.
 
+For a longer run, select **Main** and click **Deep** or press **D**. The
+console equivalent is `surfline deep main`. This starts a fresh search, not
+a replay of saved stages. Deep first plans a way through the map, around
+walls and through the checkpoints in order, and then looks for a line along it.
+It uses about half of your processor cores at low priority. Expect one to five
+minutes on most courses and up to twelve on a hard one. Use **H** in SurfLab
+to cancel, or **L** to replay your saved best after the search. Try it on
+`surf_garden`, `surf_demise`, `surf_sandtrap2` or `surf_colin_blaster_69000`.
+**Enter** still uses the quicker search when there isn't already a result on
+screen.
+
 On local maps, SurfLab uses the same collision, triggers, moving platforms and
 timer as your rider. It aims for the next required checkpoint or stage, tries
 different approaches and keeps some fast, high or ramp-riding alternatives.
@@ -36,16 +47,55 @@ being tested; browsing them never posts a run.
   is replayed against the bonus timer, not certified as a recording. An
   **amber partial** line only got partway. No result is posted automatically.
 
+The search runs at lower priority on Linux and Windows. Live previews update
+at most eight times per second and show a sample of the alternatives. The
+final line still replays every tick. On timed local routes the finder can
+retry with different turns and landing estimates.
+
+## Save, load and keep searching
+
+**Find line** starts from scratch. SurfLab automatically keeps a timed result
+and up to eight alternative approaches on this computer. A partial line is
+useful even without a finish. Free play and untimed practice aren't saved. A
+new partial can't replace a finish, and a slower finish can't replace a faster
+one. The guide you see after a search can differ from the saved best.
+
+* **Load** (`L` in the menu) rebuilds the saved line from the original start
+  without searching. **Resume** (`R`) replays saved inputs and explores other
+  decisions, including earlier ramp exits. Repeating it tries different turns.
+  Progress is saved after a complete search, not at every preview. Cancelling
+  an in-progress search doesn't erase the previous save.
+* To change routes, pick a different row first. To start fresh on the same
+  route, hide the current guide and choose **Find line** again. You can also
+  use `surfline load 7`, `surfline resume b4`, `surfline cold main` (no reading
+  or writing saves), or `surfline forget b4` (delete only that route's save).
+* Saved and resumed guides are private practice lines. They don't post, prompt
+  for submission or change player records. No recordings are used as input.
+  Knowledge is specific to that map, timer, route and physics version; there
+  is no trained model active during play.
+
+Saves are in `$XDG_STATE_HOME/wosnext/surflab` (normally
+`~/.local/state/wosnext/surflab`) or `%LOCALAPPDATA%\\wosnext\\surflab` on
+Windows. Set `WOS_SURFLAB_DIR` to an absolute directory to keep a separate
+library. Changed map files or movement rules can make a save unavailable.
+If a file is damaged, forget that route and run a fresh search.
+
 ## Watch or ride
 
 In SurfLab, click a camera or press **C** to cycle views. During playback,
 **F** switches spectator cameras without opening a menu. The result loops,
 with a rider animated from its movement.
 
+When the guide needs to steer into a ramp, it looks along its travel and
+presses left or right instead of looking into the ramp and pressing forward.
+It can still use forward for a run-up or acceleration along its heading.
+Generated guides also smooth small steering corrections in the camera and
+rider animation. Public replays keep their recorded view.
+
 | Camera | What you see |
 |---|---|
 | Chase | Follow the guide from behind (default). |
-| First person | See the guide's actual look direction and eye height, including crouch. The guide model is hidden. |
+| First person | Look along the guide's travel from its eye height, including crouch. The guide model is hidden. |
 | Start | A stationary camera looking along the approach. |
 | Free | Hold right mouse to look around, move with WASD, rise with jump and descend with crouch. |
 | Play | Return to your own rider with the line still visible. |
@@ -97,6 +147,8 @@ Old local `.tas` files are left alone and never imported or uploaded.
 surflab
 surfline menu
 surfline main
+surfline deep main
+surfline load main
 surfline 5
 surfline bonus 2
 surfline camera first

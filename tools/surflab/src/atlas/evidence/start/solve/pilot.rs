@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::{Chart, Node, angle, heading, steering};
+use super::{Chart, Node, angle, aperture::Passage, heading, steering};
 use wosnext::{
     Result, V,
     commands::Input,
-    course::{Course, Zone},
+    course::Course,
     simulation::{Cmd, Player},
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct Target(pub V);
+pub(super) struct Target {
+    pub point: V,
+    pub passage: Option<Passage>,
+    pub checkpoint: bool,
+}
 impl Target {
     pub fn from_map(
         chart: &Chart,
         course: &Course,
         (track, stage): (usize, usize),
+        checkpoints: usize,
         p: Player,
     ) -> Result<Self> {
         let mut candidates = Vec::new();
@@ -28,21 +33,27 @@ impl Target {
                 }
             }
         } else {
-            // Each track's start precedes all its other rings, including
-            // alternate end polygons. A stage boundary isn't a new track.
-            let mut current = 0;
-            course.outlines(|kind, bonus, xy, z| {
-                if bonus && matches!(kind, Zone::Start) {
-                    current += 1;
-                }
-                if current == track && matches!(kind, Zone::End) && !xy.is_empty() {
-                    let avg = |i: usize| xy.iter().map(|p| p[i]).sum::<f32>() / xy.len() as f32;
-                    candidates.push((false, [avg(0), avg(1), z[0] + 32.]));
-                }
-            });
+            // Stages, ordered checkpoints, then finish. Never aim directly at
+            // the end across the map while the clock still needs a split.
+            let goals = course.guide_targets(track);
+            let i = stage - 1 + checkpoints;
+            return goals
+                .get(i)
+                .into_iter()
+                .flatten()
+                .copied()
+                .map(|point| Self {
+                    point,
+                    passage: None,
+                    checkpoint: i + 1 < goals.len(),
+                })
+                .min_by(|a, b| a.distance(p).total_cmp(&b.distance(p)))
+                .ok_or_else(|| "no estimated goal for this track".into());
         }
         let score = |v: V| {
-            Self(v).distance(p) / (1. + angle(heading(p.pos, v.map(f64::from)) - p.yaw).abs() / 90.)
+            let [x, y, z] = std::array::from_fn(|i| v[i] - p.pos[i]);
+            (x * x + y * y + z * z).sqrt()
+                / (1. + angle(heading(p.pos, v.map(f64::from)) - p.yaw).abs() / 90.)
         };
         candidates
             .into_iter()
@@ -51,7 +62,17 @@ impl Target {
                     .cmp(priority_b)
                     .then_with(|| score(*a).total_cmp(&score(*b)))
             })
-            .map(|(_, v)| Self(v))
+            .map(|(door, v)| {
+                let passage = course
+                    .restart_target(track, stage)
+                    .filter(|_| door)
+                    .and_then(|name| Passage::detect(chart, name, p.pos, v));
+                Self {
+                    point: v,
+                    passage,
+                    checkpoint: false,
+                }
+            })
             .ok_or_else(|| "no estimated gate for this stage".into())
     }
     pub fn distance(self, p: Player) -> f32 {
@@ -59,13 +80,14 @@ impl Target {
         (x * x + y * y + z * z).sqrt()
     }
     pub fn delta(self, p: Player) -> V {
-        std::array::from_fn(|i| self.0[i] - p.pos[i])
+        std::array::from_fn(|i| self.point[i] - p.pos[i])
     }
 }
 
 pub(super) enum Action {
     Aim(V),
     Turn(f32, usize),
+    Carve(f32, usize),
     Coast,
     Jump,
 }
@@ -75,6 +97,14 @@ impl Action {
         match *self {
             Self::Aim(v) => steering(p, heading(p.pos, v.map(f64::from)), false, false),
             Self::Jump => steering(p, yaw, true, false),
+            Self::Carve(deg, ticks) if i < ticks => wosnext::labsteer::drive(
+                p,
+                angle(yaw + deg),
+                Cmd {
+                    forward: 450.,
+                    ..Cmd::default()
+                },
+            ),
             Self::Turn(side, ticks) if i < ticks => steering(p, yaw + side * 90., false, false),
             _ => Input::capture([0., yaw], &Cmd::default()),
         }
@@ -83,7 +113,19 @@ impl Action {
 
 pub(super) fn menu(n: &Node, chart: &Chart, target: Target) -> Vec<Action> {
     let p = n.state.p;
-    let mut actions = vec![Action::Aim(target.0), Action::Coast];
+    let mut actions = vec![Action::Aim(target.point), Action::Coast];
+    if let Some(passage) = target.passage {
+        actions.push(Action::Aim(passage.aim(p)));
+    }
+    // A slightly obtuse wish trades some speed for a sharper carve. On
+    // narrow takeoffs a pure perpendicular turn often cannot generate lift.
+    if p.boarding != 0 && (target.passage.is_some() || target.checkpoint) {
+        for sign in [-1., 1.] {
+            for hold in [3, 6, 10] {
+                actions.push(Action::Carve(sign * 96., hold));
+            }
+        }
+    }
     if p.grounded != 0 {
         actions.push(Action::Jump);
     }

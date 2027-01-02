@@ -15,6 +15,7 @@ use std::{num::NonZeroUsize, path::Path};
 use wosnext::{
     Result,
     commands::{Map, Route},
+    labmemory::{Session, Stop},
 };
 
 #[derive(Debug, PartialEq)]
@@ -44,15 +45,16 @@ fn selection(map: &Map, token: &str) -> Result<Selection> {
     Ok(Selection::Route(route))
 }
 
-pub(crate) fn run(maps: &Path, name: &str, token: &str) -> Result<()> {
+pub(crate) fn run(maps: &Path, name: &str, token: &str, memory: &mut Session) -> Result<()> {
+    memory.output.clear();
+    memory.resumed = 0;
+    memory.stop = Stop::Unknown;
     let map = Map::named(name).ok_or("unknown practice course")?;
-    let selection = selection(map, token)?;
-    let chart = atlas::Chart::prepare(maps, map, false)?;
-    match selection {
-        Selection::Route(Route::MAIN) if map.stages > 1 => chart.solve_itinerary(maps, map, None),
-        Selection::Route(route) => chart.solve(maps, map, route, None, true),
-        Selection::Bonus(track) => chart.solve_itinerary(maps, map, Some(track)),
-    }
+    let (route, bonus) = match selection(map, token)? {
+        Selection::Route(route) => (route, None),
+        Selection::Bonus(track) => (Route::MAIN, Some(track)),
+    };
+    atlas::Chart::prepare(maps, map, false)?.solve_worker(maps, map, route, bonus, memory)
 }
 
 #[cfg(test)]

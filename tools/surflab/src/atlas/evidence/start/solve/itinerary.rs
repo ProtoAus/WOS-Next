@@ -38,24 +38,6 @@ pub(super) fn restart_bonus(world: &mut TrialWorld<'_>, track: NonZeroUsize) -> 
     Ok(p)
 }
 
-impl Chart {
-    // Only the desktop worker takes these selections. A single pass shares
-    // the same round and tick budget across all the stages of a full run.
-    #[allow(dead_code)]
-    pub(crate) fn solve_itinerary(
-        &self,
-        maps: &Path,
-        map: &'static Map,
-        bonus: Option<NonZeroUsize>,
-    ) -> Result<()> {
-        let (mut search, start) = Search::open(self, maps, map, Route::MAIN, true, bonus)?;
-        let node = search
-            .run(start, 56)?
-            .ok_or("No usable timed line; no verified finish.")?;
-        search.report(node)
-    }
-}
-
 impl<'a> Search<'a> {
     pub(super) fn open(
         chart: &'a Chart,
@@ -78,7 +60,7 @@ impl<'a> Search<'a> {
             world.checker.start_pose(route)?
         };
         let track = bonus.map_or(0, NonZeroUsize::get);
-        let target = Target::from_map(chart, &world.course, (track, route.start()), start)?;
+        let target = Target::from_map(chart, &world.course, (track, route.start()), 0, start)?;
         let mut cmd = Cmd::native_defaults();
         cmd.maxvelocity = world.course.max_velocity();
         let search = Search {
@@ -88,6 +70,7 @@ impl<'a> Search<'a> {
             cmd,
             stats: Stats::default(),
             feed: feed::Feed::new(draw),
+            frontier: None,
         };
         Ok((search, start))
     }
@@ -115,11 +98,14 @@ impl<'a> Search<'a> {
     // The beam shares an aim point. Only change it once a real timer split
     // was reached, retaining the exact prefixes that made that crossing.
     pub(super) fn advance(&mut self, beam: &[Node], next: &mut Vec<Node>) -> Result<bool> {
-        let current = beam[0].state.attempt.leg();
-        if let Some(n) = next.iter().find(|n| n.state.attempt.leg() != current) {
-            let leg = n.state.attempt.leg();
-            self.target = Target::from_map(self.world.chart, &self.world.course, leg, n.state.p)?;
-            next.retain(|n| n.state.attempt.leg() == leg);
+        let progress = |n: &Node| (n.state.attempt.leg(), n.state.attempt.checkpoints());
+        if let Some(n) = next.iter().max_by_key(|n| progress(n))
+            && progress(n) != progress(&beam[0])
+        {
+            let (leg, gates) = progress(n);
+            self.target =
+                Target::from_map(self.world.chart, &self.world.course, leg, gates, n.state.p)?;
+            next.retain(|n| progress(n) == (leg, gates));
             return Ok(true);
         }
         Ok(false)
@@ -134,28 +120,43 @@ impl<'a> Search<'a> {
         done: bool,
         mut observe: impl FnMut(Player) -> Result<()>,
     ) -> Result<()> {
+        self.replay_commands(&node.path, zero, done, |_, _, _, p| observe(p))?;
+        Ok(())
+    }
+
+    pub(super) fn replay_commands(
+        &mut self,
+        inputs: &[super::Input],
+        zero: usize,
+        done: bool,
+        mut observe: impl FnMut(&Self, usize, Player, Player) -> Result<()>,
+    ) -> Result<Player> {
+        check(
+            zero < super::LAUNCH && zero < inputs.len() && inputs.len() <= super::LAST,
+            "invalid timed line length",
+        )?;
         let mut p = self.reset()?;
-        for (i, &input) in node.path.iter().enumerate() {
+        for (i, &input) in inputs.iter().enumerate() {
             check(!input.restarts(), "unexpected restart")?;
-            let was = self.world.course.attempt().running();
+            let was = self.world.course.attempt();
+            let before = p;
             self.tick(&mut p, input)?;
+            let finished = self.finished(was.running())?;
             check(
-                self.finished(was)? == (done && i + 1 == node.path.len()),
+                finished == (done && i + 1 == inputs.len()),
                 "unexpected finish boundary",
             )?;
-            let clock = i
-                .checked_sub(zero)
-                .map(|t| t as f64 * f64::from(self.cmd.dt));
+            let now = self.world.course.attempt();
             check(
-                self.world.course.attempt().clock() == clock,
-                "replay clock diverged",
+                p.teleports == before.teleports
+                    || finished
+                    || (was.running() && now.leg() != was.leg()),
+                "unexpected replay warp",
             )?;
-            observe(p)?;
+            super::memory::check_clock(now, i, zero, self.cmd.dt)?;
+            observe(self, i, before, p)?;
         }
-        check(
-            self.world.course.attempt().text() == node.state.attempt.text(),
-            "replay progress diverged",
-        )
+        Ok(p)
     }
 }
 
@@ -184,7 +185,7 @@ mod tests {
         let mut goals = Vec::new();
         for track in 0..=3 {
             let (mut search, start) = open(track)?;
-            let first_goal = search.target.0;
+            let first_goal = search.target.point;
             assert!(!goals.contains(&first_goal));
             goals.push(first_goal);
             let width = if track == 0 { 24 } else { 1 };
@@ -193,7 +194,7 @@ mod tests {
             assert_eq!(actual, track);
             if track == 0 {
                 assert!(stage > 1 && node.state.p.teleports > 0);
-                assert_ne!(search.target.0, first_goal);
+                assert_ne!(search.target.point, first_goal);
             } else {
                 assert_eq!(stage, 1);
             }

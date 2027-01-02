@@ -159,11 +159,19 @@ fn run() -> Result<()> {
     if let [option, name, stage] = args.as_slice()
         && option == "--surf-worker"
     {
-        return labworker::run(std::path::Path::new("."), name, stage);
+        return play::finder::worker(|memory| {
+            labworker::run(std::path::Path::new("."), name, stage, memory)
+        });
     }
     paths::init(&mut args)?;
+    if args.first().is_some_and(|s| s == "--surf-study") {
+        return play::finder::study(&args);
+    }
     if args.first().is_some_and(|s| s == "--surf-local-worker") {
-        return play::finder::local_worker(&args);
+        return play::finder::worker(|memory| play::finder::local_worker(&args, memory));
+    }
+    if args.first().is_some_and(|s| s == "--surf-search") {
+        return play::finder::headless(&args);
     }
     #[cfg(all(feature = "rooms", feature = "menu-web"))]
     let launched = args.clone();

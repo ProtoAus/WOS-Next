@@ -183,7 +183,7 @@ fn description(k: &str) -> &'static str {
         "sl_goto" => "Select and load save <n>.",
         "surflab" => "Open SurfLab: search routes and watch or practise a line.",
         "surfline" => {
-            "SurfLab: surfline menu | main | N | bonus N | camera first/chase/start/free/player | pause | slow | replay | submit | off."
+            "SurfLab: surfline menu | [find/deep/load/resume/cold/forget] main|N|bN | camera first/chase/start/free/player | pause | slow | replay | submit | off."
         }
         "sl_next" | "sl_prev" | "sl_first" | "sl_last" => "Select another save and go there.",
         "sl_del" => "Remove the selected save, or save <n>.",
