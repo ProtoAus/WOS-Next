@@ -348,7 +348,7 @@ impl Surf {
         name
     }
     /// Somebody was here for a tick: the map may call them something now.
-    #[cfg(local_replay_only)]
+    #[cfg(any(local_replay_only, test))]
     pub(super) fn seen(&mut self, mut p: Player, dt: f32) {
         let height = if p.ducked == 0 { STAND } else { DUCK };
         let c = Cmd {
