@@ -195,7 +195,7 @@ impl Ui {
                 16. * s,
                 DIM,
                 if cfg!(feature = "rooms") {
-                    "Connect to a tournament directory to play."
+                    "Tournaments need the lobby server. Press F6 to connect."
                 } else {
                     "Planned for a future update."
                 },
@@ -237,8 +237,8 @@ impl Ui {
             warn
         } else if let Some(hint) = download.as_deref() {
             hint
-        } else if b.status == Connection::Disconnected {
-            "F6  Reconnect     F10  Quit"
+        } else if b.cut_off() {
+            "F6  Reconnect     F10  Quit     Maps, Story Mode and Events work without the lobby"
         } else if b.missions() && b.story.standings {
             "Enter  View rider     Up / Down  Scroll     Tab  Missions     Esc  Back"
         } else if b.missions() {
@@ -876,7 +876,7 @@ impl Ui {
             "Resume".into()
         } else if !m.installed {
             "Not installed".into()
-        } else if b.status == Connection::Unavailable {
+        } else if b.status != Connection::Online {
             "Play solo".into()
         } else if let Some(p) = &b.target {
             format!("Join {p}")
@@ -887,7 +887,7 @@ impl Ui {
         } else {
             "Play online".into()
         };
-        if b.status == Connection::Disconnected {
+        if b.cut_off() {
             self.menu_chip(b, Hit::Retry, l.play, &title, true);
         } else if let Some(download) = b.download_button(c.invited()) {
             self.menu_chip(b, Hit::Load, l.play, &download, true);

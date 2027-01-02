@@ -11,6 +11,7 @@ mod history;
 mod history_tests;
 pub(crate) mod local_job;
 pub(crate) mod local_tape;
+pub mod medals;
 pub mod record;
 pub mod saves;
 pub mod tas;

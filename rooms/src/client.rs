@@ -273,8 +273,12 @@ impl Mail {
 // can appear on the HUD when admission fails.
 type Event = std::result::Result<Message, &'static str>;
 
-const NO_REPLY: &str = "No reply - check relay and UDP";
+const NO_REPLY: &str = "The lobby server does not answer";
 const STILL_HERE: &str = "Waiting for your last session to close";
+const REMOVED: &str = "Removed from room";
+const FULL: &str = "The lobby is full";
+const VERSION: &str = "This version of the game is too old or too new for the lobby";
+const REFUSED: &str = "The lobby is full or needs another version of the game";
 
 /// One anonymous session per selected directory. Reuse only for reconnects.
 /// The handle is generated on the worker; it never goes in a shared profile.
@@ -415,7 +419,13 @@ impl Client {
     /// Only retry transient loss. A rejected or misconfigured invitation and
     /// an explicit removal require user action, not a background reconnect loop.
     pub fn retryable(&self) -> bool {
-        self.status == Status::Offline && matches!(self.problem, None | Some(NO_REPLY | STILL_HERE))
+        self.status == Status::Offline
+            && matches!(self.problem, None | Some(NO_REPLY | STILL_HERE | FULL))
+    }
+    /// Not let in, for a reason an older relay does not tell. It can be a full
+    /// lobby or a ticket that ran out, so it is worth a patient retry.
+    pub fn refused(&self) -> bool {
+        self.status == Status::Offline && self.problem == Some(REFUSED)
     }
     pub fn latency(&self) -> Option<Duration> {
         self.mail.try_lock().ok()?.latency
@@ -817,45 +827,90 @@ async fn network(
         .as_ref()
         .and_then(|s| s.1.hello(&dir.join("server.der")));
     let Ok((ep, addr, key, protocol)) = invitation(dir, scope, session.as_ref()) else {
-        Mail::post(&mail, Err("Check invitation, scope and ticket permissions")).await;
+        Mail::post(
+            &mail,
+            Err("The online profile of this game is damaged. Download the game again"),
+        )
+        .await;
         return Ok(());
     };
     let name = match scope {
         Scope::Local => "localhost".to_string(),
         Scope::Lan | Scope::Internet => addr.ip().to_string(),
     };
-    let joining = timeout(Duration::from_secs(5), async {
-        let conn = ep.connect(addr, &name)?.await?;
-        let hello = async {
-            let (mut tx, mut rx) = conn.open_bi().await?;
-            tx.write_all(protocol).await?;
-            tx.write_all(&revision).await?;
-            tx.write_all(&key).await?;
-            let welcome = Message::read(&mut rx).await?;
-            Result::Ok((tx, rx, welcome))
-        };
-        let (tx, rx, welcome) = match hello.await {
-            Ok(session) => session,
-            Err(_) if closed_with(&conn, super::STILL_HERE) => return Err(STILL_HERE.into()),
-            Err(e) => return Err(e),
-        };
-        if welcome.0 != WELCOME {
-            return Err("not admitted".into());
+    let moved = {
+        // Not on this runtime: a dead name server must not hold up the exit.
+        let (found, answer) = tokio::sync::oneshot::channel();
+        let dir = dir.to_owned();
+        thread::spawn(move || found.send(scope.moved(&dir, addr)));
+        tokio::select! {
+            _ = &mut stop => return Ok(()),
+            a = timeout(Duration::from_secs(2), answer) => a.ok().and_then(|a| a.ok()).flatten(),
         }
-        let id = welcome.1;
-        Mail::post(&mail, Ok(welcome)).await;
-        Result::Ok((conn, tx, rx, id))
-    });
+    };
+    let join = |to: SocketAddr| {
+        let (ep, name, mail) = (&ep, &name, &mail);
+        async move {
+            // The name stays the one in the pinned certificate.
+            let conn = ep.connect(to, name)?.await?;
+            let hello = async {
+                let (mut tx, mut rx) = conn.open_bi().await?;
+                tx.write_all(protocol).await?;
+                tx.write_all(&revision).await?;
+                tx.write_all(&key).await?;
+                let welcome = Message::read(&mut rx).await?;
+                Result::Ok((tx, rx, welcome))
+            };
+            let (tx, rx, welcome) = match hello.await {
+                Ok(session) => session,
+                Err(e) => {
+                    for (code, why) in [
+                        (1, REMOVED),
+                        (super::STILL_HERE, STILL_HERE),
+                        (super::FULL, FULL),
+                        (super::VERSION, VERSION),
+                        // What relays before these codes said to all three.
+                        (0, REFUSED),
+                    ] {
+                        if closed_with(&conn, code) {
+                            return Err(why.into());
+                        }
+                    }
+                    return Err(e);
+                }
+            };
+            if welcome.0 != WELCOME {
+                return Err("not admitted".into());
+            }
+            let id = welcome.1;
+            Mail::post(mail, Ok(welcome)).await;
+            Result::Ok((conn, tx, rx, id))
+        }
+    };
+    let joining = async {
+        if let Some(to) = moved
+            && let Ok(Ok(session)) = timeout(Duration::from_secs(5), join(to)).await
+        {
+            return Ok(session);
+        }
+        match timeout(Duration::from_secs(5), join(addr)).await {
+            Ok(Ok(session)) => Ok(session),
+            Err(_) => Err(NO_REPLY),
+            Ok(Err(e)) => Err(match e.downcast_ref::<quinn::ConnectionError>() {
+                Some(quinn::ConnectionError::TimedOut | quinn::ConnectionError::Reset) => NO_REPLY,
+                _ => [REMOVED, STILL_HERE, FULL, VERSION]
+                    .into_iter()
+                    .find(|why| e.to_string() == *why)
+                    .unwrap_or(REFUSED),
+            }),
+        }
+    };
     let (conn, tx, rx, id) = tokio::select! {
         _ = &mut stop => return Ok(()),
         result = joining => match result {
-            Ok(Ok(session)) => session,
-            failure => {
-                Mail::post(&mail, Err(match failure {
-                    Err(_) => NO_REPLY,
-                    Ok(Err(e)) if e.to_string() == STILL_HERE => STILL_HERE,
-                    _ => "Cannot join - check invitation, room size and version",
-                })).await;
+            Ok(session) => session,
+            Err(why) => {
+                Mail::post(&mail, Err(why)).await;
                 return Ok(());
             }
         },
@@ -872,7 +927,7 @@ async fn network(
         never = optional_stream(ranks::stream(&conn, &mail, racer, opened)), if directory => never,
     };
     if closed_with(&conn, 1) {
-        Mail::post(&mail, Err("Removed from room")).await;
+        Mail::post(&mail, Err(REMOVED)).await;
     }
     conn.close(0u32.into(), b"left");
     let _ = timeout(Duration::from_millis(250), ep.wait_idle()).await;

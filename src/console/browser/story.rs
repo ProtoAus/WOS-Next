@@ -4,8 +4,8 @@ mod public;
 #[cfg(test)]
 pub(super) mod tests;
 
-use super::{Browser, Connection, Hit, Map, Rect, inside, part, row};
-use crate::play::{board::in_window, record::now};
+use super::{Browser, Hit, Map, Rect, inside, part, row};
+use crate::play::{board::in_window, medals, record::now};
 pub use public::Public;
 #[cfg(feature = "menu-web")]
 pub(crate) use public::{Placement, Request, Snapshot};
@@ -65,8 +65,51 @@ pub struct Book {
     pub leaders: Vec<Leader>,
     pub player: String,
     pub rank: Option<usize>,
+    /// The published medals before the own times were added.
+    pub published: Option<Published>,
+}
+pub struct Published {
+    trophies: usize,
+    locked: Vec<bool>,
+    medals: Vec<(usize, bool)>,
 }
 impl Book {
+    /// Adds what the times on this computer are worth. The same times twice
+    /// change nothing, and nothing published is ever taken away.
+    fn add_own(&mut self, best: &medals::Best) {
+        let levels = || self.chapters.iter().flat_map(|c| &c.levels);
+        let was = self.published.get_or_insert_with(|| Published {
+            trophies: self.trophies,
+            locked: self.chapters.iter().map(|c| c.locked).collect(),
+            medals: levels().map(|m| (m.earned, m.finished)).collect(),
+        });
+        self.trophies = was.trophies;
+        let mut published = was.medals.iter();
+        for m in self.chapters.iter_mut().flat_map(|c| &mut c.levels) {
+            (m.earned, m.finished) = *published.next().unwrap();
+            // A dated event asks when it was, a special rule asks how.
+            let Some(time) = best
+                .get(&(m.map.clone(), m.track))
+                .filter(|_| m.timed && !m.fog && m.window.is_none())
+            else {
+                continue;
+            };
+            m.finished = true;
+            let goals = m.goals.iter().filter(|g| g.live);
+            let own = goals
+                .filter(|g| medals::reached(&g.text, *time))
+                .map(|g| g.points)
+                .max()
+                .unwrap_or(0);
+            self.trophies += own.saturating_sub(m.earned);
+            m.earned = m.earned.max(own);
+        }
+        let mut open = true;
+        for (i, (c, locked)) in self.chapters.iter_mut().zip(&was.locked).enumerate() {
+            open &= i == 0 || c.bar <= self.trophies;
+            c.locked = *locked && !open;
+        }
+    }
     pub fn current(&self) -> Option<&Chapter> {
         self.chapters.get(self.chapter)
     }
@@ -93,6 +136,7 @@ pub struct Story {
     pub at: u64,
     clock: Instant,
     pub pending: Option<(String, usize)>,
+    own: medals::Shelf,
 }
 impl Story {
     pub(super) fn new() -> Self {
@@ -104,10 +148,39 @@ impl Story {
             at: now(),
             clock: Instant::now(),
             pending: None,
+            own: Default::default(),
         }
     }
     pub(crate) fn refresh(&mut self) {
         self.public.refresh();
+    }
+    /// Medals of the own times. True when something looks different now.
+    pub(super) fn own_medals(&mut self, now: Instant) -> bool {
+        // Somebody else's page shows what that rider has.
+        if self.public.visiting() {
+            return false;
+        }
+        let books = &self.public.books;
+        let changed = self.own.frame(now, || {
+            let levels = books.iter().flat_map(|b| &b.chapters);
+            let mut maps = levels
+                .flat_map(|c| &c.levels)
+                .filter(|m| m.timed && !m.map.is_empty())
+                .map(|m| m.map.clone())
+                .collect::<Vec<_>>();
+            maps.sort_unstable();
+            maps.dedup();
+            maps
+        });
+        let mut any = changed;
+        for book in &mut self.public.books {
+            // A newly published page does not know them yet.
+            if !book.chapters.is_empty() && (changed || book.published.is_none()) {
+                book.add_own(&self.own.best);
+                any = true;
+            }
+        }
+        any
     }
 }
 
@@ -259,11 +332,7 @@ impl Browser {
             }
         }
         if !self.story.standings && book.mission().is_some() && has(self.mission_button()) {
-            return if self.status == Connection::Disconnected {
-                Hit::Retry
-            } else {
-                Hit::Load
-            };
+            return Hit::Load;
         }
         for i in 0..l.rows {
             if !has(row(l.list, i, l.rows)) {
@@ -307,11 +376,7 @@ impl Browser {
                     return self.act(Hit::Mission(Action::Leader(self.story.leader_first)), 0);
                 }
                 if self.book().mission().is_some() {
-                    return if self.status == Connection::Disconnected {
-                        Hit::Retry
-                    } else {
-                        Hit::Load
-                    };
+                    return Hit::Load;
                 }
             }
             _ => (),

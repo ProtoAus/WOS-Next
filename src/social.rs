@@ -181,6 +181,8 @@ pub struct Room {
     hidden: bool,
     epoch: u64,
     notice: Option<(Instant, &'static str)>,
+    /// It was connected once.
+    met: bool,
     directory: Option<Directory>,
     /// A tournament keeps a place for this player.
     place: seat::Place,
@@ -226,6 +228,7 @@ impl Room {
             hidden: false,
             epoch: 0,
             notice: None,
+            met: false,
             place: Default::default(),
         }
     }
@@ -245,7 +248,6 @@ impl Room {
     fn connect(&mut self, now: Instant) {
         self.closing = None;
         self.join_requested = false;
-        self.notice = None;
         self.retry_at = now + Duration::from_secs(1);
         self.backoff.due = None;
         self.client = if self.directory.is_some() {
@@ -304,6 +306,14 @@ impl Room {
             .as_ref()
             .is_some_and(|c| c.status() == Status::Online)
     }
+    /// Nobody answered so far, at least once.
+    pub fn failed(&self) -> bool {
+        !self.connected() && self.backoff.failures > 0
+            || self
+                .client
+                .as_ref()
+                .is_some_and(|c| c.status() == Status::Offline)
+    }
     pub fn enter(&mut self, name: &str, build: [u8; 32]) {
         if let Some(directory) = &mut self.directory {
             directory.enter(name, build);
@@ -349,7 +359,9 @@ impl Room {
         if self.backoff.due.is_some_and(|deadline| now >= deadline) {
             let backoff = std::mem::take(&mut self.backoff);
             let refused = self.client.as_ref().is_some_and(|c| !c.retryable());
+            let notice = self.notice;
             self.leave();
+            self.notice = notice;
             self.backoff.failures = backoff.failures;
             self.join_requested = true;
             // A linked ticket can have run out in the meantime. Get a new one.
@@ -484,6 +496,10 @@ impl Room {
         }
         if self.directory.is_some() {
             if client.status() == Status::Online {
+                if self.backoff.failures > 0 && self.met {
+                    self.notice = Some((now, "Back in the lobby"));
+                }
+                self.met = true;
                 self.backoff = Backoff::default();
                 if let Some(r) = self.racer.as_mut().filter(|_| client.standings().is_some()) {
                     r.keep();
@@ -501,11 +517,22 @@ impl Room {
                         .update(cup, &self.invitation, guest.then_some(&self.guest), now);
                 }
             } else if self.backoff.due.is_none()
-                && (client.retryable() || self.place.worth_retrying(client.problem(), now))
+                && (client.retryable()
+                    || client.refused()
+                    || self.place.worth_retrying(client.problem(), now))
             {
+                if self.backoff.failures == 0 && self.met {
+                    self.notice = Some((now, "Lobby connection lost. Surf on, reconnecting..."));
+                }
                 self.backoff.failed(now);
                 if let Some(browser) = c.browser.as_mut() {
-                    browser.note = "Connection lost. Retrying automatically.  F6  Retry now".into();
+                    let why = match client.problem() {
+                        Some(why) if client.refused() => why,
+                        Some(why) if why.contains("full") => why,
+                        _ if self.met => "Connection lost",
+                        _ => "The lobby server does not answer",
+                    };
+                    browser.note = format!("{why}. Retrying automatically.  F6  Retry now");
                 }
             }
         }

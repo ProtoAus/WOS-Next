@@ -676,7 +676,9 @@ fn run() -> Result<()> {
         }
         browser.enable_menu_cache(!has("--factory"));
         browser.story.allow_public = cfg!(feature = "menu-web") && !has("--offline");
+        // Without the helper the panel could only say that it is missing.
         browser.account.enabled = cfg!(unix)
+            && std::path::Path::new("./sender").is_file()
             && !has("--offline")
             && !has("--factory")
             && !has("--frames")
@@ -913,7 +915,11 @@ fn run() -> Result<()> {
     let mut pace = pace::Pace::default();
     let mut waited = Duration::ZERO;
     let mut sender = sender::Sender::open(allow_tas && !has("--exec"), &mut c);
-    if sender.available() {
+    let mut told = playing && !capture && !has("--factory") && borrowed(&scene, &mut g);
+    // The best of each route keeps its inputs, sender or not. A time alone can
+    // never be checked later, and so never get on a board. It stays here.
+    let taping = playing && !capture && !recording_requested && !has("--factory") && !has("--exec");
+    if taping {
         g.enable_submissions(&level, local_id, zone_id);
     }
     // A run with a time was saved that the sender does not know of.
@@ -990,7 +996,9 @@ fn run() -> Result<()> {
         let frame = input.frame(video::ticks_ns(), &mut c, &mut g, measured, |g, c| {
             #[cfg(feature = "rooms")]
             if cup.frozen()
-                || directory && !cup.holding() && room.as_ref().is_none_or(|r| !r.connected())
+                // Only an arena is moved by the server. Everything else goes on
+                // without it, and a race as well.
+                || arena.is_some() && room.as_ref().is_none_or(|r| !r.connected())
             {
                 return true;
             }
@@ -1054,7 +1062,8 @@ fn run() -> Result<()> {
             }
             if directory
                 && !g.quit
-                && room.connected()
+                // The map of the command line waits for the first answer only.
+                && (room.connected() || room.failed())
                 && c.picker.launch
                 && c.front_browser().is_some()
                 && let Some(next) = c.browser.as_mut().and_then(|b| b.start_map.take())
@@ -1062,7 +1071,7 @@ fn run() -> Result<()> {
                 g.change = Some(next);
                 g.quit = true;
             }
-            if directory && !room.connected() && !cup.holding() && !c.captured() && !g.quit {
+            if arena.is_some() && !room.connected() && !c.captured() && !g.quit {
                 c.show_browser();
             }
         } else {
@@ -1090,15 +1099,27 @@ fn run() -> Result<()> {
                 break;
             }
             let Some(next) = g.change.take() else { break };
+            // An arena, somebody's lobby and a kept tournament place need the
+            // server. An own map does not.
             #[cfg(feature = "rooms")]
-            if directory && room.as_ref().is_none_or(|r| !r.connected()) {
+            if directory
+                && room.as_ref().is_none_or(|r| !r.connected())
+                && (cup.holding()
+                    || c.browser
+                        .as_ref()
+                        .is_some_and(|b| b.arena_join.is_some() || b.pending_join.is_some()))
+            {
                 if let Some(b) = c.browser.as_mut() {
                     b.story.pending = None;
                     b.arena_join = None;
                     b.pending_join = None;
                 }
                 g.quit = false;
-                c.load_failed("No online lobby. Press F6 to reconnect before loading.");
+                c.load_failed(if cup.holding() {
+                    "Your tournament place is kept. Reconnecting. F6 tries again now."
+                } else {
+                    "The lobby server does not answer. F6 tries again. Your own maps still work."
+                });
                 continue;
             }
             let switching = Instant::now();
@@ -1146,6 +1167,10 @@ fn run() -> Result<()> {
                 #[cfg(feature = "rooms")]
                 |build| {
                     let room = room.as_mut().ok_or("Lobby disconnected")?;
+                    // Alone: whoever is there hears of it with the next connection.
+                    if !room.connected() && entering.is_none() && joining.is_none() {
+                        return Ok(());
+                    }
                     let destination = entering.map_or(next.as_str(), |mode| mode.key());
                     room.admit(destination, build, joining.as_ref())?;
                     if let Some(client) = room.client() {
@@ -1249,7 +1274,8 @@ fn run() -> Result<()> {
                     }
                     if !combat_load {
                         open_session(&mut g, &level, !has("--factory"), &mut c);
-                        if sender.available() {
+                        told |= !told && borrowed(&scene, &mut g);
+                        if taping {
                             g.enable_submissions(&level, prepared.identity, zone_id);
                         }
                         g.mount_guide(prepared.identity, zone_id);
@@ -1732,6 +1758,20 @@ fn run() -> Result<()> {
 }
 // Enhanced saves and rewind belong to this session only. Never open the
 // standard run catalogue, recovery files or recorder, even after a map swap.
+/// Most maps use things from Counter-Strike: Source, and not everybody has it.
+/// Say once why this one looks plain and that it can be helped.
+fn borrowed(scene: &scene::Scene, g: &mut play::Game) -> bool {
+    // A few are missing on many maps, with everything installed too.
+    if scene.missing.len() + scene.skipped_props < 8 {
+        return false;
+    }
+    g.saves.news(
+        "This map uses Counter-Strike: Source. Install it in Steam to see and hear all of it.",
+        false,
+    );
+    true
+}
+
 fn open_session(g: &mut play::Game, level: &str, disk: bool, c: &mut console::Console) {
     g.open_saves(level, disk && !wosnext::SURF_TRIAL, c);
     if wosnext::SURF_TRIAL {

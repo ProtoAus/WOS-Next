@@ -830,10 +830,20 @@ fn missing_files_and_pending_connections_cannot_start_a_map() {
     c.browser_event(&e, "return");
     assert!(c.actions.is_empty() && c.picker.open);
     select_id(c.browser.as_mut().unwrap(), 1);
+    // Without the server: no lobby can be joined, but every map can be played.
     for status in [Connection::Connecting, Connection::Disconnected] {
-        c.browser.as_mut().unwrap().status = status;
+        let b = c.browser.as_mut().unwrap();
+        b.status = status;
+        b.target = Some("Mint".into());
         c.browser_event(&e, "return");
         assert!(c.actions.is_empty() && c.picker.open);
+        let b = c.browser.as_mut().unwrap();
+        b.target = None;
+        assert!(b.play_access(true).is_ok());
+        assert_eq!(b.hit(middle(b.layout.play)), Hit::Load);
+        b.page = 0;
+        assert!(b.play_access(true).is_err());
+        b.page = 1;
     }
     let b = c.browser.as_mut().unwrap();
     b.status = Connection::Online;

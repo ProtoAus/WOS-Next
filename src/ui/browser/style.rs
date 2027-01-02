@@ -157,7 +157,7 @@ impl Ui {
             Connection::Disconnected => (
                 "DISCONNECTED",
                 "Connection lost",
-                "Check your invitation and try again.",
+                "Maps, Story Mode and Events still work.",
             ),
         };
         self.quad(

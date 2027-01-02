@@ -98,8 +98,9 @@ fn only_live_offers_not_peers_or_local_catalogue_can_download() {
     assert!(!b.request_download(false, false));
     b.web = true;
     b.go(1);
+    // Playing alone never waits for the lobby. A lobby of others does.
     b.presence(Connection::Connecting, vec![]);
-    assert_eq!(b.download_button(false).as_deref(), Some("Get 24 MiB"));
+    assert_eq!(b.download_button(false).as_deref(), Some("Get & play"));
     b.presence(Connection::Unavailable, vec![]);
     assert_eq!(b.download_button(true).as_deref(), Some("Get 24 MiB"));
     assert!(!b.download_hint(true).unwrap().contains("and play"));
@@ -156,7 +157,7 @@ fn mission_rules_and_exact_timed_files_apply_before_download() {
     let index = b.maps.iter().position(|m| m.id == "surf_demise").unwrap();
     b.maps[index].installed = true;
     b.maps[index].missing_zone = true;
-    assert_eq!(b.download_button(false).as_deref(), Some("Get timer"));
+    assert_eq!(b.download_button(false).as_deref(), Some("Timer & play"));
     b.maps[index].timed = vec![(0, 0)];
     assert!(b.download_button(false).is_none());
     b.mission_action(super::super::story::Action::Chapter(true), 1);

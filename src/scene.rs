@@ -205,6 +205,7 @@ pub struct Scene {
     pub displacements: usize,
     pub sky: usize,
     pub missing: BTreeMap<String, usize>,
+    standins: BTreeMap<world::standin::Kind, u32>,
     pub draws: Vec<Draw>,
     // Retain cached opaque visibility as the eye moves within one cell.
     transparent: Vec<(usize, f32)>,
@@ -532,6 +533,7 @@ impl Scene {
             displacements: 0,
             sky: 0,
             missing: BTreeMap::new(),
+            standins: BTreeMap::new(),
         }
     }
     pub(crate) fn with_library(f: &Files, mut lib: Library) -> Result<Self> {

@@ -912,7 +912,6 @@ impl Browser {
         if self.page >= 2 {
             #[cfg(feature = "menu-web")]
             if self.page == super::ACCOUNT
-                && !self.story.public.profile.is_empty()
                 && let Some(req) = (0..2).find_map(|i| self.story.public.request(i, now))
             {
                 return Some(Command::Ladder(req));

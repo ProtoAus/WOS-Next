@@ -60,7 +60,10 @@ impl Ui {
             let action = b.arena_action(mode);
             let right = x + w - 10. * s;
             let left = x + 62. * s;
+            let online = b.status == Connection::Online;
             let status = match action {
+                // Without the server nobody knows whether it is open.
+                Action::Unavailable if !online => "Needs the lobby",
                 Action::Join => "Open",
                 Action::Resume => "Playing",
                 _ => action.label(),
@@ -166,6 +169,14 @@ impl Ui {
         if n == 0 {
             let (title, note) = match action {
                 Action::Join | Action::Resume => ("Open arena", "Join now to warm up on Courtyard"),
+                Action::Unavailable if b.status == Connection::Connecting => (
+                    "Connecting to the lobby",
+                    "Maps, Story Mode and Events already work",
+                ),
+                Action::Unavailable if b.status != Connection::Online => (
+                    "Arenas need the lobby server",
+                    "Maps, Story Mode and Events work without it",
+                ),
                 _ => (action.label(), action.reason()),
             };
             self.empty(l.board_list, Mark::People, title, note, s);

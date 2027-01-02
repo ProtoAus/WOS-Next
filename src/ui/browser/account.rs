@@ -100,18 +100,17 @@ impl Ui {
                 );
                 continue;
             }
-            if book.player.is_empty() || book.chapters.is_empty() {
-                if p.profile.is_empty() {
+            let guest = p.profile.is_empty();
+            if book.chapters.is_empty() || book.player.is_empty() && !guest {
+                if guest {
                     let (icon, title, detail) = if i == 0 {
                         (
                             Mark::Book,
                             "Chapter progress",
                             if b.account.linked.is_some() {
                                 "My records > My progress"
-                            } else if b.account.enabled {
-                                "Link Steam to see your medals."
                             } else {
-                                "Track medals and unlocked chapters."
+                                "Every clean finish on this PC counts."
                             },
                         )
                     } else {
@@ -145,9 +144,11 @@ impl Ui {
                 self.clipped([left, y + 78. * s], 15. * s, DIM, status, width);
                 continue;
             }
-            let rank = book
-                .rank
-                .map_or_else(|| "Unranked".to_owned(), |r| format!("Rank #{r}"));
+            let rank = match book.rank {
+                Some(r) => format!("Rank #{r}"),
+                None if guest => "Your times on this PC".into(),
+                None => "Unranked".into(),
+            };
             self.label(left, y + 68. * s, 17. * s, ICE, &rank);
             self.align_right(
                 right,

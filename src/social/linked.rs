@@ -35,7 +35,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         // Never walk a tree, delete a user-selected profile or follow a link.
         if self.folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            for name in ["ticket", "address", "server.der"] {
+            for name in ["ticket", "address", "server.der", "host"] {
                 let _ = fs::remove_file(self.folder.join(name));
             }
             let _ = fs::remove_dir(&self.folder);
@@ -128,6 +128,8 @@ fn fetch(guest: &Path) -> Option<Answer> {
             if !same_pin(guest, &seat.folder).unwrap_or(false) {
                 return Some(Answer::Unsupported);
             }
+            // The same server under the same name. Without it: its address.
+            let _ = fs::copy(guest.join("host"), seat.folder.join("host"));
             seat.portrait = seat.handle.as_deref().and_then(super::portrait::cached);
             Some(Answer::Private(seat))
         }

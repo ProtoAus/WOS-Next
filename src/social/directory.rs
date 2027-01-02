@@ -130,7 +130,7 @@ impl Directory {
         if status == Connection::Disconnected {
             browser.note = format!(
                 "{}   /   F6  Reconnect",
-                client.problem().unwrap_or("Lobby disconnected")
+                client.problem().unwrap_or("Connection lost")
             );
         }
         self.refresh_at = now + Duration::from_millis(250);

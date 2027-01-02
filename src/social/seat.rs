@@ -59,7 +59,7 @@ impl Place {
     /// With a place waiting, keep asking. Never after being removed.
     pub(super) fn worth_retrying(&self, problem: Option<&str>, now: Instant) -> bool {
         self.kept
-            && problem.is_some_and(|p| p.starts_with("Cannot join"))
+            && problem.is_some_and(|p| p.starts_with("The lobby is full"))
             && self
                 .seen
                 .is_some_and(|at| now.saturating_duration_since(at) < HOLD)
@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn only_a_kept_place_keeps_asking() {
         let now = Instant::now();
-        let refused = Some("Cannot join - check invitation, room size and version");
+        let refused = Some("The lobby is full or needs another version of the game");
         let mut place = Place {
             seen: Some(now),
             ..Default::default()

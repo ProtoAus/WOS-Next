@@ -114,7 +114,8 @@ impl Ui {
         }
         let client = room.client();
         let problem = client
-            .filter(|c| c.status() == surf_rooms::Status::Offline)
+            // The notice of a lost connection says the same, and more.
+            .filter(|c| c.status() == surf_rooms::Status::Offline && room.notice().is_none())
             .map(|c| {
                 if room.retrying() {
                     "Reconnecting..."

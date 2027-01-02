@@ -429,15 +429,10 @@ impl Ui {
         }
         let play = b.mission_map(invited);
         let download = b.download_button(invited);
-        let hit = if b.status == Connection::Disconnected {
-            Hit::Retry
-        } else {
-            Hit::Load
-        };
         if !b.story.standings {
             self.menu_chip(
                 b,
-                hit,
+                Hit::Load,
                 button,
                 download.as_deref().or(play.err()).unwrap_or("Play map"),
                 download.is_some() || play.is_ok(),
@@ -448,7 +443,7 @@ impl Ui {
         } else if !m.timed {
             "No WOS timer".into()
         } else {
-            "Medals awarded in WOS".into()
+            "Every clean finish here counts".into()
         };
         #[cfg(feature = "menu-web")]
         let tail = public.map_result(b.page - STORY).unwrap_or(&tail);

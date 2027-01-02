@@ -45,7 +45,10 @@ pub struct Picker {
     pub(super) drag: Option<f32>,
     pub layout: Layout,
     initialized: bool,
+    leaving: Option<std::time::Instant>,
 }
+/// How long the first Esc counts.
+const LEAVING: std::time::Duration = std::time::Duration::from_secs(4);
 
 impl Picker {
     pub(super) fn layout(&mut self, rect: Rect) {
@@ -292,6 +295,15 @@ impl Console {
         self.bindings.open = false;
         self.visible = false;
         if self.picker.open && self.picker.launch {
+            // Esc leads out of every page. One too many must not end the game.
+            let asked = self.picker.leaving.replace(std::time::Instant::now());
+            if let Some(b) = self.browser.as_mut()
+                && asked.is_none_or(|at| at.elapsed() > LEAVING)
+            {
+                b.note = "Press Esc again to quit".into();
+                self.picker.revision = self.picker.revision.wrapping_add(1);
+                return;
+            }
             self.actions.push_back("quit".into());
             return;
         }

@@ -389,9 +389,32 @@ impl Browser {
                 Ok(())
             }
             Connection::Unavailable => Err("Room required"),
+            // The own map needs no server: surf on and meet the others later.
+            _ if self.solo() => Ok(()),
             Connection::Connecting => Err("Connecting..."),
             Connection::Disconnected => Err("Reconnect  F6"),
         }
+    }
+    /// What can be played without the lobby server: a map, a mission. Not an
+    /// arena, and not somebody else's lobby.
+    fn solo(&self) -> bool {
+        (self.page == 1 || self.missions()) && self.target.is_none()
+    }
+    /// Without the server there is nothing to do here but to reconnect.
+    pub fn cut_off(&self) -> bool {
+        self.status == Connection::Disconnected && !self.solo()
+    }
+    /// In an arena the server moves everybody: wait for it.
+    fn stranded(&self) -> bool {
+        #[cfg(feature = "rooms")]
+        let arena = self.arena_current.is_some();
+        #[cfg(not(feature = "rooms"))]
+        let arena = false;
+        arena
+            && matches!(
+                self.status,
+                Connection::Connecting | Connection::Disconnected
+            )
     }
     #[cfg(not(feature = "menu-web"))]
     pub fn download_button(&self, _invited: bool) -> Option<String> {
@@ -1090,7 +1113,7 @@ impl Browser {
             return Hit::None;
         }
         if self.page < 2
-            && self.status == Connection::Disconnected
+            && self.cut_off()
             && has(l.play)
             && (self.page == 0 || self.selected().is_some())
         {
@@ -1492,7 +1515,7 @@ impl Browser {
                         if self.people_first < self.people.len() {
                             return self.act(Hit::Person(self.people_first), 0);
                         }
-                    } else if self.status == Connection::Disconnected && self.page < 2 {
+                    } else if self.cut_off() && self.page < 2 {
                         return Hit::Retry;
                     } else if self.page == ACCOUNT {
                         self.go(story::STORY)
@@ -1619,6 +1642,9 @@ impl Console {
                 b.changed();
             }
             b.service(now);
+            if (b.missions() || b.page == ACCOUNT) && b.story.own_medals(now) {
+                b.changed();
+            }
             #[cfg(feature = "menu-web")]
             b.requested_download();
             #[cfg(feature = "menu-web")]
@@ -1758,11 +1784,10 @@ impl Console {
             }
             #[cfg(feature = "rooms")]
             Hit::Retry if self.invited => self.retry_directory(),
-            Hit::Close
-                if matches!(b.status, Connection::Connecting | Connection::Disconnected)
-                    && !self.picker.launch =>
-            {
-                b.note = "Waiting for the lobby. F6 retries a lost connection. F10 quits.".into();
+            Hit::Close if b.stranded() && !self.picker.launch => {
+                b.note =
+                    "Waiting for the arena. F6 reconnects. Maps, Story and Events work without it."
+                        .into();
                 b.changed();
             }
             Hit::Close => self.toggle_picker(),

@@ -463,17 +463,32 @@ async fn session(
         rx.read_exact(&mut version).await?;
         rx.read_exact(&mut key).await?;
         if version != course {
+            conn.close(super::VERSION.into(), b"different version");
             return Err("different course".into());
         }
-        let member = authenticate(&room, &prefix, key).await?;
+        let member = match authenticate(&room, &prefix, key).await {
+            Ok(member) => member,
+            Err(e) => {
+                if matches!(e.to_string().as_str(), "room full" | "guest limit") {
+                    conn.close(super::FULL.into(), b"full");
+                }
+                return Err(e);
+            }
+        };
         Result::Ok((conn, tx, rx, member))
     })
     .await??;
     let (send, queue) = mpsc::channel(128);
+    let refuse = |why: &(dyn std::error::Error + Send + Sync)| match why.to_string().as_str() {
+        "room full" => conn.close(super::FULL.into(), b"full"),
+        "removed" => conn.close(1u32.into(), b"removed"),
+        _ => (),
+    };
     let first = room
         .lock()
         .unwrap()
-        .join(member.clone(), conn.clone(), send.clone())?;
+        .join(member.clone(), conn.clone(), send.clone())
+        .inspect_err(|e| refuse(e.as_ref()))?;
     let id = if let Some(id) = first {
         id
     } else {
@@ -483,7 +498,11 @@ async fn session(
             _ = conn.closed() => return Ok(()),
             _ = tokio::time::sleep(Duration::from_millis(450)) => (),
         }
-        let second = room.lock().unwrap().join(member, conn.clone(), send)?;
+        let second = room
+            .lock()
+            .unwrap()
+            .join(member, conn.clone(), send)
+            .inspect_err(|e| refuse(e.as_ref()))?;
         let Some(id) = second else {
             // After a crash the old session lasts until its idle timeout. Say
             // so: this one is worth another try, unlike a bad invitation.

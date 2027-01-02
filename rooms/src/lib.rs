@@ -68,6 +68,76 @@ impl Scope {
         }
         Ok(addr)
     }
+
+    /// Where the relay lives today. The address in an invitation is fixed, and
+    /// a server at somebody's home can get another one. The optional file
+    /// `host` names it: one plain host name, no port. Only where to knock: the
+    /// pinned certificate still decides who answers.
+    fn moved(
+        self,
+        dir: &std::path::Path,
+        addr: std::net::SocketAddr,
+    ) -> Option<std::net::SocketAddr> {
+        use std::net::ToSocketAddrs;
+        if self != Self::Internet {
+            return None;
+        }
+        let bytes = wire::invite_file(&dir.join("host"), 128, false).ok()?;
+        let host = std::str::from_utf8(&bytes).ok()?.trim();
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'.';
+        if host.is_empty() || !host.bytes().all(plain) {
+            return None;
+        }
+        let found = (host, addr.port()).to_socket_addrs().ok()?;
+        self.pick(addr, found)
+    }
+    fn pick(
+        self,
+        addr: std::net::SocketAddr,
+        mut found: impl Iterator<Item = std::net::SocketAddr>,
+    ) -> Option<std::net::SocketAddr> {
+        let usable = |a: &std::net::SocketAddr| {
+            self.permits(a.ip()) && a.is_ipv4() == addr.is_ipv4() && a.ip() != addr.ip()
+        };
+        found.find(usable)
+    }
+}
+#[cfg(test)]
+mod moved_tests {
+    use super::*;
+    use std::net::SocketAddr;
+    #[test]
+    fn a_host_name_only_leads_to_another_public_address() {
+        let old: SocketAddr = "93.184.216.34:28100".parse().unwrap();
+        let pick = |scope: Scope, found: &[&str]| {
+            scope.pick(old, found.iter().map(|s| s.parse().unwrap()))
+        };
+        assert_eq!(pick(Scope::Internet, &["93.184.216.34:28100"]), None);
+        assert_eq!(
+            pick(
+                Scope::Internet,
+                &[
+                    "127.0.0.1:28100",
+                    "192.168.0.9:28100",
+                    "93.184.216.40:28100"
+                ]
+            ),
+            Some("93.184.216.40:28100".parse().unwrap())
+        );
+        assert_eq!(pick(Scope::Internet, &["10.0.0.1:28100"]), None);
+        let dir = std::env::temp_dir().join(format!("wos-host-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // No file, and names that are none: the fixed address as before.
+        assert_eq!(Scope::Internet.moved(&dir, old), None);
+        for bad in ["", "a b", "host:80", "http://x", "x/y", "\u{e9}.org"] {
+            std::fs::write(dir.join("host"), bad).unwrap();
+            assert_eq!(Scope::Internet.moved(&dir, old), None, "{bad}");
+        }
+        std::fs::write(dir.join("host"), "localhost\n").unwrap();
+        assert_eq!(Scope::Internet.moved(&dir, old), None);
+        assert_eq!(Scope::Lan.moved(&dir, old), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// Whether the owner of this Ed25519 key signed exactly these bytes.
@@ -85,6 +155,10 @@ pub fn random(bytes: &mut [u8]) -> bool {
 
 /// Close code: the same person's previous session has not timed out yet.
 pub(crate) const STILL_HERE: u32 = 2;
+/// Close code: every seat is taken. Worth another try later.
+pub(crate) const FULL: u32 = 3;
+/// Close code: the game and this relay are of different versions.
+pub(crate) const VERSION: u32 = 4;
 fn transport(directory_client: bool) -> std::sync::Arc<quinn::TransportConfig> {
     // The per-stream ceiling is fixed at connection setup. Only a negotiated
     // arena lane raises the connection window to fit snapshots in flight.

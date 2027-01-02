@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::*;
+use crate::console::browser::Connection;
 use crate::{console::Console, play::board::WEEK, video::Event};
 
 pub(in crate::console::browser) fn published(b: &mut Browser) {
@@ -79,9 +80,9 @@ fn only_installed_open_timed_routes_take_the_normal_room_path() {
     assert_eq!(b.mission_map(false).unwrap().id, "surf_garden");
     assert_eq!(b.mission_map(true).err(), Some("Room required"));
     b.status = Connection::Connecting;
-    assert_eq!(b.mission_map(false).err(), Some("Connecting..."));
+    assert_eq!(b.mission_map(true).unwrap().id, "surf_garden");
     b.status = Connection::Disconnected;
-    assert_eq!(b.mission_map(false).err(), Some("Reconnect  F6"));
+    assert_eq!(b.mission_map(true).unwrap().id, "surf_garden");
     b.status = Connection::Online;
     b.go(STORY);
     b.mission_action(Action::Chapter(true), 1);

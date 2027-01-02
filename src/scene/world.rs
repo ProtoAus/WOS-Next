@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::*;
 mod grid;
+pub(super) mod standin;
 pub(super) use grid::corner;
 pub(crate) use grid::terrain;
 #[cfg(test)]
@@ -98,37 +99,32 @@ impl Scene {
             return *id;
         }
         eprintln!("unresolved material {name}: {error}");
-        // An explicit missing-material checker rather than silently picking a
-        // different installed material with the same basename.
-        let id = if let Some(id) = self.missing.values().next() {
-            // Share the backing pixels, but keep a distinct material record
-            // per missing path for the inventory and debug draw list.
-            self.lib.materials.push(self.lib.materials[*id]);
-            self.lib.materials.len() - 1
-        } else {
-            let tex = self.lib.textures.len() as u32;
-            let data = (0..64)
-                .flat_map(|i| {
-                    if (i % 8 < 4) ^ (i / 8 < 4) {
-                        [175, 48, 146, 255]
-                    } else {
-                        [49, 32, 52, 255]
-                    }
-                })
-                .collect();
-            self.lib.textures.push(Texture::rgba(8, 8, data));
-            let id = self.lib.materials.len();
-            self.lib.materials.push(Material {
-                diffuse: tex,
-                normal: 1,
-                frames: 1,
-                mode: 1,
-                tint: [1.; 4],
-                point: true,
-                ..Default::default()
-            });
-            id
+        // Never silently another installed material with the same basename: a
+        // plain one of its kind, with a record of its own for the inventory.
+        let kind = standin::kind(name);
+        let diffuse = match self.standins.get(&kind) {
+            Some(tex) => *tex,
+            None => {
+                let tex = self.lib.textures.len() as u32;
+                self.lib.textures.push(standin::texture(kind));
+                self.standins.insert(kind, tex);
+                tex
+            }
         };
+        let shade = standin::shade(name);
+        let glass = kind == standin::Kind::Glass;
+        let id = self.lib.materials.len();
+        self.lib.materials.push(Material {
+            diffuse,
+            tint: [shade, shade, shade, if glass { 0.3 } else { 1. }],
+            alpha: glass,
+            cutoff: if kind == standin::Kind::Nothing {
+                0.5
+            } else {
+                0.
+            },
+            ..Default::default()
+        });
         self.missing.insert(name.into(), id);
         id
     }
@@ -156,11 +152,31 @@ impl Scene {
         ];
         for (i, (normal, right)) in axes.into_iter().enumerate() {
             let key = format!("skybox/{name}{}", maps::SKY[i]);
+            let down = if i == 4 {
+                [1., 0., 0.]
+            } else if i == 5 {
+                [-1., 0., 0.]
+            } else {
+                [0., 0., -1.]
+            };
+            let corner = |u: f32, v: f32| {
+                add(
+                    normal,
+                    add(scale(right, 2. * u - 1.), scale(down, 2. * v - 1.)),
+                )
+            };
             let src = match self.lib.get(f, &key) {
                 Ok(id) => id,
                 Err(err) => {
-                    self.fallback(&key, &err.to_string());
-                    continue;
+                    // A plain sky instead of a black hole.
+                    let id = self.fallback(&key, &err.to_string());
+                    let diffuse = self.lib.textures.len() as u32;
+                    self.lib.textures.push(standin::sky(corner));
+                    self.lib.materials[id] = Material {
+                        diffuse,
+                        ..Default::default()
+                    };
+                    id
                 }
             };
             let mut m = self.lib.materials[src];
@@ -171,22 +187,11 @@ impl Scene {
             m.cutoff = 0.;
             let material = self.lib.materials.len();
             self.lib.materials.push(m);
-            let down = if i == 4 {
-                [1., 0., 0.]
-            } else if i == 5 {
-                [-1., 0., 0.]
-            } else {
-                [0., 0., -1.]
-            };
             let start = self.indices.len();
             let base = self.vertices.len() as u32;
             for [u, v] in [[0., 0.], [1., 0.], [1., 1.], [0., 1.]] {
-                let pos = add(
-                    normal,
-                    add(scale(right, 2. * u - 1.), scale(down, 2. * v - 1.)),
-                );
                 self.vertices.push(Vertex {
-                    pos,
+                    pos: corner(u, v),
                     uv: [u, v * vscale],
                     light: [-1., -1.],
                     colour: [1.; 3],

@@ -83,7 +83,7 @@ impl Browser {
         self.changed();
     }
     fn download_map(&self) -> Option<&Map> {
-        if !self.web || self.status == Connection::Disconnected || self.drawer() || self.looking {
+        if !self.web || self.cut_off() || self.drawer() || self.looking {
             return None;
         }
         #[cfg(feature = "rooms")]
@@ -163,7 +163,13 @@ impl Browser {
             None
         };
         Some(Intent {
-            status: self.status,
+            // Alone it does not matter whether the lobby came or went meanwhile.
+            status: match self.status {
+                Connection::Connecting | Connection::Disconnected if self.solo() => {
+                    Connection::Online
+                }
+                status => status,
+            },
             page: self.page,
             id: m.id.clone(),
             offer: m.offer.clone()?,
@@ -186,7 +192,7 @@ impl Browser {
             });
         }
         Some(if map.installed {
-            if !self.missions() && self.play_access(invited).is_ok() {
+            if self.play_access(invited).is_ok() {
                 "Timer & play".into()
             } else {
                 "Get timer".into()
