@@ -31,7 +31,15 @@ git push origin HEAD:main
 - This repository is public. No keys, player data or private server details.
 - Then bring the main folder up to date: `git -C ../../../WOS-Next merge --ff-only origin/main`. If Git refuses because of somebody's unfinished files, leave them alone and say so in `COORDINATION.md`.
 
-## 3. Clean up after yourself
+## 3. Put it live
+
+When the owner asks for an update or a change, they want it: on main **and** on the servers, and in a game release if players need one to get it. Asking for it was the yes. Do not ask "do you want it on the server?".
+
+- Test it first, and have a way back to the old version ready.
+- A step needs the owner's password? Finish everything else, then give them the one command to run.
+- Say in `COORDINATION.md` what is live now.
+
+## 4. Clean up after yourself
 
 - Stop every program you started.
 - Delete your temporary files and test copies.
