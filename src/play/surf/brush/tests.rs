@@ -73,7 +73,10 @@ fn momentum_teleport_only_arms_named_entry_triggers() {
             ],
         ];
         let mut b = Builder::new(&f, &sounds).unwrap();
-        let (t, _) = triggers::read(&ents, &mut b, &mut Default::default(), &[]).unwrap();
+        let (t, _) = {
+            let mut names = crate::play::surf::names::Reader::new(&ents).unwrap();
+            triggers::read(&ents, &mut b, &mut Default::default(), &mut names, &[]).unwrap()
+        };
         assert_eq!(t.len(), usize::from(enabled), "{key}");
         assert_eq!(t.iter().any(|t| t.newer), enabled);
         if enabled {
@@ -144,7 +147,7 @@ fn a_relative_teleport_counts_from_the_middle_of_its_trigger() {
         assert_eq!((p.pos, p.vel, p.pitch, p.yaw), (out, ZERO, 11., 33.));
         assert_eq!(p.teleports, 1);
     }
-    assert!(map.newer_pads());
+    assert_eq!(map.rules(), 1);
 }
 
 #[test]
@@ -205,6 +208,211 @@ fn a_progress_teleport_leads_to_the_last_progress_trigger() {
     assert_eq!(fall(&mut map).pos, [40., 50., 61.]);
 }
 
+/// One tick with the player at this place: how often they were teleported.
+fn stay(map: &mut crate::play::surf::Surf, x: f32) -> i32 {
+    let p = step_in(map, [x, 0., 0.], ZERO);
+    map.names.tick(crate::play::Cmd::native_defaults().dt, 0);
+    p.teleports as i32
+}
+const AWAY: f32 = -4096.;
+const START: [(&str, &str); 3] = [
+    ("classname", "info_teleport_destination"),
+    ("targetname", "start"),
+    ("origin", "10 20 30"),
+];
+fn named<'a>(name: &'a str, wanted: &'a str, negated: &'a str) -> [(&'a str, &'a str); 4] {
+    [
+        ("classname", "filter_activator_name"),
+        ("targetname", name),
+        ("filtername", wanted),
+        ("Negated", negated),
+    ]
+}
+fn back<'a>(filter: &'a str, origin: &'a str) -> [(&'a str, &'a str); 4] {
+    [
+        ("classname", "trigger_teleport"),
+        ("target", "start"),
+        ("filtername", filter),
+        ("origin", origin),
+    ]
+}
+
+#[test]
+fn whoever_comes_back_by_a_name_they_got_on_the_way_is_sent_to_the_start() {
+    // bhop_futile's chain: leaving the first block gives the name that the
+    // teleport in the same place asks for.
+    let mut map = trigger_map(&[
+        &[
+            ("classname", "trigger_multiple"),
+            ("origin", "512 0 0"),
+            ("OnEndTouch", "!activator,AddOutput,targetname Block2,0,-1"),
+        ],
+        &back("asks", "512 0 0"),
+        &named("asks", "block2", "0"),
+        &START,
+    ]);
+    assert_eq!(map.rules(), 2);
+    for _ in 0..20 {
+        assert_eq!(stay(&mut map, 512.), 0);
+    }
+    assert_eq!(stay(&mut map, AWAY), 0);
+    let saved = map.moment().unwrap();
+    assert_eq!(stay(&mut map, 512.), 1);
+    map.restart();
+    assert_eq!(stay(&mut map, 512.), 0);
+    map.resume(&saved);
+    assert_eq!(stay(&mut map, 512.), 1);
+}
+
+#[test]
+fn a_run_starts_with_the_name_from_where_the_map_lets_people_in() {
+    // surf_lt_unicorn calls everybody "default" where they come into the map.
+    // Without that the end of the first stage leads back to its start.
+    for (place, named_there) in [("0 0 200", true), ("1024 0 0", false)] {
+        let mut map = trigger_map(&[
+            &[
+                ("classname", "trigger_multiple"),
+                ("origin", place),
+                (
+                    "OnStartTouch",
+                    "!activator,AddOutput,targetname default,0,-1",
+                ),
+            ],
+            &back("is_default", "512 0 0"),
+            &named("is_default", "default", "0"),
+            &START,
+        ]);
+        map.restart();
+        assert_eq!(stay(&mut map, 512.), i32::from(named_there));
+    }
+}
+
+#[test]
+fn names_come_after_their_delay_and_as_often_as_the_map_allows() {
+    let give = |row| {
+        [
+            ("classname", "trigger_multiple"),
+            ("origin", "1024 0 0"),
+            ("OnStartTouch", row),
+        ]
+    };
+    let build = |row| {
+        trigger_map(&[
+            &give(row),
+            &[
+                ("classname", "trigger_multiple"),
+                ("origin", "2048 0 0"),
+                ("OnTrigger", "!activator,AddOutput,targetname other,0,-1"),
+            ],
+            &back("asks", "512 0 0"),
+            &named("asks", "one*", "0"),
+            &START,
+        ])
+    };
+    // 0.1 s are seven ticks of 15 ms, and the one that steps in.
+    let mut map = build("!activator,AddOutput,targetname one_way,0.1,-1");
+    stay(&mut map, 1024.);
+    let ticks = (1..40).find(|_| stay(&mut map, 512.) == 1);
+    assert_eq!(ticks, Some(8));
+    // Staying in the other one takes the name away again and again.
+    let mut map = build("!activator,AddOutput,targetname one_way,0,1");
+    stay(&mut map, 1024.);
+    assert_eq!(stay(&mut map, 512.), 1);
+    stay(&mut map, 2048.);
+    assert_eq!(stay(&mut map, 512.), 0);
+    // Only once.
+    stay(&mut map, 1024.);
+    assert_eq!(stay(&mut map, 512.), 0);
+}
+
+#[test]
+fn filters_can_be_turned_around_put_together_and_ask_each_other() {
+    let give = |to, what| {
+        [
+            ("classname", "trigger_multiple"),
+            ("origin", "1024 0 0"),
+            (to, what),
+        ]
+    };
+    let rename = "!activator,AddOutput,targetname vip,0,-1";
+    let both = [
+        ("classname", "filter_multi"),
+        ("targetname", "both"),
+        ("filtertype", "0"),
+        ("Filter01", "no_vip"),
+        ("Filter02", "player"),
+    ];
+    let player = [
+        ("classname", "filter_activator_class"),
+        ("targetname", "player"),
+        ("filterclass", "player"),
+    ];
+    for filter in ["no_vip", "both"] {
+        let mut map = trigger_map(&[
+            &give("OnStartTouch", rename),
+            &back(filter, "512 0 0"),
+            &named("no_vip", "vip", "1"),
+            &both,
+            &player,
+            &START,
+        ]);
+        assert_eq!(stay(&mut map, 512.), 1, "{filter}");
+        stay(&mut map, 1024.);
+        assert_eq!(stay(&mut map, 512.), 0, "{filter}");
+    }
+    // A trigger asks a filter, and its answer gives the name.
+    let mut answer = named("nobody", "", "0").to_vec();
+    answer.push(("OnPass", rename));
+    let mut map = trigger_map(&[
+        &give("OnStartTouch", "nobody,TestActivator,,0,-1"),
+        &answer,
+        &back("is_vip", "512 0 0"),
+        &named("is_vip", "vip", "0"),
+        &START,
+    ]);
+    assert_eq!(stay(&mut map, 512.), 0);
+    stay(&mut map, 1024.);
+    assert_eq!(stay(&mut map, 512.), 1);
+}
+
+#[test]
+fn nobody_is_asked_for_a_name_that_cannot_be_known() {
+    let rename = "!activator,AddOutput,targetname vip,0,-1";
+    let sure = [
+        ("classname", "trigger_multiple"),
+        ("origin", "1024 0 0"),
+        ("OnStartTouch", rename),
+    ];
+    let button = [
+        ("classname", "func_button"),
+        ("origin", "4096 0 0"),
+        ("OnPressed", rename),
+    ];
+    let mut switched = sure.to_vec();
+    switched.extend([("targetname", "door"), ("origin", "3072 0 0")]);
+    let switch = [
+        ("classname", "trigger_multiple"),
+        ("origin", "2048 0 0"),
+        ("OnStartTouch", "door,Disable,,0,-1"),
+    ];
+    let none: &[(&str, &str)] = &START;
+    for (one, two, rules) in [(none, none, 2), (&button, none, 0), (&switched, &switch, 0)] {
+        let mut map = trigger_map(&[
+            &sure,
+            one,
+            two,
+            &back("no_vip", "512 0 0"),
+            &named("no_vip", "vip", "1"),
+            &START,
+        ]);
+        assert_eq!(map.rules(), rules);
+        assert_eq!(stay(&mut map, 512.), i32::from(rules == 2));
+    }
+    // A filter that doesn't exist keeps nobody out.
+    let mut map = trigger_map(&[&back("gone", "512 0 0"), &START]);
+    assert_eq!((stay(&mut map, 512.), map.rules()), (1, 2));
+}
+
 #[test]
 fn speed_pads_follow_their_own_mode_and_the_rider_steers_all_but_the_first() {
     use crate::play::{Cmd, Player, surf::Surf};
@@ -259,7 +467,7 @@ fn speed_pads_follow_their_own_mode_and_the_rider_steers_all_but_the_first() {
     }
     // Standing still: the way you look.
     assert!(near(touch(&mut map, ZERO, 90.), [0., 2000., 0.]));
-    assert!(map.newer_pads());
+    assert_eq!(map.rules(), 1);
 
     let slow = [("HorizontalSpeedMode", "3"), ("HorizontalSpeed", "100")];
     assert!(near(
@@ -295,7 +503,7 @@ fn speed_pads_follow_their_own_mode_and_the_rider_steers_all_but_the_first() {
     ];
     let mut map = pad(&own);
     assert!(near(touch(&mut map, [30., -40., 5.], 0.), [0., 500., 5.]));
-    assert!(!map.newer_pads());
+    assert_eq!(map.rules(), 0);
 }
 
 #[test]

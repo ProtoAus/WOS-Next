@@ -31,7 +31,7 @@ impl Game {
                 map: name.to_ascii_lowercase(),
                 bsp,
                 zone,
-                pads: surf.newer_pads(),
+                level: surf.rules(),
             });
         }
     }
@@ -57,7 +57,7 @@ fn open_file(root: &Path, name: &str, file: &Path) -> Result<(Build, Game)> {
     let mut bsp = [0; 32];
     let (files, _) = maps::read_bsp(name, file, false, true, Some(&mut bsp))?;
     let world = Surf::read(&files)?;
-    let pads = world.newer_pads();
+    let level = world.rules();
     let mut g = Game::spawn(Spawn::local(world.spawn));
     g.begin_surf(Box::new(world));
     g.points = maps::viewpoints(&files)?;
@@ -70,7 +70,7 @@ fn open_file(root: &Path, name: &str, file: &Path) -> Result<(Build, Game)> {
             map: name.into(),
             bsp,
             zone,
-            pads,
+            level,
         },
         g,
     ))

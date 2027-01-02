@@ -28,6 +28,8 @@ fn course(tris: &[Tri], extra: &[BoxSpec]) -> Surf {
         touched: vec![],
         left: vec![],
         progress: None,
+        landed: false,
+        names: Default::default(),
         logic: Default::default(),
         doors: vec![],
     }
@@ -469,7 +471,7 @@ mod local_evidence {
             map: "synthetic".into(),
             bsp: [1; 32],
             zone: [2; 32],
-            pads: false,
+            level: 0,
         });
         c.run("+forward");
         (g, c)

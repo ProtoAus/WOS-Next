@@ -13,17 +13,21 @@ const STARTS: [&str; 7] = [
     "info_player_rebel",
 ];
 
-pub(super) fn needs_platforms(hulls: &Hulls, ents: &[Entity], events: &[Trigger]) -> bool {
-    let start = STARTS.into_iter().find_map(|class| {
+/// Where the map itself puts a player, whatever there is to stand on.
+pub(super) fn first(ents: &[Entity]) -> Option<Player> {
+    STARTS.into_iter().find_map(|class| {
         ents.iter()
             .filter(|e| field(e, "classname") == class)
             .find_map(pose)
-    });
+    })
+}
+
+pub(super) fn needs_platforms(hulls: &Hulls, ents: &[Entity], events: &[Trigger]) -> bool {
     let unsupported = |pos| {
         let hit = hulls.trace(pos, add(pos, [0., 0., -192.]), STAND);
         (!hit.stuck && hit.normal[2] < 0.7, hit.time)
     };
-    let Some(p) = start else {
+    let Some(p) = first(ents) else {
         return false;
     };
     let (missing, time) = unsupported(p.pos);
@@ -36,7 +40,7 @@ pub(super) fn needs_platforms(hulls: &Hulls, ents: &[Entity], events: &[Trigger]
     hulls.events(add(p.pos, [0., 0., -192. * time]), STAND, &mut touched);
     touched.iter().any(|&i| {
         matches!(&events[i].event,
-        Event::Teleport { dest, landmark: None, .. } if unsupported(dest.pos).0)
+        Event::Teleport { dest, landmark: None, .. } if events[i].open() && unsupported(dest.pos).0)
     })
 }
 
@@ -58,7 +62,7 @@ pub(super) fn choose(
         hulls.events(feet, STAND, &mut touched);
         if touched
             .iter()
-            .any(|&i| matches!(events[i].event, Event::Teleport { .. }))
+            .any(|&i| events[i].open() && matches!(events[i].event, Event::Teleport { .. }))
         {
             return None;
         }

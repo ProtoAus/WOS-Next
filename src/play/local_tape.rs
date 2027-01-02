@@ -9,9 +9,10 @@ use wosnext::commands::{Input, LONGEST_TICKS};
 mod tests;
 
 const FORMAT: &str = "WOSLOC01";
-/// The rules a recording was made by: those of every map, and those of maps
-/// whose speed pads once pushed the wrong way (build.rs).
-const RULES: [&str; 2] = [env!("COURSE_ID"), env!("PADS_ID")];
+/// The rules a recording was made by: those of every map, those of maps whose
+/// speed pads once pushed the wrong way, and those of maps with triggers that
+/// ask for a player's name (build.rs).
+const RULES: [&str; 3] = [env!("COURSE_ID"), env!("PADS_ID"), env!("NAMES_ID")];
 const HEADER: usize = 192;
 const FRAME: usize = 24;
 const CHECKSUM: usize = 32;
@@ -21,8 +22,8 @@ pub(crate) struct Build {
     pub map: String,
     pub bsp: [u8; 32],
     pub zone: [u8; 32],
-    /// `Surf::newer_pads`
-    pub pads: bool,
+    /// `Surf::rules`
+    pub level: usize,
 }
 
 fn check_map(map: &str) -> Result<()> {
@@ -37,7 +38,7 @@ fn check_map(map: &str) -> Result<()> {
 
 impl Build {
     pub fn rules(&self) -> &'static str {
-        RULES[usize::from(self.pads)]
+        RULES[self.level]
     }
     fn prefix(&self) -> Vec<u8> {
         [FORMAT, self.rules()].concat().into_bytes()
@@ -170,7 +171,7 @@ pub(crate) fn decode(bytes: &[u8], cap: usize) -> Result<Tape> {
         map: map.to_owned(),
         bsp: body[100..132].try_into()?,
         zone: body[132..164].try_into()?,
-        pads: rules == 1,
+        level: rules,
     };
     let mut inputs = Vec::with_capacity(count);
     for (tick, frame) in body[HEADER..].as_chunks::<FRAME>().0.iter().enumerate() {

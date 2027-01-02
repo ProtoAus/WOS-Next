@@ -78,9 +78,19 @@ fn contract(motion: u64) -> (String, String) {
 /// that made a difference mean something else since then, so they have a name of
 /// their own. All others keep theirs.
 fn pads(contract: &str) -> String {
+    rules(contract, "speed pads 1")
+}
+
+/// The same once more for maps with triggers that ask for a player's name:
+/// those stayed out until v0.1.0-alpha.7.
+fn names(contract: &str) -> String {
+    rules(contract, "player names 1")
+}
+
+fn rules(contract: &str, what: &str) -> String {
     format!(
         "{:016x}",
-        include_bytes(START, format!("{contract} speed pads 1").as_bytes())
+        include_bytes(START, format!("{contract} {what}").as_bytes())
     )
 }
 
@@ -127,6 +137,8 @@ pub fn build(motion_dir: &std::path::Path) {
     println!("cargo:rustc-env=COURSE_ID={contract}");
     let pads = pads(&contract);
     println!("cargo:rustc-env=PADS_ID={pads}");
+    let names = names(&contract);
+    println!("cargo:rustc-env=NAMES_ID={names}");
     println!("cargo:rustc-env=COURSE_SOURCES={sources}");
     if env::var_os("CARGO_FEATURE_DESKTOP").is_some()
         || env::var_os("CARGO_FEATURE_LOCAL_CHECKER").is_some()
@@ -139,6 +151,7 @@ pub fn build(motion_dir: &std::path::Path) {
     println!("cargo::metadata=motion_id={motion}");
     println!("cargo::metadata=course_id={contract}");
     println!("cargo::metadata=pads_id={pads}");
+    println!("cargo::metadata=names_id={names}");
     println!("cargo::metadata=shaders={out}");
     for path in ["build.rs", "motion"] {
         track(path);

@@ -13,7 +13,7 @@ fn session(folder: &Folder) -> Session {
         map: "synthetic".into(),
         bsp: [5; 32],
         zone: [7; 32],
-        pads: false,
+        level: 0,
     });
     let mut session = r.evidence.unwrap();
     session.dir = folder.0.clone();

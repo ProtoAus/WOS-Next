@@ -10,6 +10,7 @@ mod body;
 mod brush;
 mod gold;
 pub(crate) mod logic;
+mod names;
 mod spawn;
 mod start;
 mod triggers;
@@ -62,6 +63,9 @@ pub(crate) struct Surf {
     left: Vec<usize>,
     /// The last progress trigger someone stepped in.
     progress: Option<usize>,
+    /// Touched down in this tick.
+    landed: bool,
+    names: names::Names,
     pub logic: Logic,
     doors: Vec<Door>,
 }
@@ -73,6 +77,7 @@ pub(crate) struct Moment {
     touched: Vec<usize>,
     ramp_normal: V,
     progress: Option<usize>,
+    names: names::State,
     logic: logic::State,
 }
 /// A teleport that leads somewhere new: trigger box and exit.
@@ -95,7 +100,10 @@ impl Chart {
     /// Whether each trigger only throws the rider back (`lost`), and where
     /// the other teleports lead.
     pub fn warps(&self, lost: impl Fn(V) -> bool) -> (Vec<bool>, Vec<Warp>) {
+        // Nobody can plan with what a name will be by then.
+        let named = |i: usize| self.events[i].need.as_ref().is_some_and(|f| f.newer());
         let exit = |i: usize| match &self.events[i].event {
+            _ if named(i) => None,
             Event::Teleport { dest, landmark, .. } => Some((dest.pos, *landmark)),
             _ => None,
         };
@@ -180,6 +188,7 @@ impl Surf {
             touched: self.touched.clone(),
             ramp_normal: self.ramp_normal,
             progress: self.progress,
+            names: self.names.state.clone(),
             logic: self.logic.state.clone(),
         })
     }
@@ -204,6 +213,7 @@ impl Surf {
         m.touched.clone_from(&self.touched);
         m.ramp_normal = self.ramp_normal;
         m.progress = self.progress;
+        m.names.clone_from(&self.names.state);
         m.logic.clone_from(&self.logic.state);
     }
     #[allow(dead_code)]
@@ -221,6 +231,7 @@ impl Surf {
         self.touched.clone_from(&m.touched);
         self.ramp_normal = m.ramp_normal;
         self.progress = m.progress;
+        self.names.state.clone_from(&m.names);
         self.logic.state.clone_from(&m.logic);
         self.hulls.ride(self.logic.trains(1.));
     }
@@ -239,7 +250,7 @@ impl Surf {
         files: &Files,
         ents: &[Entity],
         slabs: bool,
-    ) -> Result<(Hulls, Logic, Vec<Trigger>, Vec<Door>)> {
+    ) -> Result<(Hulls, (Logic, names::Names), Vec<Trigger>, Vec<Door>)> {
         let legacy = crate::maps::version(files) == 30;
         let (logic, mut deeds) = Logic::read(ents);
         let surfaces = if legacy {
@@ -247,9 +258,10 @@ impl Surf {
         } else {
             crate::material::Footings::compile(files)
         };
-        let (mut hulls, events, doors) = if legacy {
+        let (mut hulls, names, events, doors) = if legacy {
             (
                 Hulls::from_gold(gold::Clip::read(files, ents)?),
+                names::Names::default(),
                 vec![],
                 vec![],
             )
@@ -258,7 +270,9 @@ impl Surf {
             builder.model(0, ZERO, None)?;
             let riders = logic.riders(ents);
             let moving: Vec<_> = riders.iter().map(|r| r.0).collect();
-            let (events, doors) = triggers::read(ents, &mut builder, &mut deeds, &moving)?;
+            let mut names = names::Reader::new(ents)?;
+            let (events, doors) =
+                triggers::read(ents, &mut builder, &mut deeds, &mut names, &moving)?;
             builder.props();
             if slabs {
                 builder.slabs()?;
@@ -268,7 +282,7 @@ impl Surf {
                 hulls.add_rider(files, &ents[at], train, &surfaces)?;
             }
             hulls.ride(logic.trains(1.));
-            (hulls, events, doors)
+            (hulls, names.finish(), events, doors)
         };
         if !legacy {
             hulls.add_platforms(
@@ -278,7 +292,7 @@ impl Surf {
                 &surfaces,
             )?;
         }
-        Ok((hulls, logic, events, doors))
+        Ok((hulls, (logic, names), events, doors))
     }
     pub fn read(files: &Files) -> Result<Self> {
         Self::build(files, false)
@@ -290,14 +304,14 @@ impl Surf {
     }
     fn build(files: &Files, slabs: bool) -> Result<Self> {
         let ents = entities(files)?;
-        let (hulls, logic, events, doors) = Self::geometry(files, &ents, slabs)?;
+        let (hulls, (logic, names), events, doors) = Self::geometry(files, &ents, slabs)?;
         let spawn = spawn::choose(&hulls, &ents, &events, crate::maps::version(files) == 30)?;
         eprintln!(
             "local surf: {} trigger models, {} linked doors",
             events.len(),
             doors.len()
         );
-        Ok(Self {
+        let mut surf = Self {
             spawn,
             hulls,
             events,
@@ -308,9 +322,29 @@ impl Surf {
             touched: vec![],
             left: vec![],
             progress: None,
+            landed: false,
+            names,
             logic,
             ramp_normal: ZERO,
-        })
+        };
+        if !surf.names.is_empty()
+            && let Some(p) = spawn::first(&ents)
+        {
+            surf.names.first = surf.named_at(p);
+        }
+        Ok(surf)
+    }
+    /// The name of whoever comes into the map here and waits for two seconds.
+    /// The game puts its player right at the start of a run, but the map may
+    /// have called them something on their way there.
+    fn named_at(&mut self, mut p: Player) -> usize {
+        self.restart();
+        for _ in 0..134 {
+            self.step(&mut p, Cmd::native_defaults(), None);
+        }
+        let name = self.names.state.name;
+        self.restart();
+        name
     }
     pub fn restart(&mut self) -> Player {
         self.body.reset();
@@ -319,6 +353,7 @@ impl Surf {
         self.touched.clear();
         self.ramp_normal = ZERO;
         self.progress = None;
+        self.names.restart();
         self.logic.restart();
         self.hulls.ride(self.logic.trains(1.));
         self.spawn
@@ -330,7 +365,7 @@ impl Surf {
             }
             return false;
         }
-        let from = p.pos;
+        let (from, grounded) = (p.pos, p.grounded);
         let carry = std::mem::take(&mut self.carry);
         let jumped = self
             .body
@@ -339,7 +374,9 @@ impl Surf {
             *output = *p;
         }
         let height = if p.ducked == 0 { STAND } else { DUCK };
+        self.landed = grounded == 0 && p.grounded != 0;
         self.triggers(from, p, height, &c);
+        self.names.tick(c.dt, self.logic.state.collected);
         self.logic.tick(c.dt, p.pos);
         self.hulls.position_trains(self.logic.trains(1.), true);
         jumped
