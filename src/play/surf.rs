@@ -347,6 +347,18 @@ impl Surf {
         self.restart();
         name
     }
+    /// Somebody was here for a tick: the map may call them something now.
+    #[cfg(local_replay_only)]
+    pub(super) fn seen(&mut self, mut p: Player, dt: f32) {
+        let height = if p.ducked == 0 { STAND } else { DUCK };
+        let c = Cmd {
+            dt,
+            ..Cmd::native_defaults()
+        };
+        self.triggers(p.pos, &mut p, height, &c);
+        self.names.tick(dt, self.logic.state.collected);
+        self.carry = ZERO;
+    }
     pub fn restart(&mut self) -> Player {
         self.body.reset();
         self.carry = ZERO;

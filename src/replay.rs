@@ -75,6 +75,21 @@ fn carried(fields: &[&str]) -> Result<[f32; 14]> {
 }
 impl Replay {
     pub fn read(path: &str, level: &str) -> Result<Self> {
+        let replay = Self::read_any(path, level)?;
+        check(
+            [18, 24, SURF].contains(&replay.version),
+            "unsupported mover version",
+        )?;
+        if replay.version != SURF {
+            eprintln!(
+                "Legacy v{} input on the P3046 mover: paths and teleports can differ. Diagnostic playback only, not verification.",
+                replay.version
+            );
+        }
+        Ok(replay)
+    }
+    /// Commands of a recording by any mover, also one that this game never had.
+    pub(crate) fn read_any(path: &str, level: &str) -> Result<Self> {
         // The observer CSV is comparison data, never a playback source. For compatibility
         // with the QA runner a CSV argument names the adjacent actual recording.
         let rec = std::path::Path::new(path).with_extension("rec");
@@ -126,7 +141,7 @@ impl Replay {
             let field = |i: usize| parts.get(i).copied().ok_or("missing recording field");
             let num = |i| -> Result<f32> {
                 let x = field(i)?.parse::<f32>()?;
-                check(x.abs() <= 32768., "recording bound")?;
+                check(x.abs() <= 65536., "recording bound")?;
                 Ok(x)
             };
             let v = |i: usize| -> Result<V> { Ok([num(i)?, num(i + 1)?, num(i + 2)?]) };
@@ -200,16 +215,7 @@ impl Replay {
             "expected complete 15ms inputs for this map",
         )?;
         let version = version.ok_or("missing movement version")?;
-        check(
-            [18, 24, SURF].contains(&version),
-            "unsupported mover version",
-        )?;
         let start = start.ok_or("missing seed")?;
-        if version != SURF {
-            eprintln!(
-                "Legacy v{version} input on the P3046 mover: paths and teleports can differ. Diagnostic playback only, not verification."
-            );
-        }
         Ok(Self {
             start,
             carried: mover,
@@ -227,21 +233,42 @@ impl Replay {
         }
         Ok(())
     }
+    /// The route this recording was made on.
+    #[cfg(any(local_replay_only, test))]
+    pub(crate) fn route(&self) -> (usize, usize) {
+        (self.track, self.leg)
+    }
+    #[cfg(any(local_replay_only, test))]
+    pub(crate) fn version(&self) -> i32 {
+        self.version
+    }
     pub fn apply(&self, i: usize, g: &mut Game) {
         let cmd = self.command(i, g);
         g.step(cmd);
     }
+    pub(crate) fn seed(&self, g: &mut Game) {
+        g.restart();
+        g.player = self.start;
+        g.prev = self.start;
+        // Free play keeps its own mover; it starts from the pose alone.
+        if g.surf.is_none() && !record::start(&self.start, &self.carried) {
+            eprintln!("The mover refused this recording's start state; its path will differ.");
+        }
+        g.reset_readouts(Some((self.track, self.start_segment)));
+    }
+    /// After seed(), without starting over at the first command.
+    #[cfg(any(local_replay_only, test))]
+    pub(crate) fn apply_seeded(&self, i: usize, g: &mut Game) {
+        let cmd = self.input(i, g);
+        g.step(cmd);
+    }
     fn command(&self, i: usize, g: &mut Game) -> Cmd {
         if i == 0 {
-            g.restart();
-            g.player = self.start;
-            g.prev = self.start;
-            // Free play keeps its own mover; it starts from the pose alone.
-            if g.surf.is_none() && !record::start(&self.start, &self.carried) {
-                eprintln!("The mover refused this recording's start state; its path will differ.");
-            }
-            g.reset_readouts(Some((self.track, self.start_segment)));
+            self.seed(g);
         }
+        self.input(i, g)
+    }
+    fn input(&self, i: usize, g: &mut Game) -> Cmd {
         let m = self.inputs[i];
         g.player.pitch = m.p;
         g.player.yaw = m.y;

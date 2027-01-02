@@ -18,6 +18,9 @@ use wosnext::commands::{LONGEST_TICKS, Route};
 #[cfg(any(local_replay_only, test))]
 #[allow(dead_code)]
 pub(crate) mod cup;
+#[cfg(any(local_replay_only, test))]
+#[allow(dead_code)]
+mod official;
 #[cfg(test)]
 mod tests;
 
@@ -157,6 +160,10 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
         #[cfg(local_replay_only)]
         [flag, maps, name, contract] if flag == "--cup" && contract == ID => {
             cup::serve(Path::new(maps), name)?
+        }
+        #[cfg(local_replay_only)]
+        [flag, maps, name, files @ ..] if flag == "--official" => {
+            official::compare(Path::new(maps), name, files)?
         }
         [flag] if flag == "--local-job-info" => println!("WOSLOC01 {ID}"),
         [flag, maps, name] if flag == "--local-job-build" => {
