@@ -93,8 +93,8 @@ pub(crate) struct Chart {
     events: Vec<Trigger>,
 }
 impl Chart {
-    pub fn read(files: &Files, slabs: bool) -> Result<Self> {
-        let (hulls, _, events, _) = Surf::geometry(files, &entities(files)?, slabs)?;
+    pub fn read(files: &Files) -> Result<Self> {
+        let (hulls, _, events, _) = Surf::geometry(files, &entities(files)?, true)?;
         Ok(Self { hulls, events })
     }
     /// Whether each trigger only throws the rider back (`lost`), and where
@@ -295,12 +295,13 @@ impl Surf {
         Ok((hulls, (logic, names), events, doors))
     }
     pub fn read(files: &Files) -> Result<Self> {
-        Self::build(files, false)
-    }
-    /// Terrain as solid slabs, which is how the native mover has it. Only for
-    /// scouting a map that the native mover will ride.
-    pub(crate) fn read_slabs(files: &Files) -> Result<Self> {
         Self::build(files, true)
+    }
+    /// Terrain as floors that only hold from above, as it was until
+    /// v0.1.0-alpha.7. Only to judge recordings from that time.
+    #[cfg_attr(not(any(local_replay_only, test)), allow(dead_code))]
+    pub(crate) fn read_thin(files: &Files) -> Result<Self> {
+        Self::build(files, false)
     }
     fn build(files: &Files, slabs: bool) -> Result<Self> {
         let ents = entities(files)?;

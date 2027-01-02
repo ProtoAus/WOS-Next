@@ -10,7 +10,7 @@ use super::{
 use crate::{
     course::Course,
     maps,
-    pack::{Result, bounded, check},
+    pack::{Files, Result, bounded, check},
 };
 use std::path::Path;
 use wosnext::commands::{LONGEST_TICKS, Route};
@@ -37,11 +37,26 @@ impl Game {
     }
 }
 
+type World = fn(&Files) -> Result<Surf>;
+
 fn open(root: &Path, name: &str) -> Result<(Build, Game)> {
-    open_file(root, name, &root.join(format!("{name}.bsp")))
+    open_file(root, name, &root.join(format!("{name}.bsp")), Surf::read)
 }
 
-fn open_file(root: &Path, name: &str, file: &Path) -> Result<(Build, Game)> {
+/// The map as it was when this was recorded: terrain only held from above
+/// until v0.1.0-alpha.7.
+fn open_for(root: &Path, tape: &Build) -> Result<(Build, Game)> {
+    let now = open(root, &tape.map)?;
+    if now.0.token() == tape.token() {
+        return Ok(now);
+    }
+    let file = root.join(format!("{}.bsp", tape.map));
+    let then = open_file(root, &tape.map, &file, Surf::read_thin)?;
+    check(then.0.token() == tape.token(), "wrong operator assets")?;
+    Ok(then)
+}
+
+fn open_file(root: &Path, name: &str, file: &Path, world: World) -> Result<(Build, Game)> {
     check(
         (1..=64).contains(&name.len())
             && name
@@ -56,7 +71,7 @@ fn open_file(root: &Path, name: &str, file: &Path) -> Result<(Build, Game)> {
     let (course, zone) = Course::local_identified(root, name)?;
     let mut bsp = [0; 32];
     let (files, _) = maps::read_bsp(name, file, false, true, Some(&mut bsp))?;
-    let world = Surf::read(&files)?;
+    let world = world(&files)?;
     let level = world.rules();
     let mut g = Game::spawn(Spawn::local(world.spawn));
     g.begin_surf(Box::new(world));
@@ -154,8 +169,7 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
             let bytes = bounded(path, 224 + 24 * cap)?;
             let tape = local_tape::decode(&bytes, cap).unwrap_or_else(|_| reject("format"));
             drop(bytes);
-            let (build, mut game) = open(Path::new(maps), &tape.build.map)?;
-            check(build.token() == tape.build.token(), "wrong operator assets")?;
+            let (build, mut game) = open_for(Path::new(maps), &tape.build)?;
             let teleports = replay(&mut game, &tape).unwrap_or_else(|_| reject("replay"));
             let route = match tape.route {
                 (0, 0) => "local-main".into(),

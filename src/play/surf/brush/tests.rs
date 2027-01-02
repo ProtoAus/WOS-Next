@@ -89,6 +89,9 @@ fn momentum_teleport_only_arms_named_entry_triggers() {
 /// Triggers that all have the same box, at places of their own. The middle of
 /// its model is 16 above the origin.
 fn trigger_map(triggers: &[&[(&str, &str)]]) -> crate::play::surf::Surf {
+    crate::play::surf::Surf::read(&trigger_files(triggers)).unwrap()
+}
+fn trigger_files(triggers: &[&[(&str, &str)]]) -> Files {
     let mut f = box_map(false);
     let bounds: Vec<u8> = [-32f32, -40., -16., 32., 40., 48.]
         .iter()
@@ -116,7 +119,37 @@ fn trigger_map(triggers: &[&[(&str, &str)]]) -> crate::play::surf::Surf {
         text += "}\n";
     }
     f.insert("0".into(), text.into_bytes());
-    crate::play::surf::Surf::read(&f).unwrap()
+    f
+}
+/// A flat piece of terrain, 128 wide and 300 above the ground, facing up.
+fn add_terrain(f: &mut Files) {
+    fn bytes<const N: usize, T>(list: &[T], le: fn(&T) -> [u8; N]) -> Vec<u8> {
+        list.iter().flat_map(le).collect()
+    }
+    let corners = [
+        [-64f32, -64., 300.],
+        [-64., 64., 300.],
+        [64., 64., 300.],
+        [64., -64., 300.],
+    ];
+    f.insert(
+        "3".into(),
+        bytes(corners.as_flattened(), |v| v.to_le_bytes()),
+    );
+    f.insert(
+        "12".into(),
+        bytes(&[0u16, 1, 1, 2, 2, 3, 3, 0], |v| v.to_le_bytes()),
+    );
+    f.insert("13".into(), bytes(&[0i32, 1, 2, 3], |v| v.to_le_bytes()));
+    f.insert("7".into(), vec![0; 56]);
+    f.get_mut("7").unwrap()[8] = 4;
+    f.insert("33".into(), vec![0; 20 * 9]);
+    f.get_mut("14").unwrap()[44] = 1;
+    let mut piece = vec![0; 176];
+    piece[..12].copy_from_slice(&bytes(&corners[0], |v| v.to_le_bytes()));
+    piece[20] = 1;
+    piece[32] = 1;
+    f.insert("26".into(), piece);
 }
 fn field_of<'a>(e: &[(&str, &'a str)], key: &str) -> &'a str {
     e.iter().find(|(k, _)| *k == key).map_or("", |(_, v)| v)
@@ -648,4 +681,34 @@ fn a_solid_on_a_train_blocks_where_the_train_is_now() {
     assert_eq!(fall(&h, 0.).time, still.time);
     let inside = h.trace([512., 0., 8.], [512., 0., 8.], 62.);
     assert!(inside.stuck);
+}
+
+/// Solid for everyone who plays now, and only from above for recordings from
+/// before, which have the name that the map had then.
+#[test]
+fn terrain_is_solid_and_old_recordings_keep_the_old_ground() {
+    use crate::play::surf::Surf;
+    let blocked = |map: &Surf, from: f32, to: f32| {
+        let h = map.hulls.trace([0., 0., from], [0., 0., to], 62.);
+        h.time < 1.
+    };
+    let pad = [
+        ("classname", "trigger_teleport_relative"),
+        ("origin", "512 0 0"),
+        ("teleportoffset", "100 -50 -342"),
+    ];
+    for (events, old) in [(&[&START[..]][..], 0), (&[&pad[..], &START], 1)] {
+        let mut f = trigger_files(events);
+        assert_eq!(Surf::read(&f).unwrap().rules(), old);
+        add_terrain(&mut f);
+        let (now, then) = (Surf::read(&f).unwrap(), Surf::read_thin(&f).unwrap());
+        assert_eq!((now.rules(), then.rules()), (3, old));
+        assert!(blocked(&now, 330., 280.) && blocked(&then, 330., 280.));
+        assert!(blocked(&now, 200., 260.) && !blocked(&then, 200., 260.));
+    }
+    // A map that asks for names has one name for both.
+    let mut f = trigger_files(&[&back("gone", "512 0 0"), &START]);
+    add_terrain(&mut f);
+    assert_eq!(Surf::read(&f).unwrap().rules(), 2);
+    assert_eq!(Surf::read_thin(&f).unwrap().rules(), 2);
 }

@@ -11,7 +11,7 @@ pub(crate) fn world(root: &Path, name: &str) -> Result<([u8; 32], Game)> {
     // map update reaches tournaments too.
     let file = root.join(format!("{name}.bsp")).canonicalize()?;
     if !maps::compat::course(name) || maps::compat::local_revision(root, name) {
-        let (build, g) = open_file(root, name, &file)?;
+        let (build, g) = open_file(root, name, &file, Surf::read)?;
         return Ok((build.bsp, g));
     }
     let mut bsp = [0; 32];

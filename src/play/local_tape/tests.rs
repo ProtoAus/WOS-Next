@@ -87,10 +87,11 @@ fn wire_layout_build_token_and_native_command_bytes() -> Result<()> {
 
 #[test]
 fn maps_with_newer_rules_have_names_of_their_own() -> Result<()> {
-    let builds = [0, 1, 2].map(|level| Build { level, ..build() });
-    let [a, b, c] = builds.map(|b| (b.token(), b));
-    assert!(a.0 != b.0 && b.0 != c.0 && a.0 != c.0);
-    for (token, build) in [a, b, c] {
+    let builds = [0, 1, 2, 3].map(|level| Build { level, ..build() });
+    let builds = builds.map(|b| (b.token(), b));
+    let names: std::collections::BTreeSet<_> = builds.iter().map(|b| &b.0).collect();
+    assert_eq!(names.len(), builds.len());
+    for (token, build) in builds.clone() {
         let bytes = encode(&build, (0, 1), (0, 512), 2, 4, &inputs())?;
         assert_eq!(&bytes[8..24], build.rules().as_bytes());
         // The sender and the server work the token out from the file alone.

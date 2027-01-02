@@ -87,6 +87,12 @@ fn names(contract: &str) -> String {
     rules(contract, "player names 1")
 }
 
+/// And for the other maps with terrain, which only held from above until
+/// v0.1.0-alpha.7. Recordings from that time are still judged that way.
+fn terrain(contract: &str) -> String {
+    rules(contract, "solid terrain 1")
+}
+
 fn rules(contract: &str, what: &str) -> String {
     format!(
         "{:016x}",
@@ -139,6 +145,8 @@ pub fn build(motion_dir: &std::path::Path) {
     println!("cargo:rustc-env=PADS_ID={pads}");
     let names = names(&contract);
     println!("cargo:rustc-env=NAMES_ID={names}");
+    let terrain = terrain(&contract);
+    println!("cargo:rustc-env=TERRAIN_ID={terrain}");
     println!("cargo:rustc-env=COURSE_SOURCES={sources}");
     if env::var_os("CARGO_FEATURE_DESKTOP").is_some()
         || env::var_os("CARGO_FEATURE_LOCAL_CHECKER").is_some()
@@ -152,6 +160,7 @@ pub fn build(motion_dir: &std::path::Path) {
     println!("cargo::metadata=course_id={contract}");
     println!("cargo::metadata=pads_id={pads}");
     println!("cargo::metadata=names_id={names}");
+    println!("cargo::metadata=terrain_id={terrain}");
     println!("cargo::metadata=shaders={out}");
     for path in ["build.rs", "motion"] {
         track(path);

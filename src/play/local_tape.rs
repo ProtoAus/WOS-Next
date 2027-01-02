@@ -10,9 +10,14 @@ mod tests;
 
 const FORMAT: &str = "WOSLOC01";
 /// The rules a recording was made by: those of every map, those of maps whose
-/// speed pads once pushed the wrong way, and those of maps with triggers that
-/// ask for a player's name (build.rs).
-const RULES: [&str; 3] = [env!("COURSE_ID"), env!("PADS_ID"), env!("NAMES_ID")];
+/// speed pads once pushed the wrong way, those of maps with triggers that ask
+/// for a player's name, and those of other maps with terrain (build.rs).
+const RULES: [&str; 4] = [
+    env!("COURSE_ID"),
+    env!("PADS_ID"),
+    env!("NAMES_ID"),
+    env!("TERRAIN_ID"),
+];
 const HEADER: usize = 192;
 const FRAME: usize = 24;
 const CHECKSUM: usize = 32;

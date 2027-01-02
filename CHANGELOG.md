@@ -4,6 +4,10 @@
 
 - **Maps that give you a name**: many maps quietly call you something on the way, for example after a stage, and use it to decide where a teleport takes you. That works now on about 75 installed surf maps. Stages lead on instead of back (LT Unicorn, Parc Colore), shortcuts and wrong turns send you back as the map wants (Cement, Monolith, Forgotten), and LT Unicorn's bonuses 1 and 4 start on their floor. Checked against 258 real Momentum runs. On a few maps, such as Bossfight, Chaos and Kitsune, names also come from buttons or doors; there these teleports stay off as before. Runs on maps with such teleports are recorded again, under rules of their own. All other recordings stay valid.
 
+- **Solid ground**: terrain on your own maps is solid now, as in Momentum. Before, it only held you from above, so a ramp could catch or drop you where Momentum lets you glide on, for example on 666, Vegetables, Nyx and Boreas. Compared with 189 real Momentum runs, 71 places are right that were not, and none got worse. Recordings from before stay valid and are judged with the old ground.
+
+- **Tournaments** need this version: the server judges with the solid ground too. Older games stay in the lobby and see tournaments again after their update.
+
 ## v0.1.0-alpha.7 — Slides and round endings
 
 - **Slides**: land from a booster or a fast ramp and your rider slides side-on with sparks and a scraping sound, then runs on as they slow down. Ducked, it is a baseball slide. Fast running looks better too: longer steps, and legs that no longer trail behind.

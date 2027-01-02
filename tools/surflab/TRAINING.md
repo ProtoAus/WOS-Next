@@ -18,7 +18,7 @@ All three fixtures below that used to get stuck now finish from rest, and a fres
 
 What it took, besides the field:
 
-* **Terrain as the native mover has it.** The scout for reviewed maps used to fly through rock: on the local mover, terrain is a one-sided floor. An early "finish" on Demise was such a line. Scouts now get every triangle as a slab with all edge planes. Ordinary play is unchanged.
+* **Terrain as the native mover has it.** The scout for reviewed maps used to fly through rock: on the local mover, terrain was a one-sided floor. An early "finish" on Demise was such a line. Scouts now get every triangle as a slab with all edge planes. Play on local maps has since moved to the same solid terrain.
 * **A scout and a follower** on reviewed maps, because the exact native mover is about 50 times slower. If the follower loses the path, the search without a scout still runs.
 * **Hopping.** A rider who lands fast jumps on at once instead of running.
 * **The relay:** short beams from the most energetic riders of every stretch.

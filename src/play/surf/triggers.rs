@@ -419,12 +419,14 @@ impl Surf {
     /// Which rules recordings on this map go by, see local_tape.rs. Speed pads
     /// were once sent along their own angle on every map, and Momentum's and
     /// relative teleports did nothing. Later, triggers that ask for a player's
-    /// name did nothing. Where neither was wrong, the first rules are still
-    /// right.
+    /// name did nothing, and terrain only held from above. Where none of that
+    /// was wrong, the first rules are still right.
     pub(crate) fn rules(&self) -> usize {
         let newer = |t: &Trigger| t.need.as_ref().is_some_and(Filter::newer);
         if self.events.iter().any(newer) {
             2
+        } else if self.hulls.solid_terrain() {
+            3
         } else {
             usize::from(self.events.iter().any(|t| t.newer))
         }

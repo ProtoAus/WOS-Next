@@ -8,6 +8,7 @@ fn main() {
         ("COURSE_ID", "DEP_WOSNEXT_COURSE_ID"),
         ("PADS_ID", "DEP_WOSNEXT_PADS_ID"),
         ("NAMES_ID", "DEP_WOSNEXT_NAMES_ID"),
+        ("TERRAIN_ID", "DEP_WOSNEXT_TERRAIN_ID"),
         ("WOS_SHADER_DIR", "DEP_WOSNEXT_SHADERS"),
     ] {
         println!(

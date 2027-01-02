@@ -69,11 +69,7 @@ fn mount(name: &str) -> Result<Game> {
     let root = paths::course_maps(&key);
     let mut bsp = [0; 32];
     let (files, _) = maps::read_bsp(&id, &file, false, true, Some(&mut bsp))?;
-    let world = if native(&key) {
-        Surf::read_slabs(&files)?
-    } else {
-        Surf::read(&files)?
-    };
+    let world = Surf::read(&files)?;
     let mut game = Game::spawn(Spawn::local(world.spawn));
     game.points = maps::viewpoints(&files)?;
     game.begin_surf(Box::new(world));
@@ -114,7 +110,7 @@ fn chart(name: &str, game: &Game) -> Result<Chart> {
         game.guide_files.is_some_and(|f| f.bsp == bsp),
         "map changed while planning",
     )?;
-    Chart::read(&files, native(&id.to_ascii_lowercase()))
+    Chart::read(&files)
 }
 
 fn select(game: &Game, token: &str) -> Result<Target> {

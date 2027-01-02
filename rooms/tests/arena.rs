@@ -371,7 +371,7 @@ async fn capacity_is_per_mode_and_a_departure_reopens_the_seat() {
 #[ignore = "requires disposable invitations from rooms/tools/test.sh"]
 async fn cup_only_client_keeps_its_offer_and_cannot_claim_an_arena() {
     // A WSR6 client that knows only the original player stream and the
-    // server's WSC3 offer. Never open the second player stream.
+    // server's WSC4 offer. Never open the second player stream.
     let mut f = Fixture::start(23..24, true).await;
     let path = PathBuf::from(std::env::var_os("SURF_TEST_KEYS").unwrap()).join("players/rider24");
     let mut roots = quinn::rustls::RootCertStore::empty();
@@ -398,7 +398,7 @@ async fn cup_only_client_keeps_its_offer_and_cannot_claim_an_arena() {
         let (mut cup_tx, mut cup_rx) = conn.accept_bi().await.unwrap();
         let mut offer = [0; 4];
         cup_rx.read_exact(&mut offer).await.unwrap();
-        assert_eq!(&offer, b"WSC3");
+        assert_eq!(&offer, b"WSC4");
         cup_tx.write_all(&offer).await.unwrap();
         let mut length = [0; 2];
         cup_rx.read_exact(&mut length).await.unwrap();

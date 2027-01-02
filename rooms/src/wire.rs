@@ -124,7 +124,7 @@ pub(crate) mod arena;
 // The one relay-initiated bidirectional stream is independent of those
 // opened by the player. An old WSR6 client never accepts or answers the
 // four-byte offer; never send a directory snapshot until it does.
-const CUP_VERSION: &[u8; 4] = b"WSC3";
+const CUP_VERSION: &[u8; 4] = b"WSC4";
 pub(crate) const CUP_COMMAND: usize = 4096;
 pub(crate) const CUP_SNAPSHOT: usize = 16384;
 

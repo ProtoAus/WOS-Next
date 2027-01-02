@@ -15,7 +15,7 @@ struct Candidate<'a> {
     origin: V,
 }
 impl Hulls {
-    fn nearby<'a>(&'a self, origin: V, terrain: bool, out: &mut Vec<Candidate<'a>>) {
+    fn nearby<'a>(&'a self, origin: V, out: &mut Vec<Candidate<'a>>) {
         let bounds = Bounds {
             lo: add(origin, LO),
             hi: add(origin, HI),
@@ -37,7 +37,7 @@ impl Hulls {
             out.push(Candidate {
                 distance: dot(d, d),
                 planes,
-                terrain,
+                terrain: b.terrain,
                 origin,
             });
         });
@@ -45,12 +45,12 @@ impl Hulls {
 
     pub(crate) fn wreck_mesh(&self, origin: V) -> Vec<[V; 3]> {
         let mut near = Vec::new();
-        self.nearby(origin, false, &mut near);
+        self.nearby(origin, &mut near);
         if let Some(t) = &self.platforms {
-            t.nearby(origin, true, &mut near);
+            t.nearby(origin, &mut near);
         }
         for r in &self.riders {
-            r.hulls.nearby(sub(origin, r.shift), false, &mut near);
+            r.hulls.nearby(sub(origin, r.shift), &mut near);
         }
         near.sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance));
         let mut result = Vec::new();
@@ -58,7 +58,7 @@ impl Hulls {
         let mut work = 65_536usize;
         for c in near {
             let planes = c.planes;
-            // Platform side planes bound the triangle, but are not faces.
+            // The other planes of terrain bound the triangle, but are not faces.
             for (face, p) in
                 planes
                     .iter()

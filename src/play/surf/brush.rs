@@ -93,6 +93,8 @@ struct Solid {
     end: usize,
     event: Option<usize>,
     contents: i32,
+    /// One triangle of the ground. Its first plane is the side to see.
+    terrain: bool,
 }
 struct Node {
     bounds: Bounds,
@@ -280,6 +282,7 @@ impl<'a> Builder<'a> {
             end: self.hulls.planes.len(),
             event,
             contents,
+            terrain: false,
         });
         Ok(())
     }
@@ -365,6 +368,7 @@ impl<'a> Builder<'a> {
                     end: self.hulls.planes.len(),
                     event: None,
                     contents: SOLID,
+                    terrain: false,
                 });
             }
         }

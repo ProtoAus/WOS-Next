@@ -182,8 +182,8 @@ Deep plans before it steers:
   path leads nowhere, the search described below still runs, with 3 million
   steps kept aside for it.
 * A scout has terrain as the native mover has it, triangle by triangle as a
-  slab with all edge planes. In play, local maps treat terrain as one-sided
-  floors. Without this a scout flies through rock that the native rider hits.
+  slab with all edge planes. Play on local maps uses the same solid terrain.
+  Without this a scout flies through rock that the native rider hits.
 
 Set `WOS_LAB_TRACE=1` with `--surf-search` for one line per attempt.
 

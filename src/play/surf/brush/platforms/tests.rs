@@ -39,6 +39,7 @@ fn world(triangles: &[Tri], boxes: &[BoxSpec]) -> Hulls {
                 end: start + 6,
                 event,
                 contents: super::SOLID,
+                terrain: false,
             });
         }
         let count = world.solids.len() - first;

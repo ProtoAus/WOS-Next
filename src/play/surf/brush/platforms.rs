@@ -5,9 +5,10 @@ use super::*;
 #[cfg(test)]
 mod tests;
 impl Builder<'_> {
-    /// Terrain as the native mover has it: every triangle is a slab. Instead
-    /// of the one-sided floors, for a scout that must not find a way which the
-    /// native mover then cannot ride.
+    /// Terrain as Momentum and the native mover have it: every triangle is a
+    /// slab. Compared with 189 Momentum runs on 74 maps, the one-sided floors
+    /// caught or dropped riders 71 times where these do not, and never the
+    /// other way round.
     pub(in crate::play::surf) fn slabs(&mut self) -> Result<()> {
         let (hulls, surfaces) = (&mut self.hulls, self.surfaces);
         crate::scene::terrain(self.f, BLOCK, |tri, id, second| {
@@ -20,6 +21,10 @@ const THICK: f32 = 4.;
 /// Triangles steeper than this are no one-sided floor.
 const STEEP: f32 = 0.12;
 impl Hulls {
+    /// Whether any ground is here as slabs.
+    pub(in crate::play::surf) fn solid_terrain(&self) -> bool {
+        self.solids.iter().any(|s| s.terrain)
+    }
     /// The planes of BIH_TriangleNextPlane, in its order. Without the nine that
     /// pair an edge with a side of the player's box, the top of an overhang
     /// would hold a player who is still a body's width away from it.
@@ -74,6 +79,7 @@ impl Hulls {
             end,
             event: None,
             contents: SOLID,
+            terrain: true,
         });
     }
     pub(in crate::play::surf) fn add_platforms(
@@ -138,6 +144,7 @@ impl Hulls {
             end: start + 4,
             event: None,
             contents: SOLID,
+            terrain: true,
         });
     }
     pub(super) fn floor_trace<const AUDIO: bool>(
