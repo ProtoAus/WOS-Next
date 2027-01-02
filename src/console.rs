@@ -209,14 +209,13 @@ fn description(k: &str) -> &'static str {
             "Show the lines of the selected save: 0 never, 1 with the save window or after a load, 2 always."
         }
         "run_record" => {
-            "Keep your input with each finished run in runs/ on this computer: mouse, bound keys, view. It stays there unless you set up a sender (run_send)."
+            "Keep your input with each finished run in runs/ on this computer: mouse, bound keys, view. It stays there unless you link Steam or set up a sender (run_send)."
         }
         "tas_prompt" => {
             "Open the WOS confirmation form for a new SurfLab best this map session. Never auto-post. 0 off, 1 on."
         }
-        "run_send" if cfg!(windows) => "Automatic sender unavailable on Windows.",
         "run_send" => {
-            "Let ./sender, if you put one there, send new best times: 1 on, 0 off. Without it nothing is sent."
+            "Send clean best times to the official boards once Steam is linked, and through ./sender if you put one there: 1 on, 0 off."
         }
         "+showscores" => "Leaderboard of this map. Hold it, or tap to keep it open.",
         "name" => {

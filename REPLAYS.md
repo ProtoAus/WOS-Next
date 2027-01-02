@@ -102,12 +102,14 @@ nothing.
 
 ## Local timers and automatic submissions
 
-On a configured installation leave `run_record 1` and `run_send 1` on. Start a route normally, or use `main`, `stage N` or `bonus N`. An eligible personal best (PB) starts the sender in the background. It also checks for unfinished submissions shortly after launch. A saved time is **not** a confirmation. The public WOS leaderboard is read-only; TAS posting still needs separate confirmation.
+On a configured installation leave `run_record 1` and `run_send 1` on. Start a route normally, or use `main`, `stage N` or `bonus N`. An eligible personal best (PB) starts the sender in the background. It also checks for unfinished submissions shortly after launch. A saved time is **not** a confirmation. That sender does not write to the public WOS leaderboard; TAS posting still needs separate confirmation.
 
 - The six pinned native layouts retain their own checker and `.wosc` format. Downloading a zone file does not add a native layout.
 - Other playable timed layouts use the local BSP mover. Their time-only rows stay in `runs/local/<map>/`. An interactive session also keeps a `.wosl` command replay of the best of each route there, with or without a sender. It contains the route, movement commands, view angles, clock, declared segment count and exact map and zone identities, not BSPs, zone files, save states or raw keystrokes. Old time-only rows can't be submitted retroactively.
 - The updated sender checks which builds its server accepts **before** uploading these replays. Until the server supports your exact build and recording length, your times stay local. Eligible main finishes, stage splits, standalone stages and bonuses are replayed separately from native courses. A confirmed placement appears under **Next local** for a linked account. Checkpoint and movement rules can differ from WOS; see [Maps](MENU.md#hosted-map-downloads).
 - Clean and declared segmented PBs are separate. For segments, use a save from the same attempt in this session. The recorder needs a continuous input path from a valid start; a position restored only from disk, practice or missing history is not sufficient. Restart after enabling recording or returning to standard movement. A successful replay confirms the clock, not who produced the inputs or whether saves were used.
+
+The download has no sender. There, [Link Steam](MENU.md#times-on-the-official-world-of-surf-boards) sends the same `.wosl` recordings of clean runs to the official World of Surf boards, signed with a key that stays in `cfg/account.key`. `cfg/account.sent` notes what became of each.
 
 Use `run_send 0` to stop automatic sending, or `--offline` for local play. Previously saved eligible recordings can be picked up when sending resumes.
 

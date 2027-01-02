@@ -63,6 +63,50 @@ int menu_web_get(CURL *c, const char *url, uint8_t *data, size_t capacity,
   return (int)status;
 }
 
+// One form or recording for World of Surf, or with no body a question about it.
+// The answer is a few short lines. 0 without an answer.
+int menu_post(const char *url, const char *const *headers, size_t count,
+              const void *body, size_t size, uint8_t *data, size_t capacity,
+              size_t *used) {
+  CURL *c = curl_easy_init();
+  if (!c)
+    return 0;
+  struct Buffer buf = {data, capacity, 0};
+  struct curl_slist *list = NULL;
+  long status = 0;
+  int ok = 1;
+  for (size_t i = 0; i < count && ok; i++) {
+    struct curl_slist *more = curl_slist_append(list, headers[i]);
+    ok = more != NULL;
+    if (more)
+      list = more;
+  }
+  if (ok && !curl_easy_setopt(c, CURLOPT_URL, url) &&
+      !curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https") &&
+      !curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L) &&
+      !curl_easy_setopt(c, CURLOPT_PROXY, "") &&
+      !curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L) &&
+      !curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L) &&
+      !curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L) &&
+      !curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 6000L) &&
+      !curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 256L) &&
+      !curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 20L) &&
+      !curl_easy_setopt(c, CURLOPT_TIMEOUT, 180L) &&
+      !curl_easy_setopt(c, CURLOPT_USERAGENT, "WOS-Next/1") &&
+      !curl_easy_setopt(c, CURLOPT_HTTPHEADER, list) &&
+      !curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, receive) &&
+      !curl_easy_setopt(c, CURLOPT_WRITEDATA, &buf) &&
+      (!body || (!curl_easy_setopt(c, CURLOPT_POST, 1L) &&
+                 !curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)size) &&
+                 !curl_easy_setopt(c, CURLOPT_POSTFIELDS, body))) &&
+      curl_easy_perform(c) == CURLE_OK)
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+  curl_easy_cleanup(c);
+  curl_slist_free_all(list);
+  *used = buf.used;
+  return (int)status;
+}
+
 // A whole .gz in memory. 0 if damaged, or if it needs more room than given.
 size_t gunzip(const uint8_t *data, size_t size, uint8_t *dest, size_t room) {
   if (size > UINT32_MAX || room > UINT32_MAX)

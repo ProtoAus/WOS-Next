@@ -17,6 +17,8 @@ mod material;
 #[cfg(feature = "menu-web")]
 mod menu_web;
 mod mounts;
+#[cfg(all(feature = "rooms", feature = "menu-web"))]
+mod official;
 mod online;
 mod pace;
 mod pack;
@@ -936,6 +938,17 @@ fn run() -> Result<()> {
     let mut pace = pace::Pace::default();
     let mut waited = Duration::ZERO;
     let mut sender = sender::Sender::open(allow_tas && !has("--exec"), &mut c);
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    let mut official = official::Official::open(
+        playing
+            && !capture
+            && !recording_requested
+            && !wosnext::SURF_TRIAL
+            && !has("--factory")
+            && !has("--offline")
+            && !has("--exec"),
+        "runs/local".into(),
+    );
     let mut told = playing && !capture && !has("--factory") && borrowed(&scene, &mut g);
     // The best of each route keeps its inputs, sender or not. A time alone can
     // never be checked later, and so never get on a board. It stays here.
@@ -1062,6 +1075,8 @@ fn run() -> Result<()> {
         });
         recording.poll(&mut c);
         kept |= g.new_times(&mut c);
+        #[cfg(all(feature = "rooms", feature = "menu-web"))]
+        official.frame(kept, &mut g.saves, &mut c);
         sender.frame(std::mem::take(&mut kept), now, &mut g.saves, &mut c);
         // The hand on the mouse, in degrees: the player's, or in a replay the
         // recorded one.

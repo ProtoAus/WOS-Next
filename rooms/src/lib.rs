@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! An opt-in social layer, independent of the player ABI, movement and recordings.
+pub mod account;
 pub mod arena;
 mod client;
 pub mod cup;

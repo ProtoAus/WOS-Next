@@ -27,6 +27,11 @@ impl Public {
         }
         (self.profile.len() == 12).then_some(&self.profile)
     }
+    /// Nobody's page was chosen here yet.
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    pub(crate) fn unmarked(&self) -> bool {
+        self.bookmark.is_empty()
+    }
     pub fn visiting(&self) -> bool {
         self.profile != self.bookmark
     }

@@ -22,6 +22,8 @@ mod account;
 mod arena;
 #[cfg(feature = "rooms")]
 mod greeting;
+#[cfg(all(feature = "rooms", feature = "menu-web"))]
+mod link;
 mod story;
 mod style;
 #[cfg(feature = "rooms")]
@@ -43,6 +45,10 @@ fn mid([_, y, _, h]: Rect, size: f32) -> f32 {
     (y + (h + size * 0.70) * 0.5).round()
 }
 impl Ui {
+    #[cfg(not(all(feature = "rooms", feature = "menu-web")))]
+    fn link_chip(&mut self, _: &Browser, _: Rect) -> bool {
+        false
+    }
     fn menu_panel(&mut self, r: Rect, header: f32, [opacity, corner, blur]: Look) {
         // Opt into browser chrome on the shared window pipeline.
         self.quad(
@@ -281,6 +287,10 @@ impl Ui {
             if b.greeting.open {
                 self.greeting(b, look);
             }
+            #[cfg(all(feature = "rooms", feature = "menu-web"))]
+            if b.link.open {
+                self.link_card(b, look);
+            }
             return;
         }
         self.clipped(
@@ -299,6 +309,10 @@ impl Ui {
         #[cfg(feature = "rooms")]
         if b.greeting.open {
             self.greeting(b, look);
+        }
+        #[cfg(all(feature = "rooms", feature = "menu-web"))]
+        if b.link.open {
+            self.link_card(b, look);
         }
     }
     // Crop the edge rows of a scrolling list in the existing quad stream.

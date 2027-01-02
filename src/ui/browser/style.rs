@@ -18,6 +18,9 @@ impl Ui {
         let primary = active && matches!(hit, Hit::Load | Hit::Retry | Hit::Back);
         #[cfg(feature = "rooms")]
         let primary = primary || hit == Hit::Name(true);
+        #[cfg(all(feature = "rooms", feature = "menu-web"))]
+        let primary =
+            primary || hit == Hit::Link(crate::console::browser::link::Button::Yes) && active;
         let page = matches!(hit, Hit::Page(_));
         let fg = if primary {
             DEEP

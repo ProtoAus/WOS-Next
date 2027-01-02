@@ -14,6 +14,8 @@ mod editions;
 pub mod greeting;
 mod io;
 pub mod layout;
+#[cfg(all(feature = "rooms", feature = "menu-web"))]
+pub mod link;
 mod scroll;
 use scroll::Scroll;
 pub mod story;
@@ -152,6 +154,9 @@ pub enum Hit {
     Arena(Arena),
     #[default]
     None,
+    /// Linking Steam.
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    Link(link::Button),
     /// The answer to the question for a name.
     #[cfg(feature = "rooms")]
     Name(bool),
@@ -217,6 +222,8 @@ pub struct Browser {
     pub cup: tournament::Menu,
     #[cfg(feature = "rooms")]
     pub greeting: greeting::Greeting,
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    pub link: link::Link,
     pub page: usize,
     pub layout: Layout,
     pub revision: u64,
@@ -295,6 +302,8 @@ impl Browser {
         Self {
             #[cfg(feature = "rooms")]
             greeting: Default::default(),
+            #[cfg(all(feature = "rooms", feature = "menu-web"))]
+            link: Default::default(),
             account: Default::default(),
             page: 0,
             stance: 0,
@@ -846,6 +855,7 @@ impl Browser {
             || self.account.open
             || self.cup.ranks.naming.is_some()
             || self.greeting.open
+            || self.link.open
             || self.start_map.is_some()
     }
     fn selected_player(&self, p: &Player) -> bool {
@@ -1154,6 +1164,10 @@ impl Browser {
         }
         if self.missions() {
             return self.mission_hit(at);
+        }
+        #[cfg(all(feature = "rooms", feature = "menu-web"))]
+        if self.page == ACCOUNT && self.link_button().is_some_and(has) {
+            return Hit::Link(link::Button::Open);
         }
         if self.page == ACCOUNT {
             for (i, page) in [story::STORY, story::EVENTS].into_iter().enumerate() {
@@ -1730,6 +1744,11 @@ impl Console {
     pub(super) fn browser_event(&mut self, e: &Event, key: &str) {
         #[cfg(feature = "rooms")]
         if self.greeting_input(e, key) {
+            self.picker.revision = self.picker.revision.wrapping_add(1);
+            return;
+        }
+        #[cfg(all(feature = "rooms", feature = "menu-web"))]
+        if self.link_input(e, key) {
             self.picker.revision = self.picker.revision.wrapping_add(1);
             return;
         }

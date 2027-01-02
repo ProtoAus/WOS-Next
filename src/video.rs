@@ -185,6 +185,8 @@ unsafe extern "C" {
     fn gpu_cursor(edge: i32);
     fn gpu_pointer(show: i32);
     fn gpu_steam() -> i32;
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    fn gpu_browse(url: *const c_char) -> i32;
     fn gpu_keyboard(show: i32, x: f32, y: f32, w: f32, h: f32) -> i32;
     fn gpu_close();
     fn gpu_fonts(
@@ -233,6 +235,11 @@ pub fn ticks_ns() -> u64 {
 }
 pub fn copy(s: &str) -> bool {
     CString::new(s).is_ok_and(|t| unsafe { gpu_copy(t.as_ptr()) != 0 })
+}
+/// One of World of Surf's pages in the player's browser.
+#[cfg(all(feature = "rooms", feature = "menu-web"))]
+pub fn browse(url: &str) -> bool {
+    CString::new(url).is_ok_and(|t| unsafe { gpu_browse(t.as_ptr()) != 0 })
 }
 pub fn paste() -> String {
     let mut b = [0; 2048];

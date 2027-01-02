@@ -2096,6 +2096,11 @@ int gpu_keyboard(int show, float x, float y, float w, float h) {
                (int)(x * sx), (int)(y * sy), (int)(w * sx), (int)(h * sy));
   return SDL_OpenURL(url);
 }
+// The player's own browser, for World of Surf's pages and nothing else.
+int gpu_browse(const char *url) {
+  static const char ours[] = "https://proto.bar/";
+  return !SDL_strncmp(url, ours, sizeof(ours) - 1) && SDL_OpenURL(url);
+}
 int gpu_steam(void) { return steam_screen(); }
 void gpu_pointer(int show) {
   if (show)

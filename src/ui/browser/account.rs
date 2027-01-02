@@ -64,6 +64,7 @@ impl Ui {
                     false,
                     true,
                 );
+            } else if self.link_chip(b, rect) {
             } else if i == 0
                 && let Some(player) = p.books.iter().find(|a| !a.player.is_empty())
             {

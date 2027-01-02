@@ -2,6 +2,8 @@
 
 ## Next
 
+- **Your times on the official World of Surf boards**: choose **Link Steam** on the Account page and sign in once in your browser. Your clean best times of surf maps then go to the official boards by themselves, main, stages and bonuses, including the ones you recorded since v0.1.0-alpha.6. The server flies every recording again before it counts, and the game tells you your rank. They count for Story and Events there too. Nothing is sent before you link. [How it works](MENU.md#times-on-the-official-world-of-surf-boards).
+
 - **Maps that give you a name**: many maps quietly call you something on the way, for example after a stage, and use it to decide where a teleport takes you. That works now on about 75 installed surf maps. Stages lead on instead of back (LT Unicorn, Parc Colore), shortcuts and wrong turns send you back as the map wants (Cement, Monolith, Forgotten), and LT Unicorn's bonuses 1 and 4 start on their floor. Checked against 258 real Momentum runs. On a few maps, such as Bossfight, Chaos and Kitsune, names also come from buttons or doors; there these teleports stay off as before. Runs on maps with such teleports are recorded again, under rules of their own. All other recordings stay valid.
 
 - **Solid ground**: terrain on your own maps is solid now, as in Momentum. Before, it only held you from above, so a ramp could catch or drop you where Momentum lets you glide on, for example on 666, Vegetables, Nyx and Boreas. Compared with 189 real Momentum runs, 71 places are right that were not, and none got worse. Recordings from before stay valid and are judged with the old ground.

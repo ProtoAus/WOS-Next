@@ -364,3 +364,37 @@ fn the_first_question_can_be_answered_by_controller() {
         assert!(c.actions.is_empty());
     }
 }
+
+#[cfg(all(feature = "rooms", feature = "menu-web"))]
+#[test]
+fn steam_is_linked_by_controller() {
+    use crate::{
+        console::browser::Browser,
+        official::{Ask, State},
+    };
+    let mut c = console();
+    c.browser = Some(Box::new(Browser::new(false)));
+    (c.picker.open, c.picker.launch) = (true, true);
+    c.link_state(State::Off);
+    assert!(c.open_link());
+    assert_eq!(c.pad_screen(), Screen::Link);
+    press(&mut c, START); // the controller is in use now, and nothing else happens
+    assert_eq!(c.pad_hints(), [(A, "Link Steam"), (B, "Not now")]);
+    press(&mut c, A);
+    assert_eq!(c.link_asks(), [Ask::Link]);
+    c.link_state(State::Number {
+        name: "Skye".into(),
+        was: String::new(),
+    });
+    assert!(c.pad_hints().contains(&(X, "Delete")));
+    c.event(&Event::new(4, "12")); // Steam's keyboard
+    press(&mut c, 14); // right: another digit
+    press(&mut c, 11); // up
+    press(&mut c, 14);
+    press(&mut c, A);
+    assert_eq!(c.link_asks(), [Ask::Number("1210".into())]);
+    c.link_state(State::Linked("Skye".into()));
+    press(&mut c, START);
+    press(&mut c, B);
+    assert_eq!(c.pad_screen(), Screen::Browser);
+}

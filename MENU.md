@@ -47,6 +47,23 @@ A directory connects up to 32 people across all maps. There is no peer-to-peer s
 
 `--online DIR` still joins directly and remembers the path at normal exit if connected. Resolution order: explicit selection, `WOS_ONLINE`, saved `cfg/online.path`, then an operator-bundled `online/` guest folder. `--forget-online` only clears the saved path. No profile means no automatic directory connection. Use the **rooms** desktop for manual builds. Tools, capture, replay, private rooms and LAN never implicitly select an Internet directory. Keep LAN relays off the Internet. To test startup without real Internet traffic: `bash rooms/tools/autojoin.sh`.
 
+### Times on the official World of Surf boards
+
+Open **Account** and choose **Link Steam**, or press **F11** there or in the map browser. You do this once per computer, and only if you want to.
+
+1. Your browser opens a World of Surf page. Sign in with Steam there. The game never sees your password.
+2. The page shows four digits. Type them in the game. That's all: the button now shows your Steam name.
+
+No browser on that computer? Choose **Copy address** and open it anywhere else.
+
+From then on every clean best time of a surf map goes to World of Surf by itself, including the ones you already have. A server flies your recording again, command by command, and puts the time on the official board and into Story and Events when it arrives at the same finish on the same tick. The game tells you your rank, or what was wrong. Nothing is sent before you link.
+
+- **Clean** means from the start zone to the end without loading a save. Main, stages and bonuses count, also a stage passed on the way through the whole map.
+- Only times with a recording count: v0.1.0-alpha.6 or later, with `run_record 1`. Older times have no inputs to check.
+- **Your copy differs from the lobbies'**: your map or its zones are not the ones the official boards use. Get the map again in **Free Play** and fly it again.
+- Some maps have no official board for Next yet. Times there count for medals.
+- `run_send 0` in the console stops the sending. To unlink, open **proto.bar/ftesurf/board/link**. Times that could not be sent wait on your computer.
+
 ### Steam and personal times (configured installations)
 
 Open **Account → Steam & records**, or press **F11** in the map browser. If already linked, you’ll see your times. **My progress** lets returning players use their verified profile for Story and Events when there’s no saved public profile.

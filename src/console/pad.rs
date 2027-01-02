@@ -156,6 +156,9 @@ pub enum Screen {
     /// The question for a name at the first start.
     #[cfg_attr(not(feature = "rooms"), allow(dead_code))]
     Name,
+    /// Linking Steam.
+    #[cfg_attr(not(all(feature = "rooms", feature = "menu-web")), allow(dead_code))]
+    Link,
     Hud,
     Browser,
     Account,
@@ -320,8 +323,10 @@ impl Console {
     #[cfg(feature = "rooms")]
     fn pad_greet(&mut self) {
         let open = (self.browser.as_ref()).is_some_and(|b| b.greeting.open);
+        #[cfg(feature = "menu-web")]
+        let open = open || (self.browser.as_ref()).is_some_and(|b| b.link.typing());
         if open && !self.pad.greeted {
-            self.pad_text(Screen::Name);
+            self.pad_text(self.pad_screen());
         } else if !open && self.pad.greeted {
             video::keyboard(None);
         }
@@ -332,6 +337,10 @@ impl Console {
         #[cfg(feature = "rooms")]
         if self.picker.open && (self.browser.as_ref()).is_some_and(|b| b.greeting.open) {
             return Screen::Name;
+        }
+        #[cfg(all(feature = "rooms", feature = "menu-web"))]
+        if self.picker.open && (self.browser.as_ref()).is_some_and(|b| b.link.open) {
+            return Screen::Link;
         }
         #[cfg(feature = "rooms")]
         if self.room_draft.is_some() {
@@ -485,13 +494,15 @@ impl Console {
         match (screen, key) {
             (Screen::Watch, _) => self.pad_watch(key),
             (Screen::Bindings, _) => self.pad_bindings(key),
-            (Screen::Chat | Screen::Console | Screen::Name, A) => self.pad_key("Return"),
-            (Screen::Name, X) => self.pad_key("Backspace"),
+            (Screen::Chat | Screen::Console | Screen::Name | Screen::Link, A) => {
+                self.pad_key("Return")
+            }
+            (Screen::Name | Screen::Link, X) => self.pad_key("Backspace"),
             (Screen::Console, X) => self.pad_key("Tab"),
             (_, START) => match screen {
                 // The first menu has nothing behind it.
                 Screen::Picker if self.picker.launch => (),
-                Screen::Name => (),
+                Screen::Name | Screen::Link => (),
                 Screen::Browser => self.browser_action(browser::Hit::Close),
                 _ => self.pad_key("Escape"),
             },
@@ -608,6 +619,10 @@ impl Console {
             }
             #[cfg(feature = "rooms")]
             Screen::Name => self.browser.as_ref().map(|b| b.greeting_card().field),
+            #[cfg(all(feature = "rooms", feature = "menu-web"))]
+            Screen::Link => (self.browser.as_ref())
+                .filter(|b| b.link.typing())
+                .map(|b| b.link_card().field),
             Screen::Browser => self.browser.as_mut().and_then(|b| b.search_field()),
             Screen::Picker => Some(self.picker.layout.search),
             Screen::Console => {
@@ -670,7 +685,12 @@ impl Console {
 
     fn pad_move(&mut self, screen: Screen, dir: Dir) {
         match screen {
-            Screen::Bindings | Screen::Watch | Screen::Chat | Screen::Console | Screen::Name => {
+            Screen::Bindings
+            | Screen::Watch
+            | Screen::Chat
+            | Screen::Console
+            | Screen::Name
+            | Screen::Link => {
                 return self.pad_key(dir.key());
             }
             Screen::Hud if self.pad.pressed => {
@@ -800,6 +820,7 @@ impl Console {
                 | Screen::Chat
                 | Screen::Console
                 | Screen::Name
+                | Screen::Link
         ) {
             self.pad.focus = None;
             return;
@@ -1104,6 +1125,21 @@ impl Console {
                     out.push((X, "Play from here"));
                 }
                 out.push((B, "Close"));
+                return out;
+            }
+            #[cfg(all(feature = "rooms", feature = "menu-web"))]
+            Screen::Link => {
+                let Some(b) = &self.browser else { return out };
+                // The captions name keys of the keyboard at their end.
+                let word = |text: &'static str| text.split("  ").next().unwrap_or(text);
+                out.extend(b.link.yes().map(|text| (A, word(text))));
+                if b.link.typing() {
+                    out.push((X, "Delete"));
+                    if video::steam() {
+                        out.push((Y, "Keyboard"));
+                    }
+                }
+                out.push((B, word(b.link.no())));
                 return out;
             }
             Screen::Chat | Screen::Name => {
