@@ -198,7 +198,15 @@ impl Folder {
     fn differs(&self, name: &str, bytes: &[u8]) -> bool {
         // The server people chose stays theirs, and so does its address.
         if name.starts_with("online/") && self.game.join("online").exists() {
-            return false;
+            // Except a second way to that very server.
+            let address = "online/address";
+            let same = || {
+                let new = fs::read(self.root.join("new").join(address)).ok()?;
+                Some(fs::read(self.game.join(address)).ok()? == new)
+            };
+            return name == "online/host"
+                && !self.game.join(name).exists()
+                && same().unwrap_or(false);
         }
         wosnext::bounded(self.game.join(name), bytes.len()).map_or(true, |old| old != bytes)
     }

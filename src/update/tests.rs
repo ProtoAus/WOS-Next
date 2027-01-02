@@ -157,6 +157,7 @@ impl Game {
             ("lib/a.so", format!("library {number}")),
             ("lib/b.so", "another".into()),
             ("online/address", "the usual server".into()),
+            ("online/host", "play.example.org".into()),
         ] {
             let path = self.0.join("cache/update/new").join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -208,6 +209,21 @@ fn an_update_that_starts_is_kept_and_cleans_up() {
     assert!(plays(folder.boot(&release(6))));
     game.is(6);
 }
+#[test]
+fn a_second_way_to_the_server_is_added_only_for_the_same_server() {
+    for (own, host) in [
+        ("their own server", ""),
+        ("the usual server", "play.example.org"),
+    ] {
+        let (game, folder) = Game::new(&format!("host-{}", host.len()));
+        fs::write(game.0.join("online/address"), own).unwrap();
+        game.stage(&folder, 6);
+        folder.swap(&release(6)).unwrap();
+        assert_eq!(game.read("online/address"), own);
+        assert_eq!(game.read("online/host"), host);
+    }
+}
+
 #[test]
 fn a_version_that_never_starts_goes_back_and_is_not_tried_again() {
     let (game, folder) = Game::new("bad");
