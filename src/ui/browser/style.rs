@@ -16,6 +16,8 @@ impl Ui {
         let s = b.layout.scale;
         let cy = y + h * 0.5;
         let primary = active && matches!(hit, Hit::Load | Hit::Retry | Hit::Back);
+        #[cfg(feature = "rooms")]
+        let primary = primary || hit == Hit::Name(true);
         let page = matches!(hit, Hit::Page(_));
         let fg = if primary {
             DEEP

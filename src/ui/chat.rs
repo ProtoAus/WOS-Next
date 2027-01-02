@@ -258,7 +258,7 @@ impl Ui {
 #[test]
 fn names_are_only_parsed_in_the_relay_header() {
     let mut b = Browser::new(false);
-    b.linked_lobby = true;
+    b.short_names = true;
     let ui = super::tick_tests::blank();
     for msg in [
         "Connected as Mint-0b1c2",

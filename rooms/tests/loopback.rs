@@ -359,7 +359,7 @@ async fn private_lan_requires_explicit_scope_and_the_invited_server() {
     }
     let mut blocked = [lan(&a)];
     pump(&mut blocked, rejected).await;
-    assert!(blocked[0].problem().unwrap().contains("UDP"));
+    assert_eq!(blocked[0].problem(), Some("The lobby server does not answer"));
     assert!(players[0].say("still here"));
     pump(&mut players, |ps| {
         ps[1].lines().any(|s| s == "Blue: still here")

@@ -35,7 +35,7 @@ fn display_alias_never_replaces_a_target_or_guesses_a_portrait() {
     let raw = "Blue-abc12";
     b.players.push(rider(raw, "surf_001"));
     assert_eq!(b.display_name(raw), raw);
-    b.linked_lobby = true;
+    b.short_names = true;
     b.room_name = Some(raw.into());
     b.room_handle = Some("abc123456789".into());
     assert_eq!(b.display_name(raw), "Blue");
@@ -43,7 +43,13 @@ fn display_alias_never_replaces_a_target_or_guesses_a_portrait() {
     assert_eq!(b.room_avatar("Other-abc12"), None);
     b.room_handle = Some("111111111111".into());
     assert_eq!(b.room_avatar(raw), None);
-    for ordinary in ["Jack-Jill", "Pilot-42", "Team-ABC12", "Guest-123456"] {
+    for ordinary in [
+        "Jack-Jill",
+        "Pilot-42",
+        "Team-ABC12",
+        "Guest-123456",
+        "Guest-1aa60",
+    ] {
         assert_eq!(b.display_name(ordinary), ordinary);
     }
     b.players.push(rider("blue-f0134", "surf_002"));

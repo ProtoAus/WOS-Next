@@ -2,6 +2,7 @@
 //! Who a guest is in the rankings: a secret of their own in cfg/, and the name
 //! they chose. A linked player needs neither. Copying the game folder copies
 //! both, deleting the file starts over.
+use crate::console::browser::greeting::UNNAMED;
 use std::path::Path;
 
 const FILE: &str = "cfg/racer.key";
@@ -32,6 +33,11 @@ impl Racer {
         self.saved &= self.name == name;
         self.name = name.into();
         self.keep();
+    }
+    /// A new name from the console that can be used here as well.
+    pub fn renamed(&self, name: &str) -> Option<String> {
+        let new = name != self.name && name != UNNAMED;
+        (new && surf_rooms::cup::ladder::valid_alias(name)).then(|| name.into())
     }
     pub fn keep(&mut self) {
         if !self.saved {

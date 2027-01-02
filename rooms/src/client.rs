@@ -709,6 +709,11 @@ impl Client {
             self.cup = None;
         }
         if let Some(latest) = mail.ranks.take() {
+            // A guest's name there is their name in the lobby as well.
+            let me = latest.standings().me.as_ref().filter(|me| me.guest);
+            if let Some(me) = me.filter(|_| self.me.is_some()) {
+                self.me = Some(me.name.clone());
+            }
             self.ranks = Some(latest);
         }
         if self.ranks.as_ref().is_some_and(ranks::Feed::closed) {

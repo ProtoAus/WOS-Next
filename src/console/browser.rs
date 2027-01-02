@@ -10,6 +10,8 @@ pub(crate) mod catalogue;
 #[cfg(feature = "menu-web")]
 mod downloads;
 mod editions;
+#[cfg(feature = "rooms")]
+pub mod greeting;
 mod io;
 pub mod layout;
 mod scroll;
@@ -62,6 +64,7 @@ pub fn display_alias<'a, 'b>(raw: &'a str, roster: impl Iterator<Item = &'b str>
     fn stem(s: &str) -> &str {
         if let Some((label, suffix)) = s.rsplit_once('-')
             && (1..=10).contains(&label.len())
+            && !label.eq_ignore_ascii_case("guest")
             && suffix.len() == 5
             && suffix
                 .bytes()
@@ -149,6 +152,9 @@ pub enum Hit {
     Arena(Arena),
     #[default]
     None,
+    /// The answer to the question for a name.
+    #[cfg(feature = "rooms")]
+    Name(bool),
     Page(usize),
     Paint(usize, usize),
     Stance(usize),
@@ -209,6 +215,8 @@ pub struct Browser {
     pub story: story::Story,
     #[cfg(feature = "rooms")]
     pub cup: tournament::Menu,
+    #[cfg(feature = "rooms")]
+    pub greeting: greeting::Greeting,
     pub page: usize,
     pub layout: Layout,
     pub revision: u64,
@@ -232,7 +240,8 @@ pub struct Browser {
     // The wire alias is kept intact for joining, whispers, mutes and contacts.
     pub room_name: Option<String>,
     pub room_handle: Option<String>,
-    pub linked_lobby: bool,
+    /// The server ends every chosen name with digits of its own.
+    pub short_names: bool,
     pub rail: bool,
     pub friends: bool,
     pub looking: bool,
@@ -284,6 +293,8 @@ pub enum Join {
 impl Browser {
     pub fn new(web: bool) -> Self {
         Self {
+            #[cfg(feature = "rooms")]
+            greeting: Default::default(),
             account: Default::default(),
             page: 0,
             stance: 0,
@@ -306,7 +317,7 @@ impl Browser {
             players: vec![],
             room_name: None,
             room_handle: None,
-            linked_lobby: false,
+            short_names: false,
             rail: true,
             friends: false,
             looking: false,
@@ -814,7 +825,7 @@ impl Browser {
     }
 
     pub fn display_name<'a>(&self, raw: &'a str) -> &'a str {
-        if !self.linked_lobby {
+        if !self.short_names {
             return raw;
         }
         display_alias(
@@ -834,6 +845,7 @@ impl Browser {
             || self.downloading()
             || self.account.open
             || self.cup.ranks.naming.is_some()
+            || self.greeting.open
             || self.start_map.is_some()
     }
     fn selected_player(&self, p: &Player) -> bool {
@@ -1677,6 +1689,11 @@ impl Console {
         }
     }
     pub(super) fn browser_event(&mut self, e: &Event, key: &str) {
+        #[cfg(feature = "rooms")]
+        if self.greeting_input(e, key) {
+            self.picker.revision = self.picker.revision.wrapping_add(1);
+            return;
+        }
         if self.account_input(e, key) {
             self.picker.revision = self.picker.revision.wrapping_add(1);
             return;

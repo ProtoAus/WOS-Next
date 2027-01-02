@@ -1,5 +1,19 @@
 # World of Surf Next — patch notes
 
+## v0.1.0-alpha.6 — Easier first steps
+
+- **Your name**: the first start asks once what others should call you, and uses it in lobbies, tournaments and beside your times. Esc plays as a guest. Guests keep the same number from now on.
+
+- **Medals from your own times**: every clean finish on your PC now counts for Story Mode and Events, including the ones you already have. Chapters open with them.
+
+- **Play without the lobby**: Maps, Story Mode and Events work while the lobby server is away, and losing the connection no longer stops your run. The game goes back in by itself and says so. If the lobby is full or your version is too old, it tells you.
+
+- **No more pink maps**: without Counter-Strike: Source, missing textures look like plain concrete, brick, wood, metal and so on, and the game says once how to get the real ones.
+
+- **Recordings for everybody**: the best of each route keeps the inputs it was made with, so that it can be checked later. They stay on your PC.
+
+- **Esc** in the first menu asks before it ends the game.
+
 ## v0.1.0-alpha.5 — Rankings, updates and livelier matches
 
 - **[Rankings, medals and ratings](TOURNAMENTS.md#rankings-medals-and-ratings)**: tournaments on a server that checks the times now count. The winner gets gold, in larger fields there is silver and bronze, and everybody gets a rating that moves with each tournament. Open **Tournaments → Rankings**. Guests keep their results too and can choose a name.

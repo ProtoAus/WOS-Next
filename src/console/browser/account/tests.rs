@@ -396,7 +396,7 @@ fn steam_flow_pixels() {
                     a.line("linked abcdef012345");
                     a.multiplayer = "Rider".into();
                     b.room_name = Some("Rider-abcde".into());
-                    b.linked_lobby = true;
+                    b.short_names = true;
                     a.line("row next surf_example 0 1 9845 3 clean");
                     a.line("row ranked surf_example 0 0 52300 2 clean");
                     a.line("done");

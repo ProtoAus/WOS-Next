@@ -13,7 +13,13 @@ Open **Tournaments** to host a knockout cup for 2 to 8 racers, join one or watch
 
 **BattleSurf** and **BombSurf**: open **Lobbies** and pick one of the two entries at the top. The game offers to download the Courtyard map if you do not have it. Up to 12 riders each. These also need this version or a newer one, and show **Unavailable** on servers that do not offer them.
 
-On the bundled server tournaments count: **Rankings** shows ratings and medals. Guests can choose a name there.
+On the bundled server tournaments count: **Rankings** shows ratings and medals. Guests can change their name there.
+
+## First start
+
+The game asks once for a name that others see. Press Esc to play as a guest. No account, Steam login or sign-up is needed. Maps, Story Mode and Events also work while the lobby server is away. Clean finishes earn Story and Events medals on your PC.
+
+Many maps use textures, models and sounds from **Counter-Strike: Source**. The game finds them by itself if you have it in Steam. Without it those maps are playable too, but look plainer.
 
 ## Updates
 

@@ -179,6 +179,7 @@ mod tests {
         );
         room.lock().unwrap().guests = Some(Guests {
             prefix: "Guest123456-".into(),
+            shown: Default::default(),
             keys: Default::default(),
             joins: Rate::new(2., 32.),
         });

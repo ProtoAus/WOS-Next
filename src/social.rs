@@ -8,7 +8,7 @@ mod linked;
 mod portrait;
 mod racer;
 mod seat;
-use crate::console::browser::Join;
+use crate::console::browser::{Join, greeting::UNNAMED};
 use crate::{console::Console, play::Game, scene::V};
 use directory::Directory;
 use std::{
@@ -323,13 +323,28 @@ impl Room {
     pub fn client(&self) -> Option<&Client> {
         self.client.as_ref()
     }
+    /// Whether this player should be asked for a name. One they gave before,
+    /// in the rankings, is theirs everywhere.
+    pub fn unnamed(&mut self, c: &mut Console) -> bool {
+        let Some(r) = &mut self.racer else {
+            return false;
+        };
+        if let Some(name) = r.renamed(c.player()) {
+            r.rename(&name);
+            self.guest.race_as(r.secret, &name);
+        } else if !r.name.is_empty() && c.player() == UNNAMED {
+            c.rename(&r.name);
+        }
+        self.login.is_none() && c.player() == UNNAMED && !c.on("name_asked")
+    }
     pub fn notice(&self) -> Option<&'static str> {
         self.notice.map(|(_, s)| s)
     }
     // Resolve against current membership, not a cached menu row. A short
     // name must be unambiguous; never retarget a message on a collision.
     fn recipient(&self, typed: String) -> String {
-        let Some(client) = self.client.as_ref().filter(|_| self.login.is_some()) else {
+        let named = |c: &&Client| self.login.is_some() || c.standings().is_some();
+        let Some(client) = self.client.as_ref().filter(named) else {
             return typed;
         };
         let roster = || {
@@ -503,12 +518,23 @@ impl Room {
                 self.backoff = Backoff::default();
                 if let Some(r) = self.racer.as_mut().filter(|_| client.standings().is_some()) {
                     r.keep();
-                    let new = c.browser.as_mut().and_then(|b| b.cup.ranks.rename.take());
+                    if let Some(b) = c.browser.as_mut() {
+                        b.short_names = true;
+                    }
+                    let typed = c.browser.as_mut().and_then(|b| b.cup.ranks.rename.take());
+                    let new = typed.or_else(|| r.renamed(c.player()));
                     if let Some(name) = new
                         && client.rename(&name)
                     {
+                        let old = r.name.clone();
                         r.rename(&name);
                         self.guest.race_as(r.secret, &name);
+                        // The same name beside their times, unless they gave
+                        // those one of their own.
+                        if c.player() == old || c.player() == UNNAMED {
+                            let name = if name.is_empty() { UNNAMED } else { &name };
+                            c.rename(name);
+                        }
                     }
                 }
                 if let Some(cup) = client.cup() {
@@ -565,7 +591,7 @@ impl Room {
             switch = true;
         }
         if let Some(b) = console.browser.as_mut() {
-            b.linked_lobby = true;
+            b.short_names = true;
             if received && let Some((id, pixels)) = login.take_portrait() {
                 b.link_portrait(id, pixels);
             }

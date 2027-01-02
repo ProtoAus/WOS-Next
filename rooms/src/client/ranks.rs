@@ -37,6 +37,9 @@ pub(super) struct Feed {
     names: mpsc::Sender<String>,
 }
 impl Feed {
+    pub fn standings(&self) -> &Standings {
+        &self.standings
+    }
     pub fn closed(&self) -> bool {
         self.names.is_closed()
     }

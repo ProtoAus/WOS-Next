@@ -120,6 +120,8 @@ async fn internet_requires_directory_pin_and_separate_guest_consent() {
             .allow_guests()
             .unwrap(),
     );
+    let book = server.join("names-test");
+    ep.rank_cups(&book).unwrap();
     let relay = ep.clone();
     let job = tokio::spawn(async move { relay.serve().await });
     let session = surf_rooms::GuestSession::default();
@@ -168,6 +170,38 @@ async fn internet_requires_directory_pin_and_separate_guest_consent() {
     .await
     .unwrap();
     assert_eq!(group[0].name(), Some(guest.as_str()));
+    // The name a guest chose is theirs in the lobby too, and moderation
+    // still reaches them under it.
+    session.race_as([7; 32], "Skye");
+    drop(group);
+    let mut group = [returning(), join(&public), join(&a)];
+    let chosen = |group: &[Client; 3], stem: &str| {
+        let seen = |p: &Client| {
+            p.members()
+                .iter()
+                .find(|m| m.name().starts_with(stem))
+                .map(|m| m.name().to_owned())
+        };
+        let name = seen(&group[1])?;
+        (seen(&group[2])? == name && group[0].name()? == name).then_some(name)
+    };
+    timeout(Duration::from_secs(6), async {
+        while !ready(&mut group) || chosen(&group, "Skye-").is_none() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(group[0].rename("Nova"));
+    timeout(Duration::from_secs(6), async {
+        while !ready(&mut group) || chosen(&group, "Nova-").is_none() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let guest = chosen(&group, "Nova-").unwrap();
+    assert_eq!(group[1].members().len(), 2);
     ep.command(&format!("ban {guest}"));
     timeout(Duration::from_secs(4), async {
         while group[0].status() != Status::Offline {
@@ -179,6 +213,7 @@ async fn internet_requires_directory_pin_and_separate_guest_consent() {
     .unwrap();
     assert!(!group[0].retryable());
     rejected(returning()).await;
+    let _ = fs::remove_file(book);
     ep.shutdown().await;
     job.await.unwrap();
 }

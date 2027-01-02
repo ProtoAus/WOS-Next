@@ -883,6 +883,17 @@ fn run() -> Result<()> {
             social::Room::open(dir, scope, directory)
         }
     });
+    #[cfg(feature = "rooms")]
+    if menu
+        && directory
+        && !has("--factory")
+        && !has("--frames")
+        && !has("--exec")
+        && !std::path::Path::new("./sender").is_file()
+        && room.as_mut().is_some_and(|r| r.unnamed(&mut c))
+    {
+        c.greet();
+    }
     #[cfg(feature = "shadow")]
     if let Some(invitation) = shadow_dir {
         recording.invite(invitation, &mut c);

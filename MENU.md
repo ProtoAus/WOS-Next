@@ -2,6 +2,12 @@
 
 Start `./wosnext`. Solo play opens **Maps**. Search for a map and press Enter, double-click, or choose **Play solo** or **Get & play**. **Resume** returns to the loaded map. Use `--offline` to play installed maps without connecting, loading public boards or sending runs. Use `--classic-menu` for the old local picker.
 
+The first start asks once what others should call you: up to 10 letters, digits or `_`. Lobbies, tournaments and your own times use it. Esc plays as a guest. Change it later with `name NEWNAME` in the console or under **Tournaments → Rankings**.
+
+Maps, Story Mode and Events do not need the lobby server. If it is away, full or the connection drops in the middle of a run, play on: the game keeps trying to get back in by itself. Only BattleSurf, BombSurf, tournaments and joining somebody else need it.
+
+Many maps use things from Counter-Strike: Source. Without it in Steam those surfaces look like plain concrete, brick, wood or metal, some props are missing, and the game says so once.
+
 With a trusted Internet profile the launcher joins that relay. **Lobbies** puts occupied maps in this directory first, then fills one screen with available tier 1–3 Surf maps. **Start lobby** opens an empty map for others to join. It does not count a suggested map as an occupied room. An explicit multiplayer launch requires admission; reconnect with F6 if disconnected. For the first multiplayer build, `cargo fetch --locked --manifest-path rooms/Cargo.toml` caches the room dependencies for the launcher.
 
 ## Hosted map downloads
@@ -143,7 +149,7 @@ Press **K** in play (default) or **F2** in the browser. The menu opens on moveme
 - **Story Mode** and **Events** show the published WOS missions. Left/Right changes chapters; Up/Down or the wheel selects a mission. Each target shows its medal and trophy value. Only the best medal counts. With public boards enabled, the three fastest all-time WOS Clean runs for that exact main or bonus appear below the targets. These are route records, **not** event standings.
 - **Account** next to Rider summarizes your bookmarked profile's trophies, medals, unlocked chapters and progress. Select a ladder to inspect its goals. **Steam & records** (F11) remains available on configured installations.
 - **Tab** switches between Missions and Top 100. Selecting a rider temporarily shows their medals, rank and (when available) route PB. **Back** restores your saved rider. **Clear rider** removes the bookmark, not your Steam link. F5 refreshes. The mission screens do not accept pasted IDs or profile links.
-- **Play map** or Enter opens the corresponding main (free play without a Next timer) or a supported timed bonus. Next does not grant WOS medals. Going offline does not create a substitute ladder. You can still open installed maps through Maps.
+- **Play map** or Enter opens the corresponding main (free play without a Next timer) or a supported timed bonus. **Every clean finish on this PC counts:** the game reads the times it saved in `runs/` for the installed build of the map and adds the medals, trophies and chapters they are worth to what WOS has published for you. Nothing published is ever taken away, and segmented or practice times do not count. Going offline does not create a substitute ladder. You can still open installed maps through Maps.
 - Opening a ladder reads `proto.bar/ftesurf/board/api/story` but does not automatically download maps. Public map lookups use `api/map` with a resolved public viewer when available. Existing lobby marks resolve via `play.proto.bar/api/board?story=me`. No credentials, recordings or local times are sent by the mission screens. `--offline` disables these lookups; manual builds need `--features menu-web`.
 
 ## Rider

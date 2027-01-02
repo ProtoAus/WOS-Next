@@ -26,14 +26,21 @@ impl Feed {
 
 impl Room {
     fn hello(&mut self, id: u32, hello: Hello) {
-        let error = self
-            .referee
-            .identify(id, hello.key.as_ref(), &hello.name)
-            .err()
-            .unwrap_or_default();
+        let error = if self.linked_as(&hello.name) {
+            "That name is taken or not allowed."
+        } else {
+            self.referee
+                .identify(id, hello.key.as_ref(), &hello.name)
+                .err()
+                .unwrap_or_default()
+        };
         if !error.is_empty() && self.referee.standings(id).me.is_none() {
             // A name that is not free must not cost a guest their results.
             let _ = self.referee.identify(id, hello.key.as_ref(), "");
+        }
+        // One name everywhere: in the lobby too, not only in the rankings.
+        if let Some(me) = self.referee.standings(id).me.filter(|me| me.guest) {
+            self.show_as(id, &me.name);
         }
         if let Some(feed) = self
             .peers

@@ -103,6 +103,8 @@ type Shared = Arc<Mutex<Room>>;
 struct Guests {
     prefix: String,
     keys: HashMap<[u8; 32], String>,
+    /// What they call themselves, by the name above. Moderation keeps to that.
+    shown: HashMap<String, String>,
     joins: Rate,
 }
 impl Guests {
@@ -127,7 +129,11 @@ async fn authenticate(room: &Shared, prefix: &[u8], token: [u8; 32]) -> Result<M
             if full && !guests.keys.contains_key(&token) {
                 return Err("room full".into());
             }
-            return guests.admit(token).map(Member::named);
+            let mut member = Member::named(guests.admit(token)?);
+            if let Some(name) = guests.shown.get(&member.name) {
+                member.name.clone_from(name);
+            }
+            return Ok(member);
         }
         let protocol = if room.directory { DIRECTORY } else { PROTOCOL };
         if prefix != protocol {
@@ -261,7 +267,56 @@ impl Room {
             p.send(Message(LEAVE, id, String::new()));
         }
     }
+    /// A guest under the name they chose. Everybody sees them leave and come
+    /// back with it at once: the oldest clients understand that too.
+    fn show_as(&mut self, id: u32, name: &str) -> bool {
+        let Some(i) = self.peers.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        let Identity::Named(own) = self.peers[i].member.identity.clone() else {
+            return false;
+        };
+        let same = |n: &str| n.eq_ignore_ascii_case(name);
+        let Some(guests) = self
+            .guests
+            .as_mut()
+            .filter(|g| g.keys.values().any(|n| *n == own))
+        else {
+            return false;
+        };
+        if self.peers[i].member.name == name {
+            return true;
+        }
+        if !valid_name(name)
+            || self.invites.iter().any(|(_, n)| same(n))
+            || guests.shown.iter().any(|(who, n)| *who != own && same(n))
+        {
+            return false;
+        }
+        guests.shown.insert(own, name.into());
+        self.peers[i].member.name = name.into();
+        let peer = &self.peers[i];
+        for other in self.peers.iter().filter(|p| p.id != id) {
+            other.send(Message(LEAVE, id, String::new()));
+            other.send(Message(JOIN, id, name.into()));
+            if peer.activity.epoch != 0 {
+                other.send(Message(ACTIVITY, id, peer.activity.encode()));
+            }
+        }
+        true
+    }
+    /// Guests never pass for a linked player, here now or earlier.
+    fn linked_as(&self, name: &str) -> bool {
+        let stem = |n: &str| n.rsplit_once('-').map_or(n.len(), |(s, _)| s.len());
+        self.linked_names
+            .values()
+            .any(|n| n[..stem(n)].eq_ignore_ascii_case(name))
+    }
     fn admin(&mut self, action: &str, name: &str) {
+        let shown = self.guests.iter().flat_map(|g| &g.shown);
+        let own = shown.into_iter().find(|(_, n)| *n == name);
+        let own = own.map(|(own, _)| own.clone());
+        let name = own.as_deref().unwrap_or(name);
         let identity = if let Some((handle, _)) = self.linked_names.iter().find(|(_, n)| *n == name)
         {
             Identity::Linked(*handle)
@@ -685,6 +740,7 @@ impl Relay {
         room.guests = Some(Guests {
             prefix: format!("Guest{:02x}{:02x}{:02x}-", salt[0], salt[1], salt[2]),
             keys: Default::default(),
+            shown: Default::default(),
             joins: Rate::new(2., 32.),
         });
         drop(room);

@@ -20,6 +20,8 @@ use crate::rider;
 mod account;
 #[cfg(feature = "rooms")]
 mod arena;
+#[cfg(feature = "rooms")]
+mod greeting;
 mod story;
 mod style;
 #[cfg(feature = "rooms")]
@@ -272,6 +274,10 @@ impl Ui {
         };
         if warn.is_empty() && download.is_none() {
             self.hints(l.footer, s, text);
+            #[cfg(feature = "rooms")]
+            if b.greeting.open {
+                self.greeting(b, look);
+            }
             return;
         }
         self.clipped(
@@ -287,6 +293,10 @@ impl Ui {
             text,
             l.footer[2],
         );
+        #[cfg(feature = "rooms")]
+        if b.greeting.open {
+            self.greeting(b, look);
+        }
     }
     // Crop the edge rows of a scrolling list in the existing quad stream.
     // Adjust UVs too, so partial letters and thumbnails never get squashed.
