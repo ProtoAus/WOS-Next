@@ -1,6 +1,6 @@
-# World of Surf Next · v0.1.0-alpha.7
+# World of Surf Next · v0.1.0-alpha.8
 
-Download the Windows x64 ZIP or Linux x86-64 tarball on the [release page](https://github.com/ProtoAus/WOS-Next/releases/tag/v0.1.0-alpha.7), not GitHub's automatic source archive. Extract **everything** into a new writable folder. Do not unpack over an existing installation. Use a current Vulkan graphics driver. The Windows binary is unsigned.
+Download the Windows x64 ZIP or Linux x86-64 tarball on the [release page](https://github.com/ProtoAus/WOS-Next/releases/tag/v0.1.0-alpha.8), not GitHub's automatic source archive. Extract **everything** into a new writable folder. Do not unpack over an existing installation. Use a current Vulkan graphics driver. The Windows binary is unsigned.
 
 - **Windows 10/11 x64:** open `WOS-Next.exe`. Keep both DLLs beside the EXE. Use a local NTFS directory. A console window is normal. For offline play, open a terminal there and run `.\WOS-Next.exe --offline`.
 - **Linux x86-64:** run `./wosnext` from the extracted directory. Requires a modern glibc desktop (target: Ubuntu 24.04+), Vulkan and the runtime packages in `LINUX.txt`. Run `./wosnext --offline` to play without the network.

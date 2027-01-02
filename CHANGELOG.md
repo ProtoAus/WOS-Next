@@ -1,6 +1,6 @@
 # World of Surf Next — patch notes
 
-## Next
+## v0.1.0-alpha.8 — Official times and solid ground
 
 - **Your times on the official World of Surf boards**: choose **Link Steam** on the Account page and sign in once in your browser. Your clean best times of surf maps then go to the official boards by themselves, main, stages and bonuses, including the ones you recorded since v0.1.0-alpha.6. The server flies every recording again before it counts, and the game tells you your rank. They count for Story and Events there too. Nothing is sent before you link. [How it works](MENU.md#times-on-the-official-world-of-surf-boards).
 

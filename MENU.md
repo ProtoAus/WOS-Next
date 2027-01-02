@@ -61,7 +61,7 @@ From then on every clean best time of a surf map goes to World of Surf by itself
 - **Clean** means from the start zone to the end without loading a save. Main, stages and bonuses count, also a stage passed on the way through the whole map.
 - Only times with a recording count: v0.1.0-alpha.6 or later, with `run_record 1`. Older times have no inputs to check.
 - **Your copy differs from the lobbies'**: your map or its zones are not the ones the official boards use. Get the map again in **Free Play** and fly it again.
-- Some maps have no official board for Next yet. Times there count for medals.
+- Some maps have no official board for Next yet. Times there count for your medals in the game. Anubis, Boreas, Demise, Garden and Tensor 2 are among them: they run on movement code of their own that the boards cannot check yet.
 - `run_send 0` in the console stops the sending. To unlink, open **proto.bar/ftesurf/board/link**. Times that could not be sent wait on your computer.
 
 ### Steam and personal times (configured installations)
