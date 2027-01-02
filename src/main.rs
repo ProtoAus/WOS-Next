@@ -640,7 +640,7 @@ fn run() -> Result<()> {
         if !directory && !has("--room") && !has("--lan-room") {
             browser.start_maps();
         }
-        browser.story.storage(!has("--factory"));
+        browser.enable_menu_cache(!has("--factory"));
         browser.story.allow_public = cfg!(feature = "menu-web") && !has("--offline");
         browser.account.enabled = !has("--offline")
             && !has("--factory")

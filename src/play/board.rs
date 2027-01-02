@@ -207,12 +207,7 @@ fn ours(name: &str) -> bool {
     at.bytes().all(|b| b.is_ascii_digit()) && kinds.iter().any(|p| rest.starts_with(p))
 }
 
-/// A background, header-only index of complete course and bonus times. Like
-/// the board itself this is local history, not verification or a submission.
-pub(crate) fn course_times(map: &str, add: impl FnMut(Time)) {
-    read_course_times(&Path::new("runs").join(map), map, add)
-}
-
+#[cfg(test)]
 pub(super) fn read_course_times(dir: &Path, map: &str, mut add: impl FnMut(Time)) {
     if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return;

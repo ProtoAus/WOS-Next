@@ -215,12 +215,10 @@ impl Ui {
             hint
         } else if b.status == Connection::Disconnected {
             "F6  Reconnect     F10  Quit"
-        } else if b.missions() && b.story.editing {
-            "Ctrl+V  Public WOS profile link, handle or mark     Enter  Save     Esc  Cancel     No Steam codes"
-        } else if b.missions() && b.story.wos {
-            "Enter  Practice map     Left / Right  Chapter     Tab  Local practice     F5  Refresh"
+        } else if b.missions() && b.story.standings {
+            "Enter  View rider     Up / Down  Scroll     Tab  Missions     Esc  Back"
         } else if b.missions() {
-            "Enter  Play     Up / Down  Mission     Left / Right  Chapter     Tab  WOS     Esc  Back"
+            "Enter  Play map     Up / Down  Mission     Left / Right  Chapter     Tab  Top 100     F5  Refresh"
         } else if b.page == rider::PAGE {
             if b.controls.lab {
                 "T  Terrain    H  View    B  Visor    P  Pause    K  Crash    Left / Right  Rotate    L  Finish"
@@ -586,7 +584,11 @@ impl Ui {
                 self.rect(x + 8. * s, y, 30. * s, 2. * s, s, alpha(colour, 0.9));
             }
             let cy = y + h / 2.;
-            let thumb_h = (h - 12. * s).min(w * 0.128).min(90. * s);
+            // Rounded row edges differ by a pixel as the list slides. Never
+            // turn that vertical rounding into a changing text column.
+            let thumb_h = (l.list[3] / l.rows as f32 - 12. * s)
+                .min(w * 0.128)
+                .min(90. * s);
             let img = [x + 9. * s, cy - thumb_h / 2., thumb_h * 16. / 9., thumb_h];
             if let Some(slot) = b.tile(m) {
                 self.menu_image(img, slot, 5.)
@@ -604,9 +606,7 @@ impl Ui {
             let right = x + w - 9. * s;
             let podium = catalog && !m.podium[b.source].is_empty();
             let n = b.playing(m).count();
-            let cut = if catalog && !podium {
-                right
-            } else if catalog {
+            let cut = if catalog {
                 right - 117. * s
             } else if n == 0 {
                 right - self.width(14. * s, "Start lobby") - 8.

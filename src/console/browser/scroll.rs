@@ -10,6 +10,19 @@ pub struct Scroll {
     last: Option<Instant>,
 }
 impl Scroll {
+    /// Warm just beyond the viewport, favouring the direction of travel.
+    pub fn nearby(self, count: usize, rows: usize) -> impl Iterator<Item = usize> {
+        let start = self.first();
+        let end = self.range(count, rows).end;
+        let before = [start.checked_sub(1), start.checked_sub(2)];
+        let after = [Some(end), Some(end + 1)];
+        let indices = if self.target < self.position {
+            [before[0], before[1], after[0]]
+        } else {
+            [after[0], after[1], before[0]]
+        };
+        indices.into_iter().flatten().filter(move |&i| i < count)
+    }
     pub fn first(self) -> usize {
         self.position as usize
     }

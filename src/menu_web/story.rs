@@ -120,7 +120,6 @@ fn parse(data: &[u8], list: &str, who: String) -> Result<Snapshot, String> {
                 points: g.points as usize,
                 live: g.live != 0,
                 text: display_name(text(&g.label)?),
-                under: None,
             });
         }
         chapter.levels.push(Mission {
@@ -133,7 +132,6 @@ fn parse(data: &[u8], list: &str, who: String) -> Result<Snapshot, String> {
             earned: l.earned as usize,
             goals,
             finished: l.finished != 0,
-            best: None,
         });
     }
     for r in &out.leader[..out.leaders as usize] {

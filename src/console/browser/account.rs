@@ -495,9 +495,7 @@ impl Account {
 impl Browser {
     pub fn progress_panel(&self, index: usize) -> Rect {
         let l = &self.layout;
-        let [x, y, w, h] = [l.left, l.detail][index];
-        let head = 76. * l.scale;
-        [x, y + head, w, h - head]
+        [l.left, l.detail][index]
     }
     pub fn records_panel(&self) -> Panel {
         let mut p = self.account.panel(self.layout.screen);
@@ -517,12 +515,13 @@ impl Browser {
     }
     pub fn records_button(&self) -> Rect {
         let l = &self.layout;
-        let w = (215. * l.scale).min(l.detail[2] - 24.);
+        let w = (179. * l.scale).min(l.detail[2] - 129. * l.scale);
+        let h = l.filters[3];
         [
-            l.detail[0] + l.detail[2] - w - 12.,
-            l.left[1] + 12. * l.scale,
+            l.detail[0] + l.detail[2] - w - 10. * l.scale,
+            l.detail[1] + (l.header() - h) * 0.5,
             w,
-            40. * l.scale,
+            h,
         ]
     }
 }

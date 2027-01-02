@@ -30,9 +30,8 @@ static size_t receive(char *src, size_t size, size_t n, void *user) {
   return n;
 }
 
-int menu_web_get(const char *url, uint8_t *data, size_t capacity, size_t *used,
-                 int64_t *retry_after) {
-  CURL *c = curl_easy_init();
+int menu_web_get(CURL *c, const char *url, uint8_t *data, size_t capacity,
+                 size_t *used, int64_t *retry_after) {
   if (!c)
     return 0;
   struct Buffer buf = {data, capacity, 0};
@@ -57,7 +56,7 @@ int menu_web_get(const char *url, uint8_t *data, size_t capacity, size_t *used,
     else if (result != CURLE_OK)
       status = 0;
   }
-  curl_easy_cleanup(c);
+  curl_easy_reset(c);
   *used = buf.used;
   *retry_after = retry;
   return (int)status;

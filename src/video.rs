@@ -228,14 +228,6 @@ pub fn ticks_ns() -> u64 {
 pub fn copy(s: &str) -> bool {
     CString::new(s).is_ok_and(|t| unsafe { gpu_copy(t.as_ptr()) != 0 })
 }
-/// Only this fixed public board, never a game or clipboard supplied URL.
-pub fn open_board() -> bool {
-    unsafe extern "C" {
-        fn SDL_OpenURL(url: *const std::ffi::c_char) -> bool;
-    }
-    // SAFETY: static NUL-terminated string, SDL3 is active on the UI thread.
-    unsafe { SDL_OpenURL(c"https://proto.bar/ftesurf/board/".as_ptr()) }
-}
 pub fn paste() -> String {
     let mut b = [0; 2048];
     unsafe {

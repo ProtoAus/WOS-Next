@@ -752,13 +752,9 @@ impl Browser {
     fn go(&mut self, page: usize) {
         self.save();
         self.page = page;
-        if self.missions() || page == ACCOUNT {
-            self.story.wos = self.story.allow_public || self.web;
-            if page == ACCOUNT && self.story.public.visiting() {
-                self.story.public.back();
-            }
+        if page == ACCOUNT && self.story.public.visiting() {
+            self.story.public.back();
         }
-        self.story.editing = false;
         self.story.standings = false;
         self.rider_people = false;
         self.looking = false;
@@ -1070,9 +1066,6 @@ impl Browser {
     }
     fn act(&mut self, hit: Hit, clicks: i32) -> Hit {
         self.looking = hit == Hit::Lookup;
-        if hit != Hit::Mission(story::Action::Apply) {
-            self.story.editing = false;
-        }
         match hit {
             Hit::Mission(action) => {
                 let result = self.mission_action(action, clicks);
@@ -1211,9 +1204,9 @@ impl Browser {
                 }
             }
             8 => self.wheel(-3. * e.dy, mouse),
-            4 if self.missions() && !self.looking && !self.drawer() => self.mission_text(&e.name()),
+            4 if self.missions() && !self.looking => (),
             2 if self.missions() && !self.looking && !self.drawer() => {
-                return self.mission_key(key, e.clicks != 0, e.ctrl & 1 != 0);
+                return self.mission_key(key, e.clicks != 0);
             }
             4 if (!self.drawer() && self.page != rider::PAGE) || self.looking => {
                 self.text(&e.name(), false, false)
@@ -1497,16 +1490,8 @@ impl Console {
                     self.browser.as_mut().unwrap().changed();
                 }
             }
-            Hit::Mission(action @ (story::Action::Apply | story::Action::Clear)) => {
-                let profile = if action == story::Action::Clear {
-                    String::new()
-                } else {
-                    b.story.draft.clone()
-                };
-                if profile.is_empty() && action == story::Action::Apply {
-                    b.note = "Enter a public WOS ID first".into();
-                    b.changed();
-                } else if let Err(e) = self.set("wos_profile", &profile, true) {
+            Hit::Mission(story::Action::Clear) => {
+                if let Err(e) = self.set("wos_profile", "", true) {
                     self.picker.error = Some(e.to_string());
                     self.browser.as_mut().unwrap().changed();
                 }

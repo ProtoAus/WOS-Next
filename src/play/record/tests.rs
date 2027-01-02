@@ -803,7 +803,7 @@ fn main_capture_saves_once_without_overwriting_or_splicing() {
 
 #[test]
 #[ignore = "requires the local pinned Anubis BSP and exclusive mover access"]
-fn practice_mission_updates_before_writer_and_reloads() {
+fn local_finish_saves_the_run_without_granting_public_medals() {
     use crate::console::browser::Browser;
     let _guard = MOVER.lock().unwrap();
     let dir = Folder::new("story");
@@ -817,13 +817,14 @@ fn practice_mission_updates_before_writer_and_reloads() {
     g.restart();
     Hand::new(0).play(&mut g, &mut c, 3.5);
     let book = c.browser.as_ref().unwrap().book();
-    assert_eq!(book.trophies, 3, "clean main, not the two splits");
-    let best = book.chapters[2].levels[1].best.unwrap();
+    assert_eq!(book.trophies, 0);
+    assert!(book.chapters.is_empty());
     drop(g);
     let mut times = vec![];
     crate::play::board::read_course_times(&dir.0, "surf_anubis", |t| times.push(t));
     assert_eq!(times.len(), 1);
-    assert_eq!(best, (times[0].seconds * 1000.).round() as u64);
+    assert_eq!(times[0].leg, (0, 0));
+    assert!(times[0].seconds > 0.);
 }
 
 #[test]

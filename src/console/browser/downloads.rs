@@ -11,7 +11,6 @@ use crate::maps::{
 
 #[derive(PartialEq, Eq)]
 struct MissionKey {
-    public: bool,
     chapter: usize,
     number: usize,
     track: usize,
@@ -86,12 +85,12 @@ impl Browser {
             return None;
         }
         if self.missions() {
-            if self.story.standings || self.story.editing {
+            if self.story.standings {
                 return None;
             }
             let map = self.mission_target().ok()?;
             let track = self.book().mission()?.track;
-            (compat::course(&map.id) || self.story.wos && track == 0).then_some(map)
+            (compat::course(&map.id) || track == 0).then_some(map)
         } else if self.page < 2 {
             self.selected()
         } else {
@@ -133,7 +132,6 @@ impl Browser {
             let book = self.book();
             let which = book.mission()?;
             Some(MissionKey {
-                public: self.story.wos,
                 chapter: book.chapter,
                 number: which.number,
                 track: which.track,

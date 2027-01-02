@@ -149,8 +149,8 @@ fn empty_lobby_download_rechecks_the_builds_before_travel() {
 #[test]
 fn mission_rules_and_exact_timed_files_apply_before_download() {
     let mut b = active();
+    super::super::story::tests::published(&mut b);
     b.go(STORY);
-    b.mission_action(super::super::story::Action::Source(false), 1);
     b.replace_maps(vec![map("surf_demise"), map("surf_garden")]);
     assert!(b.download_button(false).is_some());
     let index = b.maps.iter().position(|m| m.id == "surf_demise").unwrap();
@@ -162,7 +162,6 @@ fn mission_rules_and_exact_timed_files_apply_before_download() {
     b.mission_action(super::super::story::Action::Chapter(true), 1);
     assert!(b.download_button(false).is_none());
     b.go(EVENTS);
-    b.mission_action(super::super::story::Action::Source(false), 1);
     b.mission_action(super::super::story::Action::Level(1), 1);
     assert!(b.download_button(false).is_some());
     completed(&mut b);

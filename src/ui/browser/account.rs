@@ -23,42 +23,8 @@ impl Ui {
         let l = &b.layout;
         let s = l.scale;
         let p = &b.story.public;
-        let [x, y, w, _] = l.left;
-        let player = p
-            .books
-            .iter()
-            .find(|book| b.story.wos && !book.player.is_empty());
-        let label = if !b.story.wos {
-            "Offline practice"
-        } else if p.profile.is_empty() && b.account.linked.is_some() {
-            "My records > My progress"
-        } else if p.profile.is_empty() && b.account.enabled {
-            "Link Steam to see your progress"
-        } else if p.profile.is_empty() {
-            "Open a ladder to view a profile"
-        } else {
-            "WOS profile"
-        };
-        let mut title_x = x + 14. * s;
-        if let Some(book) = player {
-            self.portrait(
-                b,
-                [title_x, y + 10. * s, 46. * s, 46. * s],
-                &book.player,
-                p.avatar(),
-            );
-            title_x += 58. * s;
-        }
-        self.title([title_x, y + 29. * s], 21. * s, INK, "Account", false);
-        self.clipped(
-            [title_x, y + 53. * s],
-            15. * s,
-            ICE,
-            player.map_or(label, |a| &a.player),
-            x + w - title_x - 12. * s,
-        );
-        if b.account.enabled {
-            let caption = if b.account.pin.is_some() {
+        let records = || {
+            if b.account.pin.is_some() {
                 "Show link code   F11"
             } else if b.account.linked.is_some() {
                 "My records   F11"
@@ -66,39 +32,87 @@ impl Ui {
                 "Link Steam   F11"
             } else {
                 "Steam & records   F11"
-            };
-            let r @ [x, y, w, h] = b.records_button();
-            let px = (15. * s).min(15. * (w - 16.) / self.width(15., caption));
-            self.rect(x, y, w, h, 7. * s, SEA);
-            self.text(
-                x + w / 2.,
-                mid(r, px),
-                px,
-                style::DEEP,
-                caption,
-                false,
-                true,
-            );
-        }
+            }
+        };
         for i in 0..2 {
             let rect = b.progress_panel(i);
             let [x, y, w, h] = rect;
             let left = x + 16. * s;
             let width = w - 32. * s;
             let right = left + width;
-            let book = b.story.ladder(i);
+            let book = &p.books[i];
             let hover = b.hover == Hit::Page(STORY + i);
-            self.menu_panel(rect, 48. * s, look);
-            self.rect(x, y, w, 3., 1., if hover { MINT } else { ICE });
-            self.title([left, y + 34. * s], 20. * s, INK, PAGES[STORY + i], false);
-            self.align_right(right, y + 34. * s, 16. * s, MINT, "View  >");
-            if b.story.wos && (book.player.is_empty() || book.chapters.is_empty()) {
+            self.menu_panel(rect, l.header(), look);
+            self.section(
+                rect,
+                l.header(),
+                s,
+                super::TABS[STORY + i],
+                PAGES[STORY + i],
+            );
+            if i == 1 && b.account.enabled {
+                let caption = records();
+                let r @ [x, y, w, h] = b.records_button();
+                let px = (15. * s).min(15. * (w - 16.) / self.width(15., caption));
+                self.rect(x, y, w, h, 7. * s, SEA);
+                self.text(
+                    x + w / 2.,
+                    mid(r, px),
+                    px,
+                    style::DEEP,
+                    caption,
+                    false,
+                    true,
+                );
+            } else if i == 0
+                && let Some(player) = p.books.iter().find(|a| !a.player.is_empty())
+            {
+                let d = 30. * s;
+                self.portrait(
+                    b,
+                    [right - d, y + (l.header() - d) * 0.5, d, d],
+                    &player.player,
+                    p.avatar(),
+                );
+                self.clipped(
+                    [x + 175. * s, y + l.header() * 0.5 + 5. * s],
+                    15. * s,
+                    ICE,
+                    &player.player,
+                    w - 231. * s,
+                );
+            } else {
+                self.align_right(
+                    right,
+                    y + l.header() * 0.5 + 6. * s,
+                    15. * s,
+                    if hover { MINT } else { DIM },
+                    "View  >",
+                );
+            }
+            if !b.ladders_enabled() {
+                self.label(
+                    left,
+                    y + 86. * s,
+                    17. * s,
+                    DIM,
+                    "Public ladders are offline",
+                );
+                continue;
+            }
+            if book.player.is_empty() || book.chapters.is_empty() {
                 if p.profile.is_empty() {
                     let (icon, title, detail) = if i == 0 {
                         (
                             Mark::Book,
                             "Chapter progress",
-                            "Track medals and unlocked chapters.",
+                            if b.account.linked.is_some() {
+                                "My records > My progress"
+                            } else if b.account.enabled {
+                                "Link Steam to see your medals."
+                            } else {
+                                "Track medals and unlocked chapters."
+                            },
                         )
                     } else {
                         (
@@ -131,10 +145,9 @@ impl Ui {
                 self.clipped([left, y + 78. * s], 15. * s, DIM, status, width);
                 continue;
             }
-            let rank = book.rank.map_or_else(
-                || if b.story.wos { "Unranked" } else { "Local" }.to_owned(),
-                |r| format!("Rank #{r}"),
-            );
+            let rank = book
+                .rank
+                .map_or_else(|| "Unranked".to_owned(), |r| format!("Rank #{r}"));
             self.label(left, y + 68. * s, 17. * s, ICE, &rank);
             self.align_right(
                 right,

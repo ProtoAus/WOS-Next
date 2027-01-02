@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Two independent workers, one in-flight command each. The render thread
 //! never queues work behind a stale selection. No GPU state leaves the thread.
+#[cfg(feature = "menu-web")]
+mod cache;
 use super::{
     Browser, Rank, Route,
     catalogue::{self, Map, Tile},
@@ -39,7 +41,8 @@ impl Key {
 #[cfg_attr(not(feature = "menu-web"), allow(dead_code))]
 enum Command {
     Scan(Option<Vec<u8>>),
-    History(u64),
+    #[cfg(feature = "menu-web")]
+    Cache(Vec<cache::Item>),
     #[cfg(feature = "menu-web")]
     Ladder(super::story::Request),
     #[cfg(feature = "menu-web")]
@@ -56,7 +59,8 @@ enum Command {
 #[cfg_attr(not(feature = "menu-web"), allow(dead_code))]
 enum Reply {
     Scan(Result<Vec<Map>, String>, bool),
-    History(super::story::History),
+    #[cfg(feature = "menu-web")]
+    Cache(Vec<cache::Hit>),
     #[cfg(feature = "menu-web")]
     Ladder(
         super::story::Request,
@@ -68,10 +72,31 @@ enum Reply {
     #[cfg(feature = "menu-web")]
     ArtIndex(Result<std::collections::BTreeMap<String, String>, String>),
     #[cfg(feature = "menu-web")]
-    Placement(super::story::Placement, Result<Option<(u32, u64)>, String>),
+    Placement(
+        super::story::Placement,
+        Result<crate::menu_web::Board, String>,
+    ),
     Board(Key, Answer),
     Avatar(String, Result<Vec<u8>, String>),
     Photo(String, Result<(u32, u32, Vec<u8>), String>),
+}
+#[cfg(feature = "menu-web")]
+impl From<crate::menu_web::Board> for Page {
+    fn from(b: crate::menu_web::Board) -> Self {
+        Self {
+            rows: b
+                .rows
+                .into_iter()
+                .map(|r| Rank {
+                    recording: r.recording,
+                    ..Rank::new(r.rank, r.ms, &r.name, r.avatar)
+                })
+                .collect(),
+            routes: b.routes,
+            total: b.total,
+            leader: b.leader,
+        }
+    }
 }
 #[cfg(feature = "menu-web")]
 fn fetch(cmd: Command) -> Reply {
@@ -89,19 +114,7 @@ fn fetch(cmd: Command) -> Reply {
         }
         Command::Board(key) => {
             let result = web::board(&key.map, key.route.0, key.route.1, key.source, key.offset)
-                .map(|b| Page {
-                    rows: b
-                        .rows
-                        .into_iter()
-                        .map(|r| Rank {
-                            recording: r.recording,
-                            ..Rank::new(r.rank, r.ms, &r.name, r.avatar)
-                        })
-                        .collect(),
-                    routes: b.routes,
-                    total: b.total,
-                    leader: b.leader,
-                });
+                .map(Page::from);
             Reply::Board(key, result)
         }
         Command::Avatar(id) => {
@@ -129,7 +142,7 @@ struct Worker {
     busy: bool,
 }
 impl Worker {
-    fn start(web: bool) -> Option<Self> {
+    fn start(web: bool, _cache: bool) -> Option<Self> {
         let (tx, input) = mpsc::sync_channel(1);
         let (output, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
@@ -146,13 +159,20 @@ impl Worker {
                             atlas = catalogue::Atlas::default();
                             Reply::Scan(catalogue::load(online.as_deref()), online.is_some())
                         }
-                        Command::History(week) => Reply::History(super::story::history(week)),
+                        #[cfg(feature = "menu-web")]
+                        Command::Cache(items) => Reply::Cache(cache::read(items)),
                         Command::Tiles(mut ids) => {
                             ids.sort_unstable();
                             Reply::Tiles(ids.into_iter().map(|t| (t, atlas.tile(t))).collect())
                         }
                         #[cfg(feature = "menu-web")]
-                        cmd => fetch(cmd),
+                        cmd => {
+                            let reply = fetch(cmd);
+                            if _cache {
+                                cache::save(&reply);
+                            }
+                            reply
+                        }
                         #[cfg(not(feature = "menu-web"))]
                         _ => break,
                     };
@@ -249,6 +269,13 @@ struct Playing<'a> {
 }
 
 pub(super) struct Assets {
+    cache: bool,
+    #[cfg(feature = "menu-web")]
+    missed: std::collections::HashSet<cache::Item>,
+    #[cfg(feature = "menu-web")]
+    reading_cache: bool,
+    #[cfg(feature = "menu-web")]
+    bypass_cache: bool,
     disk: Option<Worker>,
     net: Option<Worker>,
     pub scan: bool,
@@ -264,6 +291,7 @@ pub(super) struct Assets {
     online_art: Option<std::collections::BTreeMap<String, String>>,
     pages: VecDeque<(Key, Instant, Answer)>,
     next_web: Instant,
+    budget_at: Instant,
     prefer_portrait: bool,
     loaded_catalogue: bool,
     #[cfg(feature = "menu-web")]
@@ -275,6 +303,13 @@ impl Assets {
     pub fn new(web: bool) -> Self {
         let now = Instant::now();
         Self {
+            cache: false,
+            #[cfg(feature = "menu-web")]
+            missed: Default::default(),
+            #[cfg(feature = "menu-web")]
+            reading_cache: false,
+            #[cfg(feature = "menu-web")]
+            bypass_cache: false,
             disk: None,
             net: None,
             scan: true,
@@ -290,6 +325,7 @@ impl Assets {
             online_art: None,
             pages: VecDeque::new(),
             next_web: now,
+            budget_at: now,
             prefer_portrait: true,
             loaded_catalogue: !web,
             #[cfg(feature = "menu-web")]
@@ -297,6 +333,18 @@ impl Assets {
             settle: now,
             dirty: true,
         }
+    }
+    // The reverse proxy shares a 120/minute bucket (burst 30) across reads.
+    // Spend at most 18 credits up front, then replenish below the sustained
+    // limit. Keep one HTTPS request in flight; never queue a stale viewport.
+    fn sent(&mut self, now: Instant) {
+        const STEP: Duration = Duration::from_millis(700);
+        self.budget_at = self.budget_at.max(now) + STEP;
+        self.next_web = self
+            .budget_at
+            .checked_sub(STEP * 17)
+            .unwrap_or(now)
+            .max(now + Duration::from_millis(45));
     }
     pub fn page(&self, key: &Key) -> Option<&Answer> {
         self.pages
@@ -332,12 +380,55 @@ impl Assets {
         #[cfg(feature = "menu-web")]
         {
             self.online_art = None;
+            // Explicit refresh must not immediately restore the old previews.
+            self.bypass_cache = true;
         }
         self.avatars = Pool::new();
         self.dirty = true;
     }
 }
 impl Browser {
+    pub(crate) fn enable_menu_cache(&mut self, enabled: bool) {
+        self.io.cache = self.web && enabled;
+    }
+    fn nearby_maps(&self) -> impl Iterator<Item = &Map> {
+        self.scroll
+            .nearby(self.visible.len(), self.layout.rows)
+            .map(|i| &self.maps[self.visible[i]])
+    }
+    fn mission_key_for_times(&self) -> Option<Key> {
+        let mission = self.book().mission()?;
+        if !self.web || !self.missions() || !mission.timed || !self.course_map(mission)?.public {
+            return None;
+        }
+        Some(Key {
+            map: mission.map.clone(),
+            source: 0,
+            route: (mission.track.try_into().ok()?, 0),
+            offset: 0,
+        })
+    }
+    pub fn mission_times(&self) -> Option<&Answer> {
+        self.io.page(&self.mission_key_for_times()?)
+    }
+    #[cfg(test)]
+    pub(super) fn fixture_times(&mut self) {
+        let key = self.mission_key_for_times().unwrap();
+        self.io.pages.push_back((
+            key,
+            Instant::now(),
+            Ok(Page {
+                rows: ["Piper", "Coast", "Tern"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| Rank::new(i as u32 + 1, 32459 + i as u64 * 204, name, None))
+                    .collect(),
+                routes: vec![],
+                total: 3,
+                leader: Some(32459),
+            }),
+        ));
+    }
     // Ordinary unit tests intentionally disable uploads. Only the ignored
     // Vulkan screenshot fixture has a live Video on this thread.
     #[cfg(all(test, feature = "rooms"))]
@@ -463,17 +554,16 @@ impl Browser {
 
     fn service_inner(&mut self, now: Instant, playing: Option<Playing>) {
         if self.io.disk.is_none() {
-            self.io.disk = Worker::start(false);
+            self.io.disk = Worker::start(false, false);
             if self.io.disk.is_none() {
                 self.note = "Could not start map worker".into();
                 return;
             }
         }
         let online = self.web
-            || (self.story.allow_public
-                && (self.page == super::ACCOUNT || self.story.wos && self.missions()));
+            || (self.story.allow_public && (self.page == super::ACCOUNT || self.missions()));
         if online && self.io.net.is_none() {
-            self.io.net = Worker::start(true)
+            self.io.net = Worker::start(true, self.io.cache)
         }
         let replies = [
             self.io.disk.as_mut().and_then(Worker::poll),
@@ -491,8 +581,35 @@ impl Browser {
                 }
                 _ => None,
             };
+            // A viewer lookup already contains the public route rows. Keep
+            // only its personal result behind the profile generation check.
+            #[cfg(feature = "menu-web")]
+            let reply = match reply {
+                Reply::Placement(req, answer) => {
+                    let key = Key {
+                        map: req.map.clone(),
+                        source: 0,
+                        route: (req.track, 0),
+                        offset: 0,
+                    };
+                    if backoff.is_none() {
+                        self.story.public.placed(
+                            req,
+                            answer.as_ref().map(|b| b.placement).map_err(Clone::clone),
+                        );
+                    }
+                    Reply::Board(key, answer.map(Page::from))
+                }
+                other => other,
+            };
             match reply {
-                Reply::History(scan) => self.story.merge(scan),
+                #[cfg(feature = "menu-web")]
+                Reply::Cache(hits) => {
+                    self.io.reading_cache = false;
+                    if !self.io.bypass_cache {
+                        self.apply_cache(hits);
+                    }
+                }
                 #[cfg(feature = "menu-web")]
                 Reply::ArtIndex(result) => {
                     if backoff.is_none() {
@@ -500,11 +617,7 @@ impl Browser {
                     }
                 }
                 #[cfg(feature = "menu-web")]
-                Reply::Placement(key, answer) => {
-                    if backoff.is_none() {
-                        self.story.public.placed(key, answer);
-                    }
-                }
+                Reply::Placement(..) => unreachable!(),
                 #[cfg(feature = "menu-web")]
                 Reply::Ladder(req, result) => {
                     self.story.public.accept(req, result, now, self.layout.rows);
@@ -525,6 +638,8 @@ impl Browser {
                     match result {
                         Ok(maps) => {
                             self.io.tiles = Pool::new();
+                            #[cfg(feature = "menu-web")]
+                            self.io.missed.clear();
                             self.replace_maps(maps)
                         }
                         Err(e) => self.note = e,
@@ -583,6 +698,10 @@ impl Browser {
                 }
                 Reply::Avatar(id, result) => {
                     if backoff.is_none() {
+                        #[cfg(feature = "menu-web")]
+                        if result.is_ok() {
+                            self.io.missed.remove(&cache::Item::Avatar(id.clone()));
+                        }
                         self.io.avatars.put(id, result.ok(), 128, 64, 64)
                     }
                 }
@@ -614,7 +733,7 @@ impl Browser {
                 && let Some(net) = self.io.net.as_mut().filter(|w| !w.busy)
             {
                 net.send(Command::Avatar(id.clone()));
-                self.io.next_web = now + Duration::from_secs(1);
+                self.io.sent(now);
             }
             return;
         }
@@ -623,6 +742,21 @@ impl Browser {
         {
             disk.send(Command::Scan(self.io.catalogue.take()));
             self.io.scan = false;
+        }
+        #[cfg(feature = "menu-web")]
+        if playing.is_none()
+            && self.io.dirty
+            && self.io.cache
+            && !self.io.bypass_cache
+            && self.io.disk.as_ref().is_some_and(|w| !w.busy)
+        {
+            let items = self.cache_items();
+            if !items.is_empty() {
+                // Selected full boards can load in parallel with preview batches.
+                self.io.missed.extend(items.iter().cloned());
+                self.io.reading_cache = true;
+                self.io.disk.as_mut().unwrap().send(Command::Cache(items));
+            }
         }
         if playing.is_none() && self.io.dirty && self.io.disk.as_ref().is_some_and(|w| !w.busy) {
             let mut tiles = Vec::new();
@@ -654,27 +788,15 @@ impl Browser {
             }
             self.io.dirty = false;
         }
-        if playing.is_none()
-            && self.story.read_history
-            && self.story.disk
-            && let Some(disk) = self.io.disk.as_mut().filter(|w| !w.busy)
-        {
-            disk.send(Command::History(crate::play::board::week_start(
-                self.story.at,
-            )));
-            self.story.read_history = false;
-        }
         if !online || now < self.io.next_web || self.io.net.as_ref().is_none_or(|w| w.busy) {
             return;
         }
-        // One read per second across the origin including portraits; never
-        // drain an old scroll queue.
-        self.io.next_web = now + Duration::from_millis(100);
+        self.io.next_web = now + Duration::from_millis(50);
         #[cfg(feature = "menu-web")]
         if self.web && !self.io.loaded_catalogue {
             self.io.loaded_catalogue = true;
             self.io.net.as_mut().unwrap().send(Command::Catalogue);
-            self.io.next_web = now + Duration::from_secs(1);
+            self.io.sent(now);
             return;
         }
         let job = if let Some(p) = playing {
@@ -685,9 +807,20 @@ impl Browser {
             None
         };
         if let Some(job) = job {
+            #[cfg(feature = "menu-web")]
+            if self.io.reading_cache
+                && playing.is_none()
+                && match &job {
+                    Command::Avatar(_) => true,
+                    Command::Board(k) => self.page == 1 && self.key.as_ref() != Some(k),
+                    _ => false,
+                }
+            {
+                return;
+            }
             self.io.prefer_portrait = !matches!(job, Command::Avatar(_));
             self.io.net.as_mut().unwrap().send(job);
-            self.io.next_web = now + Duration::from_secs(1);
+            self.io.sent(now);
         }
     }
     pub(super) fn photo_id(&self) -> Option<&str> {
@@ -724,7 +857,6 @@ impl Browser {
         if self.page >= 2 {
             #[cfg(feature = "menu-web")]
             if self.page == super::ACCOUNT
-                && self.story.wos
                 && !self.story.public.profile.is_empty()
                 && let Some(req) = (0..2).find_map(|i| self.story.public.request(i, now))
             {
@@ -732,7 +864,6 @@ impl Browser {
             }
             #[cfg(feature = "menu-web")]
             if self.missions()
-                && self.story.wos
                 && let Some(req) = self
                     .story
                     .public
@@ -743,20 +874,34 @@ impl Browser {
             if !self.web {
                 return None;
             }
-            #[cfg(feature = "menu-web")]
-            if self.missions()
-                && self.story.wos
-                && !self.story.standings
-                && self.background().is_some_and(|m| m.public)
-                && let Some(req) = self.story.public.placement(self.page - super::story::STORY)
-            {
-                return Some(Command::Placement(req));
+            if let Some(key) = self.mission_key_for_times() {
+                #[cfg(feature = "menu-web")]
+                if let Some(req) = self.story.public.placement(self.page - super::story::STORY) {
+                    return Some(Command::Placement(req));
+                }
+                if self
+                    .io
+                    .pages
+                    .iter()
+                    .all(|(k, t, _)| *k != key || now.duration_since(*t) > Duration::from_secs(90))
+                {
+                    return Some(Command::Board(key));
+                }
+                if let Some(Ok(page)) = self.io.page(&key)
+                    && let Some(id) = page
+                        .rows
+                        .iter()
+                        .take(3)
+                        .filter_map(|r| r.avatar.as_ref())
+                        .find(|id| !self.io.has_portrait(id))
+                {
+                    return Some(Command::Avatar(id.clone()));
+                }
             }
             if let Some(photo) = self.photo_job() {
                 return Some(photo);
             }
-            if self.story.wos
-                && (self.missions() || self.page == super::ACCOUNT)
+            if (self.missions() || self.page == super::ACCOUNT)
                 && let Some(id) = self.story.public.avatar()
                 && !self.io.has_portrait(id)
             {
@@ -797,9 +942,6 @@ impl Browser {
         {
             return Some(Command::Board(k.clone()));
         }
-        if let Some(photo) = self.photo_job() {
-            return Some(photo);
-        }
         // Recompute from the current viewport, never enqueue a catalogue crawl.
         // Share the main-page response with both the full board and its podium.
         let podium = || {
@@ -817,12 +959,28 @@ impl Browser {
                     })
                 })
         };
-        if !self.io.prefer_portrait
-            && let Some(job) = podium()
-        {
-            return Some(job);
-        }
         let missing = |id: &&String| !self.io.has_portrait(id);
+        let faces = || {
+            self.visible_maps()
+                .flat_map(|m| &m.podium[self.source])
+                .filter_map(|r| r.avatar.as_ref())
+                .find(missing)
+                .cloned()
+                .map(Command::Avatar)
+        };
+        if self.page == 1 && !self.drawer() {
+            if self.io.prefer_portrait
+                && let Some(job) = faces()
+            {
+                return Some(job);
+            }
+            if let Some(job) = podium().or_else(faces) {
+                return Some(job);
+            }
+        }
+        if let Some(photo) = self.photo_job() {
+            return Some(photo);
+        }
         if !self.roster
             && let Some(Ok(board)) = self.board()
             && let Some(id) = board
@@ -834,9 +992,6 @@ impl Browser {
                 .find(missing)
         {
             return Some(Command::Avatar(id.clone()));
-        }
-        if let Some(job) = podium() {
-            return Some(job);
         }
         if let Some(id) = self
             .players
@@ -858,14 +1013,27 @@ impl Browser {
         {
             return Some(Command::Avatar(id.clone()));
         }
-        if self.page == 1
-            && let Some(id) = self
-                .visible_maps()
+        if self.page == 1 && !self.drawer() {
+            if let Some(m) = self
+                .nearby_maps()
+                .find(|m| m.public && !m.podium_checked[self.source])
+            {
+                return Some(Command::Board(Key {
+                    map: m.id.clone(),
+                    source: self.source,
+                    route: (0, 0),
+                    offset: 0,
+                }));
+            }
+            if let Some(id) = self
+                .nearby_maps()
+                .filter(|m| m.public)
                 .flat_map(|m| &m.podium[self.source])
                 .filter_map(|r| r.avatar.as_ref())
                 .find(missing)
-        {
-            return Some(Command::Avatar(id.clone()));
+            {
+                return Some(Command::Avatar(id.clone()));
+            }
         }
         None
     }
@@ -905,6 +1073,7 @@ mod board_tests {
                 assert!(
                     crate::menu_web::placement("surf_garden", 0, id)
                         .unwrap()
+                        .placement
                         .is_some()
                 );
                 break;
@@ -1173,14 +1342,21 @@ mod board_tests {
         b.maps[0].podium_checked[0] = true;
         let mut asked = Vec::new();
         while let Some(Command::Board(key)) = b.web_job(now) {
-            assert!(b.visible_maps().any(|m| m.public && m.id == key.map));
+            assert!(
+                b.visible_maps()
+                    .chain(b.nearby_maps())
+                    .any(|m| m.public && m.id == key.map)
+            );
+            if !b.visible_maps().any(|m| m.id == key.map) {
+                assert!(b.visible_maps().all(|m| !m.public || m.podium_checked[0]));
+            }
             assert!(key.route == (0, 0) && key.source == 0 && key.offset == 0);
             let i = b.maps.iter().position(|m| m.id == key.map).unwrap();
             assert!(!asked.contains(&i));
             b.maps[i].podium_checked[0] = true;
             asked.push(i);
         }
-        assert_eq!(asked.len(), b.layout.rows - 2);
+        assert_eq!(asked.len(), b.layout.rows);
         b.scroll.jump(23.5);
         assert!(matches!(b.web_job(now), Some(Command::Board(k)) if k.map == "surf_23"));
         b.source = 2;
@@ -1188,6 +1364,59 @@ mod board_tests {
         assert_eq!(b.key, Some(selected));
     }
 
+    #[test]
+    fn opening_burst_is_bounded_and_replenishes_without_a_stale_queue() {
+        let mut io = Assets::new(true);
+        let start = Instant::now();
+        let mut now = start;
+        let mut count = 0;
+        while now < start + Duration::from_secs(60) {
+            io.sent(now);
+            assert!(io.next_web > now);
+            count += 1;
+            if count == 12 {
+                assert!(now < start + Duration::from_secs(1));
+            }
+            now = io.next_web;
+        }
+        assert!((80..=110).contains(&count));
+        io.sent(now + Duration::from_secs(60));
+        assert!(io.next_web < now + Duration::from_secs(61));
+    }
+    #[test]
+    fn exact_public_mission_route_uses_wos_even_without_a_rider() {
+        use super::super::story::{EVENTS, STORY, tests::published};
+        let mut b = Browser::new(true);
+        b.replace_maps(
+            ["surf_demise", "surf_garden"]
+                .into_iter()
+                .map(|id| Map {
+                    public: true,
+                    ..Map::new(id)
+                })
+                .collect(),
+        );
+        b.source = 2;
+        published(&mut b);
+        b.go(STORY);
+        b.fixture_times();
+        assert_eq!(b.mission_times().unwrap().as_ref().unwrap().rows.len(), 3);
+        b.go(EVENTS);
+        b.move_mission(1);
+        assert!(b.mission_times().is_none());
+        let key = b.mission_key_for_times().unwrap();
+        assert_eq!(
+            (key.map.as_str(), key.source, key.route, key.offset),
+            ("surf_garden", 0, (2, 0), 0)
+        );
+        b.fixture_times();
+        assert!(b.mission_times().unwrap().is_ok());
+        b.maps[1].public = false;
+        assert!(b.mission_key_for_times().is_none());
+        b.maps[1].public = true;
+        b.web = false;
+        assert!(b.mission_key_for_times().is_none());
+    }
     #[test]
     fn public_main_needs_no_local_timer_and_errors_never_become_local_times() {
         let mut c = Console::new("surf_test", false);

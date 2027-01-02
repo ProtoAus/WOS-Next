@@ -898,15 +898,14 @@ impl Game {
         if let (Some(session), Some(time)) = (&r.evidence, run.time) {
             session.submit(time, &mut r.writer);
         }
-        // Publish the edge the timer actually recorded, before any disk or
-        // network round trip. Playback and restoring a finished save skip it.
+        // A local finish can prompt a refresh, never grant a WOS medal.
         if self.surf.is_none()
             && let Some(time) = run.time
+            && time.leg.1 == 0
+            && time.kind == crate::course::Kind::Clean
             && let Some(browser) = c.browser.as_mut()
-            && let Some(news) = browser.mission_finish(&run.map, time)
         {
-            self.saves.news(&news, false);
-            c.log(&news);
+            browser.story.refresh();
         }
         r.keep(run);
         r.settled();

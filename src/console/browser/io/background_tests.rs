@@ -46,6 +46,7 @@ fn missions_use_their_own_map_and_private_maps_never_request_art() {
     ]);
     b.go(1);
     assert!(b.photo_job().is_none());
+    super::super::story::tests::published(&mut b);
     b.go(super::super::story::STORY);
     assert!(matches!(b.photo_job(),Some(Command::Photo(id)) if id=="surf_demise"));
     b.go(super::super::story::EVENTS);

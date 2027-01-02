@@ -728,7 +728,6 @@ impl Console {
             if let Some(b) = self.browser.as_mut() {
                 b.story.public.set(value);
                 b.story.standings = false;
-                b.story.editing = false;
                 b.changed();
             }
         } else if k == "name" {

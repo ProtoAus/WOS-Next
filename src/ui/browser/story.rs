@@ -40,64 +40,54 @@ impl Ui {
         let s = l.scale;
         let story = &b.story;
         let book = b.book();
-        let [x, y, w, _] = l.left;
         self.menu_panel(l.left, l.header(), look);
         self.menu_panel(l.detail, l.header(), look);
         self.section(l.left, l.header(), s, TABS[b.page], PAGES[b.page]);
-        let summary = if story.wos && book.player.is_empty() {
-            "Public".into()
-        } else if !story.wos && story.loading {
-            "Reading times...".into()
-        } else {
-            format!("{} trophies", book.trophies)
-        };
-        self.align_right(
-            x + w - 14. * s,
-            y + l.header() * 0.5 + 6. * s,
-            14. * s,
-            GOLD,
-            &summary,
-        );
-        for (i, label) in ["Practice", "WOS"].into_iter().enumerate() {
+        if let Some((action, rect)) = b.profile_button() {
             self.menu_chip(
                 b,
-                Hit::Mission(Action::Source(i == 1)),
-                part(l.find, i, 2),
-                label,
-                story.wos == (i == 1),
-            );
-        }
-        if story.wos {
-            self.menu_chip(
-                b,
-                Hit::Mission(Action::Standings),
-                l.installed,
-                if story.standings {
-                    "Missions"
+                Hit::Mission(action),
+                rect,
+                if action == Action::Back {
+                    "Back"
                 } else {
-                    "Top 100"
+                    "Clear rider"
                 },
-                story.standings,
-            );
-        } else {
-            self.text(
-                l.installed[0] + l.installed[2] / 2.,
-                mid(l.installed, 14. * s),
-                14. * s,
-                DIM,
-                "This PC",
                 false,
-                true,
             );
         }
-        if story.standings {
+        for (i, label) in ["Missions", "Top 100"].into_iter().enumerate() {
+            self.menu_chip(
+                b,
+                Hit::Mission(Action::Standings(i == 1)),
+                b.mission_tab(i == 1),
+                label,
+                story.standings == (i == 1),
+            );
+        }
+        let strip @ [x, _, w, h] = b.chapter_strip();
+        let status = &story.public.status[b.page - STORY];
+        if !b.ladders_enabled() {
             self.label(
-                l.filters[0] + 6.,
-                mid(l.filters, 16. * s),
+                x,
+                mid(strip, 16. * s),
+                16. * s,
+                DIM,
+                "Public ladders are offline",
+            );
+            self.section(l.detail, l.header(), s, Mark::Book, "Medals & times");
+            self.clipped(
+                [l.detail[0] + 15. * s, mid(strip, 16. * s)],
                 16. * s,
                 ICE,
-                "Select a public profile",
+                "Go online to see published missions.",
+                l.detail[2] - 30. * s,
             );
+            return;
+        }
+        if story.standings {
+            self.label(x + 6., mid(strip, 16. * s), 16. * s, ICE, "Select a rider");
+            self.align_right(x + w - 6., mid(strip, 15. * s), 15. * s, GOLD, "Trophies");
             for (i, leader) in book
                 .leaders
                 .iter()
@@ -136,9 +126,9 @@ impl Ui {
                     &leader.points.to_string(),
                 );
             }
-            if book.leaders.is_empty() {
+            if book.leaders.is_empty() && book.current().is_some() {
                 self.label(
-                    x + 14. * s,
+                    x + 6.,
                     l.list[1] + 28. * s,
                     15. * s,
                     DIM,
@@ -155,7 +145,6 @@ impl Ui {
                     false,
                 );
             }
-            let [x, _, w, h] = l.filters;
             let label = format!(
                 "{:02} / {:02}    {}",
                 book.chapter + 1,
@@ -163,7 +152,7 @@ impl Ui {
                 chapter.title
             );
             self.clipped(
-                [x + h + 10. * s, mid(l.filters, 16. * s)],
+                [x + h + 10. * s, mid(strip, 16. * s)],
                 16. * s,
                 if chapter.locked { GOLD } else { ICE },
                 &label,
@@ -225,274 +214,140 @@ impl Ui {
                 };
                 let y = cy + 18. * s;
                 self.align_right(right, y, 14. * s, METAL[m.earned], state);
-                let status =
-                    if !story.wos && b.loaded() && b.course_map(m).is_none_or(|map| !map.installed)
-                    {
-                        "Not installed".into()
-                    } else {
-                        route(m)
-                    };
                 self.clipped(
                     [tx, y],
                     14. * s,
                     DIM,
-                    &status,
+                    &route(m),
                     width - self.width(14. * s, state) - 5.,
                 );
             }
-            if chapter.levels.is_empty() {
-                self.label(
-                    x + 8.,
-                    l.list[1] + 26. * s,
-                    15. * s,
-                    DIM,
-                    "No published missions",
-                );
-            }
         }
-        if let Some(r) = b.chapter_links() {
-            self.label(r[0], r[1] - 14. * s, 14. * s, DIM, "Chapters");
-            for (i, c) in book.chapters.iter().enumerate() {
-                let cell = part(r, i, book.chapters.len());
-                let hit = Hit::Mission(Action::Jump(i));
-                let selected = i == book.chapter;
-                self.row(cell, selected, b.hover == hit);
-                let [x, y, w, _] = cell;
-                let complete = c.levels.iter().filter(|m| m.finished).count();
-                self.clipped(
-                    [x + 10. * s, y + 23. * s],
-                    15. * s,
-                    if selected { ICE } else { INK },
-                    &c.title,
-                    w - 16. * s,
-                );
-                let sub = if c.locked {
-                    format!("{} trophies", c.bar)
-                } else {
-                    format!("{complete} / {} finished", c.levels.len())
-                };
-                self.clipped(
-                    [x + 10. * s, y + 46. * s],
-                    14. * s,
-                    if complete == c.levels.len() {
-                        MINT
-                    } else {
-                        DIM
-                    },
-                    &sub,
-                    w - 16. * s,
-                );
-            }
-        }
-        self.mission_detail(b, invited);
+        let Some(m) = book.mission() else {
+            let msg = if !status.is_empty() {
+                status
+            } else if book.current().is_some() {
+                "No published missions"
+            } else {
+                "Reading WOS..."
+            };
+            self.clipped(
+                [l.detail[0] + 15. * s, l.detail[1] + 30. * s],
+                17. * s,
+                ICE,
+                msg,
+                l.detail[2] - 30. * s,
+            );
+            return;
+        };
+        self.mission_detail(b, m, invited);
     }
 
-    fn mission_detail(&mut self, b: &Browser, invited: bool) {
+    fn mission_detail(&mut self, b: &Browser, m: &Mission, invited: bool) {
         let l = &b.layout;
         let s = l.scale;
-        let story = &b.story;
         let book = b.book();
         let [x, y, w, _] = l.detail;
         let left = x + 15. * s;
         let width = w - 30. * s;
-        let m = book.mission();
-        let name = match m {
-            None if book.current().is_some() => "No published missions",
-            None if story.public.status[b.page - STORY].is_empty() => "Reading WOS...",
-            None => "WOS results",
-            Some(m) if m.map.is_empty() => "Coming soon",
-            Some(m) => &m.map,
+        let right = left + width;
+        let name = if m.map.is_empty() {
+            "Coming soon"
+        } else {
+            &m.map
         };
         self.clipped(
-            [left, y + l.header() * 0.5 + 8. * s],
-            21. * s,
+            [left, y + l.header() * 0.5 + 7. * s],
+            20. * s,
             INK,
             name,
             width,
         );
-        if l.play[1] - y > l.header() + 24. * s
-            && let Some(m) = m
-        {
-            let mut line = format!("{:02}    /    {}", m.number, route(m));
-            if story.wos
-                && let Some((from, to)) = m.window
-            {
-                line.push_str(&format!("    /    {}", remaining(story.at, from, to)));
-            } else if let Some(map) = b.course_map(m) {
-                if map.tier != 0 {
-                    line.push_str(&format!("    /    Tier {}", map.tier));
-                }
-                if let Some(count) = map.stages.filter(|&n| n > 1 && m.track == 0) {
-                    line.push_str(&format!("    /    {count} stages"));
-                }
+        let top = y + l.header();
+        let mut line = format!("{:02}    /    {}", m.number, route(m));
+        if let Some((from, to)) = m.window {
+            line.push_str(&format!("    /    {}", remaining(b.story.at, from, to)));
+        } else if let Some(map) = b.course_map(m) {
+            if map.tier != 0 {
+                line.push_str(&format!("    /    Tier {}", map.tier));
             }
-            self.clipped([left, y + l.header() + 18. * s], 15. * s, ICE, &line, width);
+            if let Some(n) = map.stages.filter(|&n| n > 1 && m.track == 0) {
+                line.push_str(&format!("    /    {n} stages"));
+            }
         }
-        if story.wos {
-            let id = &story.public.profile;
-            let status = &story.public.status[b.page - STORY];
-            let profile = if story.editing {
-                format!("{}|", story.draft)
-            } else if id.is_empty() {
-                "View profile".into()
-            } else {
-                id.clone()
-            };
-            self.menu_chip(
-                b,
-                Hit::Mission(Action::Edit),
-                l.play,
-                &profile,
-                story.editing,
-            );
-            if story.editing {
-                self.menu_chip(b, Hit::Mission(Action::Apply), l.roster, "View", true);
-            } else if !id.is_empty() {
-                let label = if story.public.visiting() {
-                    "Back"
-                } else {
-                    "Clear"
-                };
-                self.menu_chip(b, Hit::Mission(Action::Clear), l.roster, label, false);
-            } else {
-                self.menu_chip(
-                    b,
-                    Hit::Mission(Action::OpenBoard),
-                    l.roster,
-                    "Open board",
-                    false,
-                );
-            }
-            let next;
-            let hint = if story.editing {
-                "Paste profile link, public ID or lobby mark"
-            } else if !status.is_empty() {
-                "Showing last available results"
-            } else if !book.player.is_empty() {
-                next = match m.and_then(|m| m.goals.iter().find(|g| g.live && g.points > m.earned))
-                {
-                    Some(g) => format!("Next: {}    /    {}", MEDALS[g.points], g.text),
-                    None if m.is_some_and(|m| m.earned > 0) => {
-                        "All active medals earned".to_owned()
-                    }
-                    None => "No active goals".to_owned(),
-                };
-                &next
-            } else if id.is_empty() {
-                "Find your previous profile on the WOS board"
-            } else {
-                "Looking up profile..."
-            };
-            if l.play[1] - y > 94. * s {
-                self.clipped([left, y + 81. * s], 15. * s, MINT, hint, width);
-            }
+        self.clipped([left, top + 23. * s], 15. * s, ICE, &line, width);
+        let public = &b.story.public;
+        let status = &public.status[b.page - STORY];
+        let subtitle = if !status.is_empty() {
+            status.clone()
+        } else if !book.player.is_empty() {
+            let rank = book
+                .rank
+                .map_or_else(|| "Unranked".into(), |r| format!("Ladder #{r}"));
+            format!(
+                "{}    /    {rank}    /    {} trophies",
+                book.player, book.trophies
+            )
+        } else if let Some(c) = book.current().filter(|c| c.locked) {
+            format!("Chapter requires {} trophies", c.bar)
+        } else if m.earned > 0 {
+            format!("{} earned", MEDALS[m.earned])
         } else {
-            if l.play[1] - y > 120. * s
-                && let Some(m) = m
-            {
-                let goal = m.goals.iter().find(|g| g.points > m.earned);
-                let target = match (goal, m.best) {
-                    (Some(g), Some(best)) if g.under.is_some() => format!(
-                        "{}    /    Save {}",
-                        MEDALS[g.points],
-                        clock(best - g.under.unwrap() + 1)
-                    ),
-                    (Some(g), _) => format!("{}    /    {}", MEDALS[g.points], g.text),
-                    _ => "All medals earned".into(),
-                };
-                self.clipped([left, y + 91. * s], 16. * s, MINT, &target, width);
-                for (i, g) in m.goals.iter().enumerate() {
-                    let [x, y, w, h] = part([left, y + 105. * s, width, 5. * s], i, m.goals.len());
-                    self.rect(
-                        x,
-                        y,
-                        w - 4.,
-                        h,
-                        2.,
-                        if g.points <= m.earned {
-                            METAL[g.points]
-                        } else {
-                            HOVER
-                        },
-                    );
-                }
-            }
-            let play = b.mission_map(invited);
-            let hit = if b.status == Connection::Disconnected {
-                Hit::Retry
-            } else {
-                Hit::Load
-            };
-            let download = b.download_button(invited);
-            self.menu_chip(
-                b,
-                hit,
-                l.play,
-                download.as_deref().or(play.err()).unwrap_or("Play mission"),
-                download.is_some() || play.is_ok(),
-            );
-            let best = m
-                .and_then(|m| m.best)
-                .map(|ms| format!("Best  {}", clock(ms)))
-                .unwrap_or_else(|| "No clean time".into());
-            self.clipped(
-                [l.play[0] + l.play[2] + 12. * s, mid(l.play, 15. * s)],
-                15. * s,
-                ICE,
-                &best,
-                w - l.play[2] - 28. * s,
-            );
-        }
-        let [_, y, _, h] = l.board;
-        self.rect(left, y, width, 1., 0., HOVER);
-        let mut inset = 0.;
-        let header = if story.wos {
-            let status = &story.public.status[b.page - STORY];
-            if !status.is_empty() {
-                status.clone()
-            } else if !book.player.is_empty() {
-                let rank = book
-                    .rank
-                    .map_or_else(|| "Unranked".into(), |r| format!("Ladder #{r}"));
-                let d = 23. * s;
+            "".into()
+        };
+        let mut cursor = top + 35. * s;
+        if !subtitle.is_empty() {
+            let mut inset = 0.;
+            if !book.player.is_empty() {
                 self.portrait(
                     b,
-                    [left, y + 9. * s, d, d],
+                    [left, cursor, 22. * s, 22. * s],
                     &book.player,
-                    story.public.avatar(),
+                    public.avatar(),
                 );
-                inset = d + 7. * s;
-                format!(
-                    "{}    /    {rank}    /    {} trophies",
-                    book.player, book.trophies
-                )
-            } else {
-                "Medal requirements".into()
+                inset = 30. * s;
             }
-        } else if let Some(c) = book.current().filter(|c| c.locked) {
-            format!(
-                "Locked  /  {} more trophies",
-                c.bar.saturating_sub(book.trophies)
-            )
-        } else if let Some((from, to)) = m.and_then(|m| m.window) {
-            format!("Weekly  /  {}", remaining(story.at, from, to))
-        } else {
-            "Clean finish  /  Main".into()
-        };
-        self.clipped(
-            [left + inset, y + 26. * s],
-            16. * s,
-            ICE,
-            &header,
-            width - inset,
-        );
-        let Some(m) = m else { return };
-        let step = ((h - 104. * s) / m.goals.len().max(1) as f32).min(72. * s);
-        let start = y + 39. * s;
-        for (i, g) in m.goals.iter().enumerate() {
-            let top = start + step * i as f32;
-            let earned = m.earned >= g.points;
-            let metal = METAL[g.points];
+            self.clipped(
+                [left + inset, cursor + 16. * s],
+                15. * s,
+                ICE,
+                &subtitle,
+                width - inset,
+            );
+            cursor += 30. * s;
+        }
+        let button = b.mission_button();
+        let bottom = button[1] - 10. * s;
+        let show_times = m.timed && b.web && b.course_map(m).is_some_and(|map| map.public);
+        let goals = m.goals.len().max(1);
+        let gap = if show_times { 12. * s } else { 0. };
+        let headers = if show_times { 2. } else { 1. };
+        let head = 30. * s;
+        let space = (bottom - cursor - headers * head - gap).max(0.);
+        let count = if show_times { 3 } else { 0 };
+        let step = (space / (goals + count) as f32).min(80. * s);
+        self.rect(left, cursor, width, 1., 0., HOVER);
+        self.label(left, cursor + 21. * s, 15. * s, ICE, "Medal targets");
+        self.align_right(right, cursor + 21. * s, 14. * s, DIM, "Best medal counts");
+        cursor += head;
+        if m.goals.is_empty() {
+            self.label(
+                left,
+                cursor + 19. * s,
+                15. * s,
+                DIM,
+                "No medal targets published",
+            );
+        }
+        for (i, goal) in m.goals.iter().enumerate() {
+            let top = cursor + i as f32 * step;
+            let cy = top + (step - 3.) * 0.5;
+            let earned = m.earned >= goal.points;
+            let metal = if goal.live || earned {
+                METAL[goal.points]
+            } else {
+                DIM
+            };
             self.rect(
                 left,
                 top,
@@ -501,7 +356,6 @@ impl Ui {
                 5.,
                 if earned { SELECTED } else { WELL },
             );
-            let cy = top + step / 2. - 1.;
             let d = (step * 0.46).min(18. * s);
             self.rect(left + 9. * s, cy - d / 2., d, d, d / 2., metal);
             if !earned {
@@ -519,102 +373,141 @@ impl Ui {
                 cy + 5. * s,
                 14. * s,
                 metal,
-                MEDALS[g.points],
+                MEDALS[goal.points],
             );
-            let label = if g.text.is_empty() {
-                "Not active"
-            } else {
-                &g.text
+            let prize = match (goal.live, goal.points) {
+                (false, _) => "Inactive".to_owned(),
+                (true, 1) => "1 trophy".to_owned(),
+                (true, n) => format!("{n} trophies"),
             };
-            let avail = width - 116. * s;
-            let mut size = 15. * s;
-            if step <= 42. * s {
-                while size > 12. && self.width(size, label) > avail {
-                    size -= 1.;
-                }
-            }
-            let wrap = (step > 42. * s && self.width(size, label) > avail)
-                .then(|| {
-                    label
-                        .match_indices(' ')
-                        .take_while(|(i, _)| self.width(size, &label[..*i]) <= avail)
-                        .last()
-                })
-                .flatten();
-            let x = left + 108. * s;
-            let colour = if !g.live {
+            self.align_right(right - 9. * s, cy + 5. * s, 14. * s, metal, &prize);
+            let label = if goal.text.is_empty() {
+                "-"
+            } else {
+                &goal.text
+            };
+            let x = left + 105. * s;
+            let avail = right - x - self.width(14. * s, &prize) - 21. * s;
+            let size = if self.width(15. * s, label) <= avail || step > 42. * s {
+                15. * s
+            } else {
+                13. * s
+            };
+            let colour = if !goal.live {
                 DIM
             } else if earned {
                 MINT
             } else {
                 INK
             };
-            if let Some((i, _)) = wrap {
-                self.clipped([x, cy - 3. * s], size, colour, &label[..i], avail);
-                self.clipped([x, cy + 14. * s], size, colour, &label[i + 1..], avail);
+            if step > 42. * s
+                && self.width(size, label) > avail
+                && let Some((cut, _)) = label
+                    .match_indices(' ')
+                    .take_while(|(i, _)| self.width(size, &label[..*i]) <= avail)
+                    .last()
+            {
+                self.clipped([x, cy - 3. * s], size, colour, &label[..cut], avail);
+                self.clipped([x, cy + 14. * s], size, colour, &label[cut + 1..], avail);
             } else {
                 self.clipped([x, cy + 5. * s], size, colour, label, avail);
             }
         }
-        let tail = if !story.wos
-            && b.page == STORY
-            && let Some(next) = book.chapters.get(book.chapter + 1)
-        {
-            if next.locked {
-                format!("Next chapter    {} / {} trophies", book.trophies, next.bar)
-            } else {
-                "Next chapter open    >".into()
-            }
-        } else if !story.wos {
-            "Best medal counts. Clean times only.".into()
-        } else if let Some(c) = book.current().filter(|c| c.locked) {
-            format!("Chapter requires {} trophies", c.bar)
-        } else if !m.timed {
-            "No WOS timer on this mission".into()
+        if show_times {
+            cursor += goals as f32 * step + gap;
+            self.rect(left, cursor, width, 1., 0., HOVER);
+            self.label(
+                left,
+                cursor + 21. * s,
+                15. * s,
+                ICE,
+                "All-time route leaders",
+            );
+            self.align_right(right, cursor + 21. * s, 14. * s, DIM, "WOS  /  Clean");
+            cursor += head;
+            self.route_leaders(b, [left, cursor, width, step]);
+        }
+        let play = b.mission_map(invited);
+        let download = b.download_button(invited);
+        let hit = if b.status == Connection::Disconnected {
+            Hit::Retry
         } else {
-            if m.earned > 0 {
-                format!("{} earned", MEDALS[m.earned])
-            } else {
-                "WOS goals".into()
-            }
+            Hit::Load
         };
-        let inset = if story.wos {
-            let play = b.mission_map(invited);
-            let button = b.practice_button();
-            let hit = if b.status == Connection::Disconnected {
-                Hit::Retry
-            } else {
-                Hit::Load
-            };
-            let download = b.download_button(invited);
+        if !b.story.standings {
             self.menu_chip(
                 b,
                 hit,
                 button,
-                download
-                    .as_deref()
-                    .or(play.err())
-                    .unwrap_or("Practice in Next"),
+                download.as_deref().or(play.err()).unwrap_or("Play map"),
                 download.is_some() || play.is_ok(),
             );
-            button[2] + 12. * s
+        }
+        let tail = if let Some(c) = book.current().filter(|c| c.locked) {
+            format!("Requires {} trophies", c.bar)
+        } else if !m.timed {
+            "No WOS timer".into()
         } else {
-            0.
+            "Medals awarded in WOS".into()
         };
         #[cfg(feature = "menu-web")]
-        let tail = if story.wos
-            && let Some(result) = story.public.map_result(b.page - STORY)
-        {
-            result.to_owned()
+        let tail = public.map_result(b.page - STORY).unwrap_or(&tail);
+        let inset = if b.story.standings {
+            0.
         } else {
-            tail
+            button[2] + 12. * s
         };
         self.clipped(
-            [left + inset, y + h - 24. * s],
+            [left + inset, mid(button, 14. * s)],
             14. * s,
             DIM,
             &tail,
             width - inset,
         );
+    }
+
+    fn route_leaders(&mut self, b: &Browser, [x, y, w, step]: Rect) {
+        let s = b.layout.scale;
+        let rows = match b.mission_times() {
+            Some(Ok(page)) if !page.rows.is_empty() => &page.rows,
+            other => {
+                let label = match other {
+                    Some(Err(_)) => "Route times unavailable",
+                    Some(Ok(_)) => "No ranked times yet",
+                    None => "Loading route times...",
+                };
+                self.label(x, y + 20. * s, 15. * s, DIM, label);
+                return;
+            }
+        };
+        for (i, r) in rows.iter().take(3).enumerate() {
+            let top = y + i as f32 * step;
+            let cy = top + (step - 3.) / 2.;
+            let d = (step - 8. * s).min(34. * s);
+            let metal = METAL[4 - r.rank.clamp(1, 3) as usize];
+            self.rect(x, top, w, step - 3., 5., WELL);
+            self.label(
+                x + 9. * s,
+                cy + 5. * s,
+                15. * s,
+                metal,
+                &format!("#{}", r.rank),
+            );
+            self.portrait(
+                b,
+                [x + 42. * s, cy - d / 2., d, d],
+                &r.name,
+                r.avatar.as_ref(),
+            );
+            let time = clock(r.ms);
+            self.clipped(
+                [x + 52. * s + d, cy + 5. * s],
+                16. * s,
+                INK,
+                &r.name,
+                w - 74. * s - d - self.width(16. * s, &time),
+            );
+            self.align_right(x + w - 9. * s, cy + 5. * s, 16. * s, metal, &time);
+        }
     }
 }

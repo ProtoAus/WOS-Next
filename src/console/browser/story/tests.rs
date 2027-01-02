@@ -1,14 +1,49 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::*;
-use crate::{console::Console, course::Kind, play::board::WEEK, video::Event};
+use crate::{console::Console, play::board::WEEK, video::Event};
 
-fn clean(at: u64, seconds: f64) -> Time {
-    Time {
-        leg: (0, 0),
-        at,
-        seconds,
-        segments: 1,
-        kind: Kind::Clean,
+pub(in crate::console::browser) fn published(b: &mut Browser) {
+    let at = b.story.at;
+    for i in 0..2 {
+        let mission = |number, map: &str, track| Mission {
+            number,
+            map: map.into(),
+            track,
+            timed: true,
+            window: (i == 1).then_some((at, at + WEEK)),
+            goals: ["Finish the course", "Under 0:44.821", "Under 0:39.271"]
+                .into_iter()
+                .enumerate()
+                .map(|(j, text)| Goal {
+                    points: j + 1,
+                    text: text.into(),
+                    live: true,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        b.story.public.books[i] = Book {
+            chapters: vec![
+                Chapter {
+                    title: if i == 0 {
+                        "First lines"
+                    } else {
+                        "Bonus challenge"
+                    }
+                    .into(),
+                    bar: 0,
+                    locked: false,
+                    levels: vec![mission(1, "surf_demise", 0), mission(2, "surf_garden", 2)],
+                },
+                Chapter {
+                    title: "Distance".into(),
+                    bar: 4,
+                    locked: true,
+                    levels: vec![mission(3, "surf_garden", 0)],
+                },
+            ],
+            ..Default::default()
+        };
     }
 }
 fn middle([x, y, w, h]: Rect) -> [f32; 2] {
@@ -16,93 +51,22 @@ fn middle([x, y, w, h]: Rect) -> [f32; 2] {
 }
 
 #[test]
-fn a_finish_beats_the_initial_scan_and_a_profile_change() {
+fn offline_has_no_synthetic_ladders_or_weekly_circuit() {
     let mut b = Browser::new(false);
-    b.go(STORY);
-    let at = b.story.at;
-    let first = clean(at, 44.821);
-    for t in [
-        Time {
-            leg: (0, 1),
-            ..first
-        },
-        Time {
-            leg: (1, 0),
-            ..first
-        },
-        Time {
-            kind: Kind::Practice,
-            ..first
-        },
-        Time {
-            kind: Kind::Segmented,
-            ..first
-        },
-    ] {
-        b.mission_finish("surf_demise", t);
+    for page in [STORY, EVENTS] {
+        b.go(page);
+        assert!(!b.ladders_enabled() && b.book().mission().is_none());
+        assert_eq!(b.mission_key("return", false), Hit::None);
+        b.mission_key("tab", false);
+        assert!(b.story.standings && b.book().mission().is_none());
     }
-    assert_eq!(b.book().trophies, 0);
-    let rev = b.revision;
-    assert!(
-        b.mission_finish("surf_demise", first)
-            .unwrap()
-            .contains("Bronze")
-    );
-    assert_ne!(b.revision, rev);
-    assert!(b.book().chapters[1].locked);
-    b.story.public.set("AAAABBBB");
-    b.mission_finish("surf_demise", clean(at, 39.271));
-    assert_eq!(b.book().trophies, 2);
-    assert!(!b.book().chapters[1].locked);
-    b.story.merge(History {
-        week: week_start(at),
-        times: vec![("surf_demise".into(), first)],
-    });
-    b.mission_finish("surf_demise", clean(at, 39.270));
-    assert!(b.mission_finish("surf_demise", first).is_none());
-    assert_eq!(b.book().mission().unwrap().best, Some(39270));
-    assert_eq!(b.book().trophies, 3);
-    assert_eq!(b.story.public.books[0].trophies, 0);
-}
-
-#[test]
-fn a_week_crossing_does_not_reset_story_or_import_last_week() {
-    let mut b = Browser::new(false);
-    let week = week_start(b.story.at);
-    b.go(EVENTS);
-    let event = b.book().mission().unwrap();
-    let map = event.map.clone();
-    assert!(!event.active(week - 1));
-    assert!(event.active(week));
-    assert!(event.active(week + WEEK - 1));
-    assert!(!event.active(week + WEEK));
-    let main = clean(week + 10, 2.);
-    b.mission_finish(&map, main);
-    assert_eq!(b.book().trophies, 3);
-    b.mission_action(Action::Level(1), 1);
-    let track = b.book().mission().unwrap().track;
-    b.mission_finish(
-        "surf_garden",
-        Time {
-            leg: (track, 0),
-            ..main
-        },
-    );
-    assert_eq!(b.book().trophies, 6);
-    b.story.advance(week + WEEK);
-    b.story.merge(History {
-        week,
-        times: vec![(map, main)],
-    });
-    assert_eq!(b.book().trophies, 0);
-    b.go(STORY);
-    assert_eq!(b.book().trophies, 3);
 }
 
 #[test]
 fn only_installed_open_timed_routes_take_the_normal_room_path() {
     let mut c = Console::new("", false);
     let mut b = Browser::new(false);
+    published(&mut b);
     b.go(EVENTS);
     b.mission_action(Action::Level(1), 1);
     let track = b.book().mission().unwrap().track;
@@ -141,45 +105,10 @@ fn only_installed_open_timed_routes_take_the_normal_room_path() {
 }
 
 #[test]
-fn previous_wos_profile_uses_only_a_public_board_handle() {
-    let mut b = Browser::new(false);
-    b.go(STORY);
-    b.mission_action(Action::Source(true), 1);
-    assert!(!b.story.wos);
-    b.story.allow_public = true;
-    b.mission_action(Action::Source(true), 1);
-    assert!(b.story.wos && !b.web);
-    assert_eq!(
-        b.hit(middle(b.layout.roster)),
-        Hit::Mission(Action::OpenBoard)
-    );
-    b.mission_action(Action::Edit, 1);
-    for bad in [
-        "https://other.invalid/#p=123456789abc",
-        "https://proto.bar/ftesurf/board/link?k=not-a-handle",
-        "https://proto.bar/ftesurf/board/#p=123456789abc&private=1",
-        "76561199999999999",
-    ] {
-        b.mission_text(bad);
-        assert!(b.story.draft.is_empty());
-    }
-    b.mission_text("https://proto.bar/ftesurf/board/#p=ABcd12340000&cm=map&ct=4&cs=wos");
-    assert_eq!(b.story.draft, "abcd12340000");
-    let mut c = Console::new("", false);
-    c.browser = Some(Box::new(b));
-    c.picker.open = true;
-    c.browser_event(&Event::sample(2, 2, "return"), "return");
-    assert_eq!(
-        c.browser.as_ref().unwrap().story.public.profile,
-        "abcd12340000"
-    );
-    assert!(c.dirty);
-}
-
-#[test]
-fn offline_missions_recheck_the_window_and_start_the_selected_track() {
+fn missions_recheck_the_window_and_start_the_selected_track() {
     let mut c = Console::new("", false);
     let mut b = Browser::new(false);
+    published(&mut b);
     b.go(EVENTS);
     b.mission_action(Action::Level(1), 1);
     let track = b.book().mission().unwrap().track;
@@ -207,15 +136,11 @@ fn bookmark_uses_only_public_ids_and_resets_both_views() {
     let mut c = Console::new("", false);
     let mut b = Browser::new(true);
     b.go(STORY);
-    b.story.wos = true;
-    b.story.editing = true;
-    b.story.draft = "A0BC1DEF".into();
     c.browser = Some(Box::new(b));
     c.picker.open = true;
-    c.browser_event(&Event::sample(1, 2, "return"), "return");
+    c.run("seta wos_profile A0BC1DEF");
     let b = c.browser.as_mut().unwrap();
     assert_eq!(b.story.public.profile, "a0bc1def");
-    assert!(!b.story.editing);
     b.story.public.books[0].leaders.push(Leader {
         name: "Sky".into(),
         who: "abc000abc000".into(),
@@ -224,7 +149,7 @@ fn bookmark_uses_only_public_ids_and_resets_both_views() {
     b.mission_action(Action::Leader(0), 1);
     assert_eq!(b.story.public.profile, "abc000abc000");
     assert!(b.story.public.visiting());
-    b.mission_action(Action::Clear, 1);
+    b.mission_action(Action::Back, 1);
     assert_eq!(b.story.public.profile, "a0bc1def");
     b.story.public.books[1].trophies = 9;
     c.run("seta wos_profile ridername");
@@ -244,7 +169,7 @@ fn published_missions_and_account_never_substitute_the_local_list() {
     b.story.public.set("abcdef123456");
     for page in [STORY, EVENTS] {
         b.go(page);
-        assert!(b.story.wos && b.book().chapters.is_empty());
+        assert!(b.ladders_enabled() && b.book().chapters.is_empty());
         b.story.public.view("001122334455");
         b.go(super::super::ACCOUNT);
         assert_eq!(b.story.public.profile, "abcdef123456");
@@ -264,8 +189,8 @@ fn tab_hits_drawer_and_text_do_not_fall_through_to_maps() {
         b.resize(screen);
         for page in [STORY, EVENTS] {
             b.go(page);
-            b.act(Hit::Mission(Action::Source(false)), 1);
-            assert_eq!(b.hit(middle(b.layout.play)), Hit::Load);
+            published(&mut b);
+            assert_eq!(b.hit(middle(b.mission_button())), Hit::Load);
             assert_eq!(
                 b.hit(middle(row(b.layout.list, 0, b.layout.rows))),
                 Hit::Mission(Action::Level(0))
@@ -274,20 +199,22 @@ fn tab_hits_drawer_and_text_do_not_fall_through_to_maps() {
                 b.hit(middle(b.chapter_control(true))),
                 Hit::Mission(Action::Chapter(true))
             );
-            let hit = b.hit(middle(part(b.layout.find, 1, 2)));
+            let hit = b.hit(middle(b.mission_tab(true)));
             b.act(hit, 1);
-            assert!(b.story.wos);
-            assert_eq!(b.hit(middle(b.layout.play)), Hit::Mission(Action::Edit));
-            b.act(Hit::Mission(Action::Edit), 1);
+            assert!(b.story.standings);
+            assert_eq!(b.hit(middle(b.mission_button())), Hit::None);
+            let mut paste = Event::sample(0, 2, "v");
+            paste.ctrl = 1;
+            b.input(&paste, "v", [0.; 2]);
             b.input(&Event::sample(1, 4, "a0123456"), "", [0.; 2]);
-            assert_eq!(b.story.draft, "a0123456");
-            b.mission_key("escape", false, false);
+            assert!(b.story.public.profile.is_empty());
+            b.mission_key("escape", false);
             assert!(b.query.is_empty());
             assert_eq!(b.page, page);
             if b.layout.small {
                 b.act(Hit::Players, 1);
                 assert!(b.drawer());
-                assert_ne!(b.hit(middle(b.layout.play)), Hit::Mission(Action::Edit));
+                assert_ne!(b.hit(middle(b.mission_button())), Hit::Load);
                 b.act(Hit::Players, 1);
             }
         }
@@ -317,7 +244,9 @@ fn placement_follows_the_exact_public_mission_and_profile() {
     let who = "aaaabbbbcccc";
     p.set(who);
     let mut result = reply(1, false, who, 4).unwrap();
-    result.book = next::story();
+    let mut b = Browser::new(true);
+    published(&mut b);
+    result.book = std::mem::take(&mut b.story.public.books[0]);
     result.book.player = "Player".into();
     p.accept(p.request(0, now).unwrap(), Ok(result), now, 2);
     let key = p.placement(0).unwrap();
@@ -465,86 +394,6 @@ fn first_resolution_wakes_an_unlinked_tab_and_restarts_pending_backoff() {
 }
 
 #[test]
-fn local_trophies_count_each_best_medal_once_at_every_cut() {
-    let at = now();
-    let run = |ms: u64| clean(at, ms as f64 / 1000.);
-    for mut book in [next::story(), next::events(week_start(at))] {
-        // Use the actual catalogue cuts and routes, including event bonuses.
-        let goals: Vec<_> = book
-            .chapters
-            .iter()
-            .flat_map(|c| &c.levels)
-            .map(|m| {
-                (
-                    m.map.clone(),
-                    m.track,
-                    m.goals[1].under.unwrap(),
-                    m.goals[2].under.unwrap(),
-                )
-            })
-            .collect();
-        assert!(
-            goals.len() <= 6,
-            "update the trophy contract if the local ladder grows"
-        );
-        for (i, (map, track, silver, gold)) in goals.iter().enumerate() {
-            let mut finish = |ms, points, improved| {
-                let time = Time {
-                    leg: (*track, 0),
-                    ..run(ms)
-                };
-                assert_eq!(book.improve(map, time), improved);
-                assert_eq!(book.trophies, 3 * i + points);
-                assert_eq!(
-                    book.trophies,
-                    book.chapters
-                        .iter()
-                        .flat_map(|c| &c.levels)
-                        .map(|m| m.earned)
-                        .sum()
-                );
-                assert!(
-                    book.chapters
-                        .iter()
-                        .all(|c| c.locked == (book.trophies < c.bar))
-                );
-            };
-            finish(*silver, 1, true);
-            finish(silver - 1, 2, true);
-            finish(*gold, 2, true);
-            finish(gold - 1, 3, true);
-            finish(gold - 1, 3, false);
-            finish(*silver, 3, false);
-        }
-    }
-}
-
-#[test]
-#[ignore = "local pinned timer documents"]
-fn mission_routes_have_timers() {
-    let maps = super::super::catalogue::load(None).unwrap();
-    let mut b = Browser::new(false);
-    b.replace_maps(maps);
-    for i in 0..18 {
-        for book in [
-            next::story(),
-            next::events(week_start(b.story.at) + i * WEEK),
-        ] {
-            for m in book.chapters.iter().flat_map(|c| &c.levels) {
-                let map = b.course_map(m).unwrap();
-                assert!(
-                    map.timed.contains(&(m.track, 0)),
-                    "{} track {} missing: {:?}",
-                    m.map,
-                    m.track,
-                    map.timed
-                );
-            }
-        }
-    }
-}
-
-#[test]
 #[ignore = "requires a private SDL/Vulkan screen, writes to owned TMPDIR"]
 fn mission_pixels() {
     use crate::{
@@ -564,35 +413,48 @@ fn mission_pixels() {
     let g = Game::new("", Some(([0.; 3], [0.; 3]))).unwrap();
     let mut b = Browser::new(false);
     b.resize(screen);
-    b.replace_maps(super::super::catalogue::load(None).unwrap());
+    b.replace_maps(
+        ["surf_demise", "surf_garden"]
+            .into_iter()
+            .map(|id| Map {
+                installed: true,
+                public: true,
+                timed: vec![(0, 0), (2, 0)],
+                ..Map::new(id)
+            })
+            .collect(),
+    );
     b.status = Connection::Online;
-    b.story.loading = false;
-    b.mission_finish("surf_demise", clean(b.story.at, 40.));
     c.browser = Some(Box::new(b));
     c.picker.open = true;
     let stats = Telemetry::default();
     for (page, public) in [
         (STORY, false),
-        (EVENTS, false),
+        (super::super::ACCOUNT, false),
         (STORY, true),
+        (EVENTS, true),
         (super::super::ACCOUNT, true),
     ] {
         let b = c.browser.as_mut().unwrap();
+        b.web = true;
+        b.account.enabled = true;
         b.go(page);
         if public {
             b.story.public.set("abcdef012345");
-            let mut sample = next::story();
-            sample.rank = Some(7);
-            sample.player = "Rider".into();
-            sample.improve("surf_demise", clean(b.story.at, 41.));
-            b.story.public.books[0] = sample;
-            b.story.public.books[1] = next::events(week_start(b.story.at));
-            b.story.public.books[1].player = "Rider".into();
-            b.account.enabled = true;
-            b.story.wos = true;
-        }
-        if page == EVENTS {
-            b.move_mission(1);
+            published(b);
+            for book in &mut b.story.public.books {
+                book.rank = Some(7);
+                book.player = "Rider".into();
+                book.chapters[0].levels[0].earned = 2;
+                book.chapters[0].levels[0].finished = true;
+                book.trophies = 2;
+            }
+            if page == EVENTS {
+                b.move_mission(1);
+            }
+            if b.missions() {
+                b.fixture_times();
+            }
         }
         let view = View {
             fov: 90.,

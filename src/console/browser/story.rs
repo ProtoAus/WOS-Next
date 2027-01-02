@@ -1,17 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Two views on the same mission UI. Next counts this installation's Clean
-//! times. WOS displays an atomic public snapshot, never local estimates.
-mod next;
+//! Only the published WOS ladders define missions, medals and unlocks.
 mod public;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::{Browser, Connection, Hit, Map, Rect, inside, part, row};
-use crate::play::{
-    board::{in_window, week_start},
-    record::{file::Time, now},
-};
-pub(super) use next::{History, history};
+use crate::play::{board::in_window, record::now};
 pub use public::Public;
 #[cfg(feature = "menu-web")]
 pub(crate) use public::{Placement, Request, Snapshot};
@@ -32,7 +26,6 @@ pub struct Goal {
     pub points: usize,
     pub text: String,
     pub live: bool,
-    pub under: Option<u64>,
 }
 #[derive(Default)]
 pub struct Mission {
@@ -45,7 +38,6 @@ pub struct Mission {
     pub window: Option<(u64, u64)>,
     pub earned: usize,
     pub finished: bool,
-    pub best: Option<u64>,
 }
 impl Mission {
     pub fn active(&self, at: u64) -> bool {
@@ -92,109 +84,54 @@ impl Book {
 }
 
 pub struct Story {
-    local: [Book; 2],
     pub public: Public,
-    pub wos: bool,
-    /// Opening a WOS mission or account tab may read the original ladders
+    /// Opening a mission or account tab may read the original ladders
     /// without opting into catalogue, download, photo, or avatar requests.
     pub allow_public: bool,
     pub standings: bool,
     pub leader_first: usize,
-    pub editing: bool,
-    pub draft: String,
     pub at: u64,
     clock: Instant,
-    pub(super) read_history: bool,
-    pub(super) disk: bool,
-    pub loading: bool,
     pub pending: Option<(String, usize)>,
 }
 impl Story {
     pub(super) fn new() -> Self {
-        let at = now();
         Self {
-            local: [next::story(), next::events(week_start(at))],
             public: Public::default(),
-            wos: false,
             allow_public: false,
             standings: false,
             leader_first: 0,
-            editing: false,
-            draft: String::new(),
-            at,
+            at: now(),
             clock: Instant::now(),
-            read_history: true,
-            disk: true,
-            loading: true,
             pending: None,
         }
     }
-    pub fn storage(&mut self, enabled: bool) {
-        self.disk = enabled;
-        self.loading = enabled;
-    }
-    pub(super) fn refresh(&mut self) {
-        self.read_history = true;
+    pub(crate) fn refresh(&mut self) {
         self.public.refresh();
-    }
-    pub fn ladder(&self, i: usize) -> &Book {
-        if self.wos {
-            &self.public.books[i]
-        } else {
-            &self.local[i]
-        }
-    }
-    fn advance(&mut self, at: u64) -> bool {
-        let rollover = week_start(at) != week_start(self.at);
-        if rollover {
-            self.local[1] = next::events(week_start(at));
-            self.read_history = true;
-        }
-        let minute = at / 60 != self.at / 60;
-        self.at = at;
-        rollover || minute
-    }
-    pub(super) fn merge(&mut self, scan: History) {
-        if scan.week != week_start(self.at) {
-            self.read_history = true;
-            return;
-        }
-        for (map, time) in scan.times {
-            for book in &mut self.local {
-                book.improve(&map, time);
-            }
-        }
-        self.loading = false;
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    Source(bool),
     Chapter(bool),
-    Jump(usize),
     Level(usize),
-    Standings,
+    Standings(bool),
     Leader(usize),
-    OpenBoard,
-    Edit,
-    Apply,
+    Back,
     Clear,
 }
 impl Browser {
     pub fn missions(&self) -> bool {
         matches!(self.page, STORY | EVENTS)
     }
+    pub fn ladders_enabled(&self) -> bool {
+        self.story.allow_public || self.web
+    }
     pub fn book(&self) -> &Book {
-        self.story.ladder(usize::from(self.page == EVENTS))
+        &self.story.public.books[usize::from(self.page == EVENTS)]
     }
     fn book_mut(&mut self) -> &mut Book {
-        let i = usize::from(self.page == EVENTS);
-        if self.story.wos {
-            &mut self.story.public.books[i]
-        } else {
-            &mut self.story.local[i]
-        }
+        &mut self.story.public.books[usize::from(self.page == EVENTS)]
     }
     pub fn course_map(&self, mission: &Mission) -> Option<&Map> {
         self.maps
@@ -227,49 +164,23 @@ impl Browser {
             return Err("Not installed");
         }
         let m = self.book().mission().unwrap();
-        if !(map.timed.contains(&(m.track, 0)) || self.story.wos && m.track == 0) {
+        if m.track != 0 && !map.timed.contains(&(m.track, 0)) {
             return Err("Timer unavailable");
         }
         self.play_access(invited)?;
         Ok(map)
     }
-    pub fn mission_finish(&mut self, map: &str, time: Time) -> Option<String> {
-        if time.leg.1 != 0 || time.kind != crate::course::Kind::Clean {
-            return None;
-        }
-        let mut changed = self.story.advance(time.at);
-        let mut news = Vec::new();
-        for (book, name) in self.story.local.iter_mut().zip(["Story", "Weekly"]) {
-            let before = book.trophies;
-            if book.improve(map, time) {
-                changed = true;
-                if book.trophies > before {
-                    let medal = book
-                        .chapters
-                        .iter()
-                        .flat_map(|c| &c.levels)
-                        .find(|m| m.map == map && m.track == time.leg.0)
-                        .unwrap()
-                        .earned;
-                    news.push(format!(
-                        "{name}: {} (+{})",
-                        MEDALS[medal],
-                        book.trophies - before
-                    ));
-                }
-            }
-        }
-        // Invalidate in-flight snapshots even while the picker is closed.
-        self.story.public.refresh();
-        if changed {
-            self.changed();
-        }
-        (!news.is_empty()).then(|| news.join("  /  "))
-    }
     pub(super) fn mission_clock(&mut self, tick: Instant) {
         if tick >= self.story.clock {
             self.story.clock = tick + Duration::from_secs(1);
-            if self.story.advance(now()) && self.missions() {
+            let old = std::mem::replace(&mut self.story.at, now());
+            if self.missions()
+                && (old / 60 != self.story.at / 60
+                    || self
+                        .book()
+                        .mission()
+                        .is_some_and(|m| m.active(old) != m.active(self.story.at)))
+            {
                 self.changed();
             }
         }
@@ -285,9 +196,9 @@ impl Browser {
                 .min(self.book().leaders.len().saturating_sub(rows));
         }
     }
-    pub fn practice_button(&self) -> Rect {
+    pub fn mission_button(&self) -> Rect {
         let l = &self.layout;
-        let [x, y, _, h] = l.board;
+        let [x, y, _, h] = l.detail;
         [
             x + 15. * l.scale,
             y + h - 51. * l.scale,
@@ -295,67 +206,64 @@ impl Browser {
             40. * l.scale,
         ]
     }
-    pub fn chapter_links(&self) -> Option<Rect> {
-        let l = &self.layout;
-        let [x, y, w, h] = l.list;
-        let height = 62. * l.scale;
-        (!self.story.wos && self.page == STORY && l.rows >= 4).then_some([
-            x + 7. * l.scale,
-            y + h - height - 10. * l.scale,
-            w - 14. * l.scale,
-            height,
-        ])
+    pub fn mission_tab(&self, standings: bool) -> Rect {
+        part(self.layout.filters, usize::from(standings), 2)
+    }
+    pub fn chapter_strip(&self) -> Rect {
+        let [x, _, w, h] = self.layout.filters;
+        [x, self.layout.find[1], w, h]
     }
     pub fn chapter_control(&self, right: bool) -> Rect {
-        let [x, y, w, h] = self.layout.filters;
+        let [x, y, w, h] = self.chapter_strip();
         [if right { x + w - h } else { x }, y, h, h]
+    }
+    pub fn profile_button(&self) -> Option<(Action, Rect)> {
+        let public = &self.story.public;
+        let action = if public.visiting() {
+            Action::Back
+        } else if !public.profile.is_empty() {
+            Action::Clear
+        } else {
+            return None;
+        };
+        let l = &self.layout;
+        let [x, y, w, _] = l.left;
+        let h = l.filters[3];
+        let width = 95. * l.scale;
+        Some((
+            action,
+            [
+                x + w - width - 10. * l.scale,
+                y + (l.header() - h) * 0.5,
+                width,
+                h,
+            ],
+        ))
     }
     pub(super) fn mission_hit(&self, at: [f32; 2]) -> Hit {
         let l = &self.layout;
         let book = self.book();
         let has = |r| inside(r, at);
+        if let Some((action, r)) = self.profile_button()
+            && has(r)
+        {
+            return Hit::Mission(action);
+        }
         for right in [false, true] {
-            if has(part(l.find, usize::from(right), 2)) {
-                return Hit::Mission(Action::Source(right));
+            if has(self.mission_tab(right)) {
+                return Hit::Mission(Action::Standings(right));
             }
-            if !self.story.standings && has(self.chapter_control(right)) {
+            if !self.story.standings && book.current().is_some() && has(self.chapter_control(right))
+            {
                 return Hit::Mission(Action::Chapter(right));
             }
         }
-        if self.story.wos {
-            if has(l.installed) {
-                return Hit::Mission(Action::Standings);
-            }
-            if has(l.play) {
-                return Hit::Mission(Action::Edit);
-            }
-            if has(l.roster) {
-                return Hit::Mission(if self.story.editing {
-                    Action::Apply
-                } else if self.story.public.profile.is_empty() {
-                    Action::OpenBoard
-                } else {
-                    Action::Clear
-                });
-            }
-        }
-        if has(if self.story.wos {
-            self.practice_button()
-        } else {
-            l.play
-        }) {
+        if !self.story.standings && book.mission().is_some() && has(self.mission_button()) {
             return if self.status == Connection::Disconnected {
                 Hit::Retry
             } else {
                 Hit::Load
             };
-        }
-        if let Some(r) = self.chapter_links() {
-            for i in 0..book.chapters.len() {
-                if has(part(r, i, book.chapters.len())) {
-                    return Hit::Mission(Action::Jump(i));
-                }
-            }
         }
         for i in 0..l.rows {
             if !has(row(l.list, i, l.rows)) {
@@ -375,53 +283,7 @@ impl Browser {
         }
         Hit::None
     }
-    pub(super) fn mission_text(&mut self, s: &str) {
-        if self.story.editing {
-            let s = s.trim();
-            if let Some(id) = s
-                .strip_prefix("https://proto.bar/ftesurf/board/#p=")
-                .or_else(|| s.strip_prefix("https://proto.bar/ftesurf/board#p="))
-                .and_then(|fragment| {
-                    let mut fields = fragment.split('&');
-                    let id = fields.next()?;
-                    // The board appends its current profile filters. Discard
-                    // them; only the public profile id may leave this function.
-                    fields
-                        .all(|field| matches!(field.split_once('='), Some(("cm" | "ct" | "cs", _))))
-                        .then_some(id)
-                })
-                .filter(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-            {
-                self.story.draft = id.to_ascii_lowercase();
-                self.note.clear();
-            } else if s.bytes().all(|b| b.is_ascii_hexdigit())
-                && self.story.draft.len() + s.len() <= 12
-            {
-                self.story.draft.push_str(s);
-                self.note.clear();
-            } else {
-                self.note = "Use a public WOS profile link or ID. Never paste Steam credentials or link codes.".into();
-            }
-            self.changed();
-        }
-    }
-    pub(super) fn mission_key(&mut self, key: &str, repeat: bool, ctrl: bool) -> Hit {
-        if self.story.editing {
-            match key {
-                "escape" => self.story.editing = false,
-                "backspace" if !ctrl => {
-                    self.story.draft.pop();
-                }
-                "delete" | "backspace" => self.story.draft.clear(),
-                "return" | "keypadenter" | "enter" if !repeat => {
-                    return Hit::Mission(Action::Apply);
-                }
-                "v" if ctrl => self.mission_text(&crate::video::paste()),
-                _ => return Hit::None,
-            }
-            self.changed();
-            return Hit::None;
-        }
+    pub(super) fn mission_key(&mut self, key: &str, repeat: bool) -> Hit {
         match key {
             "left" | "right" => return self.act(Hit::Mission(Action::Chapter(key == "right")), 0),
             "up" => self.move_mission(-1),
@@ -430,20 +292,27 @@ impl Browser {
             "pagedown" => self.move_mission(self.layout.rows as isize),
             "home" => self.move_mission(-200),
             "end" => self.move_mission(200),
-            "tab" if !repeat => return self.act(Hit::Mission(Action::Source(!self.story.wos)), 0),
+            "tab" if !repeat => {
+                return self.act(Hit::Mission(Action::Standings(!self.story.standings)), 0);
+            }
             "escape" if self.story.standings => {
-                return self.act(Hit::Mission(Action::Standings), 0);
+                return self.act(Hit::Mission(Action::Standings(false)), 0);
+            }
+            "escape" if self.story.public.visiting() => {
+                return self.act(Hit::Mission(Action::Back), 0);
             }
             "escape" => self.go(0),
             "return" | "keypadenter" | "enter" if !repeat => {
                 if self.story.standings {
                     return self.act(Hit::Mission(Action::Leader(self.story.leader_first)), 0);
                 }
-                return if self.status == Connection::Disconnected {
-                    Hit::Retry
-                } else {
-                    Hit::Load
-                };
+                if self.book().mission().is_some() {
+                    return if self.status == Connection::Disconnected {
+                        Hit::Retry
+                    } else {
+                        Hit::Load
+                    };
+                }
             }
             _ => (),
         }
@@ -466,25 +335,9 @@ impl Browser {
     pub(super) fn mission_action(&mut self, action: Action, clicks: i32) -> Hit {
         let rows = self.layout.rows;
         match action {
-            Action::Source(wos) => {
-                if wos && !self.web && !self.story.allow_public {
-                    self.note =
-                        "WOS web access is off. Start with --menu-web for public results.".into();
-                } else {
-                    self.story.wos = wos;
-                    self.story.standings = false;
-                    self.keep_mission();
-                }
-            }
             Action::Chapter(right) if !self.story.standings => {
-                let i = self
-                    .book()
-                    .chapter
-                    .saturating_add_signed(if right { 1 } else { -1 });
-                return self.mission_action(Action::Jump(i), 0);
-            }
-            Action::Jump(i) => {
                 let b = self.book_mut();
+                let i = b.chapter.saturating_add_signed(if right { 1 } else { -1 });
                 if i != b.chapter && i < b.chapters.len() {
                     b.chapter = i;
                     b.select(0, rows);
@@ -496,8 +349,8 @@ impl Browser {
                 }
                 self.book_mut().select(i, rows);
             }
-            Action::Standings => {
-                self.story.standings = !self.story.standings;
+            Action::Standings(show) => {
+                self.story.standings = show;
                 self.story.leader_first = 0;
             }
             Action::Leader(i) => {
@@ -507,21 +360,8 @@ impl Browser {
                     self.story.standings = false;
                 }
             }
-            Action::OpenBoard if self.story.wos && (self.web || self.story.allow_public) => {
-                self.note = if crate::video::open_board() {
-                    "Find your original WOS profile. Copy its address, then choose View profile and paste.".into()
-                } else {
-                    "Open https://proto.bar/ftesurf/board/ and copy your public profile link."
-                        .into()
-                };
-            }
-            Action::Edit => {
-                self.note.clear();
-                self.story.editing = true;
-                self.story.draft.clear();
-            }
-            Action::Clear if self.story.public.visiting() => self.story.public.back(),
-            Action::Apply | Action::Clear => return Hit::Mission(action),
+            Action::Back => self.story.public.back(),
+            Action::Clear => return Hit::Mission(action),
             _ => (),
         }
         Hit::None

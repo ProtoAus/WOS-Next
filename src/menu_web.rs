@@ -20,7 +20,7 @@ pub struct Board {
     pub routes: Vec<(u16, u16)>,
     pub total: usize,
     pub leader: Option<u64>,
-    placement: Option<(u32, u64)>,
+    pub placement: Option<(u32, u64)>,
 }
 
 // Zero-filled by the caller: absent avatar flags leave an empty string.
@@ -47,7 +47,10 @@ struct Page {
 
 unsafe extern "C" {
     fn menu_web_init() -> i32;
+    fn curl_easy_init() -> *mut std::ffi::c_void;
+    fn curl_easy_cleanup(session: *mut std::ffi::c_void);
     fn menu_web_get(
+        session: *mut std::ffi::c_void,
         url: *const c_char,
         data: *mut u8,
         capacity: usize,
@@ -84,14 +87,37 @@ pub(crate) fn init() -> Result<(), String> {
     Ok(())
 }
 
+// Retain only the worker's TLS/connection pool between public reads. The C
+// shim resets all options (including the borrowed buffer) after every call.
+struct Session(*mut std::ffi::c_void);
+impl Drop for Session {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: this thread exclusively owns this curl easy handle.
+            unsafe { curl_easy_cleanup(self.0) };
+        }
+    }
+}
 fn get(url: &str, cap: usize) -> Result<Vec<u8>, String> {
     init()?;
     let url = CString::new(url).map_err(|_| "Invalid URL")?;
     let mut data = vec![0; cap];
     let (mut used, mut retry) = (0, 0);
+    thread_local! {
+        // SAFETY: init() succeeded on entry, and the handle never crosses threads.
+        static HTTP: Session = Session(unsafe { curl_easy_init() });
+    }
     // SAFETY: curl's bounded writer completes before returning; no references escape.
-    let status =
-        unsafe { menu_web_get(url.as_ptr(), data.as_mut_ptr(), cap, &mut used, &mut retry) };
+    let status = HTTP.with(|session| unsafe {
+        menu_web_get(
+            session.0,
+            url.as_ptr(),
+            data.as_mut_ptr(),
+            cap,
+            &mut used,
+            &mut retry,
+        )
+    });
     http_status(status, retry)?;
     data.truncate(used);
     Ok(data)
@@ -257,13 +283,13 @@ pub fn board(
 }
 
 /// Only a resolved WOS ladder profile, never a Steam ID or lobby name.
-pub fn placement(map: &str, track: u16, viewer: &str) -> Result<Option<(u32, u64)>, String> {
+pub fn placement(map: &str, track: u16, viewer: &str) -> Result<Board, String> {
     if !handle(viewer) {
         return Err("Invalid viewer".into());
     }
     let request = Request::new(map, track, 0, 0, 0)?;
     let url = format!("{}&viewer={viewer}", request.url());
-    Ok(request.parse(&get(&url, BOARD_BYTES)?)?.placement)
+    request.parse(&get(&url, BOARD_BYTES)?)
 }
 
 fn text(buf: &[u8]) -> Result<&str, String> {
