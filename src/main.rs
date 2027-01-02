@@ -770,12 +770,14 @@ fn run() -> Result<()> {
         cache_mib << 20,
         warm_riders,
     )?;
-    if has("--gamepad") && replay.is_none() && !has("--views") && !has("--shot") {
-        c.log(if input::Gamepad::init() {
-            "Gamepad: left stick move, right stick look, south jump, east duck"
-        } else {
-            "Gamepad unavailable; keyboard and mouse still active."
-        });
+    // Without asking, so that a controller works the moment it is plugged in.
+    if c.on("joystick")
+        && replay.is_none()
+        && !has("--views")
+        && !has("--shot")
+        && !input::Gamepad::init()
+    {
+        c.log("Controllers are not available. Keyboard and mouse still work.");
     }
     if profile_load {
         eprintln!(
@@ -1067,7 +1069,11 @@ fn run() -> Result<()> {
             || {
                 let [sensitivity, yaw, pitch] = play::look_settings(&c);
                 let [x, y] = frame.mouse;
-                [x * sensitivity * yaw.abs(), y * sensitivity * pitch.abs()]
+                let [right, down] = frame.stick;
+                [
+                    x * sensitivity * yaw.abs() + right,
+                    y * sensitivity * pitch.abs() + down,
+                ]
             },
             |[yaw, pitch]| [-yaw, pitch],
         );
@@ -1515,7 +1521,7 @@ fn run() -> Result<()> {
         }
         #[cfg(all(feature = "rooms", feature = "menu-web"))]
         if let Some((text, ready)) = &c.update_hint {
-            ui.update_hint(text, *ready, c.front_browser().is_some());
+            ui.update_hint(&c.pad_update(text), *ready, c.front_browser().is_some());
         }
         if let Some(preview) = gpu.fitting.as_mut() {
             ui.inspect(preview, c.mouse);

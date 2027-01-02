@@ -412,7 +412,8 @@ fn trial_short_taps_are_sampled_once_per_interval() {
             assert_eq!((ticks[0].jump, ticks[0].duck), (tap, tap));
             assert_eq!((ticks[1].jump, ticks[1].duck), (0, 0));
             assert_eq!((ticks[0].walk, ticks[1].walk, ticks[2].walk), (0, tap, 0));
-            assert_eq!(ticks[2].jump, tap);
+            // A controller sends over the air: even the shortest press counts.
+            assert_eq!(ticks[2].jump, 1);
             assert!(ticks[3..].iter().all(|t| t.jump == 0 && t.duck == 0));
         }
     }
@@ -495,9 +496,9 @@ fn gamepad_radial_movement_and_buttons_mix_with_keyboard() {
         60,
         true,
         [
-            pad(1, 11, 0, 4000),
-            pad(1, 11, 1, -4000),
-            pad(15, 11, 1, -5000), // both axes inside 18%, but radius outside
+            pad(1, 11, 0, 3000),
+            pad(1, 11, 1, -3000),
+            pad(15, 11, 1, -4200), // both axes inside 15%, but radius outside
             pad(15, 12, 0, 0),
             pad(30, 11, 0, i16::MAX),
             pad(30, 11, 1, i16::MIN),
@@ -541,8 +542,8 @@ fn gamepad_look_is_tick_rate_not_render_rate() {
     };
     let ticks = timeline(1000, false, events());
     assert_eq!(ticks[0].yaw, 0.);
-    assert!((ticks[1].yaw + 2.7).abs() < 0.001);
-    assert!((ticks[3].yaw + 9.2).abs() < 0.001);
+    assert!((ticks[1].yaw + 3.).abs() < 0.001);
+    assert!((ticks[3].yaw + 10.1).abs() < 0.001);
     assert!((ticks[5].pitch - 3.6).abs() < 0.001);
     assert_eq!(ticks[6].pitch, ticks[5].pitch);
     for fps in [30, 60, 144, 240] {
@@ -562,7 +563,7 @@ fn gamepad_capture_and_focus_loss_require_fresh_input() {
                 pad(1, 11, 2, i16::MIN),
                 pad(1, 12, 0, 0),
                 pad(16, loss, 53, 0), // scancode 53 toggles the console
-                pad(20, 12, 1, 0),
+                pad(20, 12, 7, 0),
                 pad(25, 11, 0, 29000),
                 pad(35, regain, 53, 0),
                 pad(40, 11, 0, 30000), // held stick jitters after regain
@@ -574,7 +575,7 @@ fn gamepad_capture_and_focus_loss_require_fresh_input() {
         );
         assert_eq!((ticks[0].side, ticks[0].jump), (450., 1));
         for t in &ticks[1..=2] {
-            assert_eq!((t.side, t.jump, t.duck), (0., 0, 0));
+            assert_eq!((t.side, t.jump, t.walk), (0., 0, 0));
             assert_eq!(t.yaw, ticks[0].yaw);
         }
         assert_eq!((ticks[3].side, ticks[3].jump, ticks[3].duck), (-450., 1, 0));
@@ -588,16 +589,22 @@ fn gamepad_loading_captures_sticks_until_neutral() {
     p.release();
     p.loading_event(&pad(2, 11, 0, 30000));
     p.loading_event(&pad(3, 11, 2, 30000)); // first deflected during loading
-    p.loading_event(&pad(4, 12, 0, 0));
-    assert_eq!(p.buttons(), [false; 2]);
     for axis in [0, 2] {
         p.event(&pad(5, 11, axis, 29999), false);
     }
-    assert_eq!(p.movement(), [0.; 2]);
-    assert_eq!(p.look(), [0.; 2]);
+    let s = Settings::read(&Console::new("", false));
+    let walk = |p: &mut Gamepad| {
+        let still = crate::play::Player {
+            grounded: 1,
+            ..Default::default()
+        };
+        p.movement(&s, &still, &still, 12., false)
+    };
+    assert_eq!(walk(&mut p), [0.; 2]);
+    assert_eq!(p.look(&s, 1.), [0.; 2]);
     p.event(&pad(6, 11, 0, 0), false);
     p.event(&pad(7, 11, 0, i16::MIN), false);
-    assert_eq!(p.movement(), [-1., 0.]);
+    assert_eq!(walk(&mut p), [-1., 0.]);
 }
 
 #[test]
@@ -609,7 +616,75 @@ fn gamepad_loading_tracks_focus_loss_and_regain() {
         if regain_during_load {
             p.loading_event(&pad(2, 10, 0, 0));
         }
-        p.event(&pad(3, 12, 0, 0), false);
-        assert_eq!(p.buttons(), [regain_during_load, false]);
+        assert_eq!(p.unfocused, !regain_during_load);
     }
+}
+
+#[test]
+fn the_picture_turns_evenly_between_the_ticks_of_the_stick() {
+    for fps in [60, 144, 240] {
+        let (mut c, mut g) = preview();
+        let mut q = Input::new(0);
+        let mut events = vec![pad(0, 11, 2, i16::MAX), pad(0, 11, 3, 16000)].into_iter();
+        let mut last: Option<[f32; 2]> = None;
+        for i in 1..=fps {
+            q.poll(|| events.next());
+            q.frame(i * 1_000_000_000 / fps, &mut c, &mut g, false, |g, c| {
+                g.tick(c);
+                true
+            });
+            let v = g.view(&c, g.render_alpha, 0.);
+            let now = [v.yaw, v.pitch];
+            // The first two ticks are the start of the movement.
+            if let Some(last) = last.replace(now).filter(|_| i * 1000 / fps > 40)
+                && now[1] < 88.
+            {
+                // A diagonal push shares its speed between the two.
+                let [yaw, pitch] = g.gamepad.look(&Settings::read(&c), 1.);
+                let turned = (last[0] - now[0]).rem_euclid(360.) * fps as f32;
+                let tilted = (now[1] - last[1]) * fps as f32;
+                assert!((turned + yaw).abs() < 0.5, "{fps} fps: {turned} deg/s");
+                assert!((tilted - pitch).abs() < 0.5, "{fps} fps: {tilted} deg/s");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stick_held_when_the_tick_is_held_back_does_not_shake_the_view() {
+    let (mut c, mut g) = preview();
+    let mut q = Input::new(0);
+    let mut events = vec![pad(0, 11, 2, i16::MAX)].into_iter();
+    q.poll(|| events.next());
+    q.frame(40 * MS, &mut c, &mut g, false, |g, c| {
+        g.tick(c);
+        true
+    });
+    q.frame(46 * MS, &mut c, &mut g, false, |_, _| true);
+    let yaw = g.render_yaw(&c, 0.);
+    assert_eq!(yaw, g.render_yaw(&c, 1.));
+}
+
+#[test]
+fn controller_buttons_reach_their_binds_and_triggers_are_buttons() {
+    let ticks = timeline(
+        60,
+        true,
+        [
+            pad(1, 12, 0, 0),
+            pad(16, 13, 0, 0),
+            pad(16, 11, 5, 20000),
+            pad(31, 11, 5, 19000),
+            pad(46, 11, 5, 0),
+            pad(46, 12, 1, 0),
+            pad(61, 13, 1, 0),
+            pad(61, 12, 9, 0), // turn left
+            pad(76, 13, 9, 0),
+        ],
+    );
+    let jumps: Vec<_> = ticks.iter().take(5).map(|t| t.jump).collect();
+    assert_eq!(jumps, [1, 1, 1, 0, 0]);
+    assert_eq!((ticks[2].duck, ticks[3].duck, ticks[4].duck), (0, 1, 0));
+    assert!((ticks[4].yaw - 120. * 0.015).abs() < 0.001);
+    assert_eq!(ticks[5].yaw, ticks[4].yaw);
 }

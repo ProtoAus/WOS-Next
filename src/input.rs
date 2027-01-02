@@ -3,7 +3,7 @@
 //! each event before applying it: a late release must not cancel earlier ticks.
 mod gamepad;
 use crate::{console::Console, play::Game, telemetry, video::Event};
-pub use gamepad::Gamepad;
+pub use gamepad::{Gamepad, Settings, TRIGGERS};
 use std::time::{Duration, Instant};
 
 const UNITS: u64 = 1_000_000;
@@ -32,12 +32,12 @@ impl Presses {
             2 | 3 if e.key == 0 => Button::Named(e.name().to_ascii_lowercase()),
             2 | 3 => Button::Key(e.key),
             6 | 7 => Button::Mouse(e.key),
-            12 | 13 if (0..2).contains(&e.key) => Button::Pad(e.key),
+            12 | 13 => Button::Pad(e.key),
             9 | 10 => {
                 self.unfocused = e.kind == 9;
                 return false;
             }
-            14 => {
+            14 | 15 => {
                 self.held.retain(|b| !matches!(b, Button::Pad(_)));
                 return false;
             }
@@ -69,6 +69,8 @@ pub struct Frame {
     pub states: u32,
     pub sim_ms: f64,
     pub mouse: [f32; 2],
+    /// What the right stick turned, in degrees: right and down.
+    pub stick: [f32; 2],
     pub left: Duration,
     pub elapsed: Duration,
     pub cut: Duration,
@@ -102,6 +104,7 @@ impl Input {
         mut step: impl FnMut(&mut Game, &mut Console) -> bool,
     ) -> Frame {
         let mut frame = Frame::default();
+        c.pad_device(g.gamepad.style, &g.gamepad.name);
         #[cfg(feature = "rooms")]
         let spectating = c.spectator.is_some();
         #[cfg(not(feature = "rooms"))]
@@ -121,6 +124,7 @@ impl Input {
         // A tick at the exact event time closes the old interval. SDL FIFO
         // order breaks ties; events delivered late never rewind simulation.
         let mut events = self.pending.drain(..).map(Some).chain([None]);
+        let sticks = g.gamepad.raw();
         while let Some(event) = events.next() {
             let at = event.as_ref().map_or(end, |e| match e.timestamp {
                 0 => end,
@@ -134,6 +138,7 @@ impl Input {
                 while self.partial >= TICK {
                     self.partial -= TICK;
                     let before = g.ticks;
+                    g.turn_done();
                     if !step(g, c) {
                         g.quit = true;
                         break;
@@ -146,15 +151,37 @@ impl Input {
             if g.quit {
                 break;
             }
-            if let Some(e) = event {
+            if let Some(mut e) = event {
+                #[cfg(feature = "rooms")]
+                let trigger = e.kind == 11 && matches!(e.key, 4 | 5);
+                #[cfg(feature = "rooms")]
+                if trigger
+                    && c.combat.is_some()
+                    && c.swings
+                        .event(&e, c.captured() || self.presses.unfocused, true)
+                {
+                    // In an arena the triggers are the bat, as the mouse is.
+                    g.gamepad.trigger(&e, c.num("joy_trigger"));
+                    continue;
+                }
+                if e.kind == 11 && e.key > 3 {
+                    // From here on a trigger is a button like any other.
+                    let Some((kind, key)) = g.gamepad.trigger(&e, c.num("joy_trigger")) else {
+                        continue;
+                    };
+                    (e.kind, e.key, e.dx) = (kind, key, 0.);
+                }
                 // Physical ownership still needs key-up during focus loss.
                 let fresh = self.presses.fresh(&e);
                 // The device's focus history survives scheduler replacement on
                 // a map load. Don't acquire binds or look from background input.
-                if (wosnext::SURF_TRIAL || spectating)
-                    && g.gamepad.unfocused
-                    && (2..=8).contains(&e.kind)
-                {
+                let background = match e.kind {
+                    2..=8 => wosnext::SURF_TRIAL || spectating,
+                    // Also heard without focus, unlike keys.
+                    12 | 13 => true,
+                    _ => false,
+                };
+                if background && g.gamepad.unfocused {
                     continue;
                 }
                 // Sample after advancing to this event, not at poll time. The
@@ -171,30 +198,20 @@ impl Input {
                 if e.kind != 5 && !captured && !spectating && !g.finder.observing() {
                     g.record_input(&e, c);
                 }
-                if (9..=14).contains(&e.kind) {
+                if (9..=15).contains(&e.kind) {
                     // The controller also tracks focus during level loads,
                     // when there is no frame scheduler to observe it.
-                    let before = g.gamepad.buttons();
                     g.gamepad.event(&e, captured || spectating);
-                    #[cfg(feature = "rooms")]
-                    if press
-                        && e.kind == 12
-                        && e.key == 0
-                        && let Some(controls) = &mut c.spectator
-                    {
-                        controls.jump();
-                    }
-                    if wosnext::SURF_TRIAL {
-                        g.discard_parked_taps(c);
-                    }
-                    if press && before != g.gamepad.buttons() {
-                        c.chase.dismiss();
-                    }
-                    if e.kind != 9 {
+                    if matches!(e.kind, 10 | 11) {
                         continue;
                     }
-                } else if press {
+                }
+                if press {
                     c.chase.dismiss();
+                }
+                // A held button says so once. Focus comes back with it down.
+                if e.kind == 12 && !fresh {
+                    continue;
                 }
                 if e.kind == 5 && !captured {
                     // Keep looking responsive even on frames without a tick.
@@ -262,6 +279,11 @@ impl Input {
                 }
             }
         }
+        c.pad_device(g.gamepad.style, &g.gamepad.name);
+        if !g.quit {
+            let unfocused = self.presses.unfocused;
+            pad_frame(self.cursor, sticks, unfocused, c, g, &mut frame);
+        }
         frame.left = Duration::from_nanos(self.partial / UNITS);
         // The strafe meter samples the exact same partial view as the renderer.
         g.render_alpha = frame.left.as_secs_f32() / telemetry::STEP.as_secs_f32();
@@ -269,6 +291,62 @@ impl Input {
     }
 }
 
+/// What the sticks do outside the simulation: menus and cameras, in step
+/// with the picture instead of the ticks.
+fn pad_frame(
+    now: u64,
+    before: [[f32; 2]; 2],
+    unfocused: bool,
+    c: &mut Console,
+    g: &mut Game,
+    frame: &mut Frame,
+) {
+    let sticks = g.gamepad.raw();
+    if sticks == [[0.; 2]; 2] && before == sticks && !c.pad.active {
+        return;
+    }
+    // A long frame must not fling the view.
+    let seconds = frame.elapsed.as_secs_f32().min(0.1);
+    let menu = c.captured() && !g.watching();
+    c.pad_frame(now, seconds, sticks);
+    if !c.actions.is_empty() && !g.quit {
+        g.actions(c);
+    }
+    if menu || unfocused || g.quit {
+        return;
+    }
+    #[cfg(feature = "rooms")]
+    let spectating = c.spectator.is_some();
+    #[cfg(not(feature = "rooms"))]
+    let spectating = false;
+    let settings = Settings::read(c);
+    let turn = if spectating || g.watching() {
+        g.gamepad.camera(&settings, seconds)
+    } else {
+        g.gamepad.look(&settings, seconds)
+    };
+    if turn == [0.; 2] {
+        return;
+    }
+    #[cfg(feature = "rooms")]
+    if spectating {
+        // These cameras count in mouse steps.
+        let [sensitivity, yaw, pitch] = crate::play::look_settings(c);
+        let steps = [
+            -turn[0] / (sensitivity * yaw),
+            turn[1] / (sensitivity * pitch),
+        ];
+        if let Some(controls) = &mut c.spectator
+            && steps.iter().all(|s| s.is_finite())
+        {
+            controls.look(steps[0], steps[1]);
+        }
+        return;
+    }
+    if !g.pad_camera(c, turn) {
+        frame.stick = [-turn[0], turn[1]];
+    }
+}
 pub fn while_loading(gamepad: &mut Gamepad, event: &Event) -> bool {
     gamepad.loading_event(event);
     event.kind == 1 || (event.kind == 2 && event.name() == "F10")

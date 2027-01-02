@@ -113,7 +113,10 @@ pub struct Event {
 }
 const _: () = assert!(std::mem::size_of::<Event>() == 112);
 impl Event {
-    #[cfg(test)]
+    /// What a controller presses for the player: a key by name, or the mouse.
+    pub fn new(kind: i32, key: &str) -> Self {
+        Self::sample(0, kind, key)
+    }
     pub fn sample(timestamp: u64, kind: i32, key: &str) -> Self {
         let mut event: Self = unsafe { std::mem::zeroed() };
         event.timestamp = timestamp;
@@ -180,6 +183,9 @@ unsafe extern "C" {
     fn gpu_copy(text: *const c_char) -> i32;
     fn gpu_paste(out: *mut u8, n: i32) -> i32;
     fn gpu_cursor(edge: i32);
+    fn gpu_pointer(show: i32);
+    fn gpu_steam() -> i32;
+    fn gpu_keyboard(show: i32, x: f32, y: f32, w: f32, h: f32) -> i32;
     fn gpu_close();
     fn gpu_fonts(
         g: *mut Glyph,
@@ -237,6 +243,21 @@ pub fn paste() -> String {
 }
 pub fn cursor(edge: u8) {
     unsafe { gpu_cursor(edge as i32) }
+}
+/// A controller needs no arrow, and it would lie where the mouse was left.
+pub fn pointer(show: bool) {
+    unsafe { gpu_pointer(show as i32) }
+}
+/// Started from Steam's controller interface: a Deck, or Big Picture.
+pub fn steam() -> bool {
+    static STEAM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // SAFETY: reads the environment, once.
+    *STEAM.get_or_init(|| unsafe { gpu_steam() != 0 })
+}
+/// Steam's keyboard over the game, beside this field. False where there is none.
+pub fn keyboard(field: Option<[f32; 4]>) -> bool {
+    let [x, y, w, h] = field.unwrap_or_default();
+    unsafe { gpu_keyboard(field.is_some() as i32, x, y, w, h) != 0 }
 }
 /// Owned pixels, independent of the window, swapchain and renderer.
 pub struct Photo(Vec<u8>);

@@ -691,11 +691,7 @@ impl Game {
         let mut key = |kind: u8, down: bool| {
             let code = e.key as u32;
             if !tape.run.keys.iter().any(|k| (k.0, k.1) == (kind, code)) {
-                let command = if kind == 2 {
-                    "pad"
-                } else {
-                    c.bound(e).unwrap_or("none")
-                };
+                let command = c.bound(e).unwrap_or(if kind == 2 { "pad" } else { "none" });
                 tape.run.keys.push((kind, code, command.into()));
             }
             tape.put(Item::Key(us, kind, code, down));

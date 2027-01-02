@@ -272,8 +272,11 @@ impl Ui {
         } else {
             "F1  Surf / Bhop    Enter  Play    Left / Right  Route    Tab  Filter    F2  Bindings    F3  HUD    F5  Refresh    F10  Quit"
         };
-        if warn.is_empty() && download.is_none() {
-            self.hints(l.footer, s, text);
+        self.pad_footer = warn.is_empty() && download.is_none();
+        if self.pad_footer {
+            if !c.pad.active {
+                self.hints(l.footer, s, text);
+            }
             #[cfg(feature = "rooms")]
             if b.greeting.open {
                 self.greeting(b, look);

@@ -297,55 +297,65 @@ impl Console {
         self.hud.memory.clear();
     }
 
-    fn hud_hit(&self, x: f32, y: f32) -> Hit {
+    pub(super) fn hud_hit(&self, x: f32, y: f32) -> Hit {
+        self.hud_hits()(x, y)
+    }
+    /// The same with everything worked out once, to ask for many points.
+    pub(super) fn hud_hits(&self) -> impl Fn(f32, f32) -> Hit {
         let view = self.hud_view();
-        if contains(view.rect, x, y) {
-            if contains(super::window::close(view.rect), x, y) {
-                return Hit::Close;
-            }
-            if y < view.rect[1] + HEADER {
-                return Hit::Title;
-            }
-            if contains(view.reset(), x, y) {
-                return Hit::Reset;
-            }
-            if contains(view.done(), x, y) {
-                return Hit::Done;
-            }
-            for i in 0..view.shown {
-                let r = view.line(i);
-                if !contains(r, x, y) {
-                    continue;
-                }
-                return match view.lines[view.first + i] {
-                    // A generous switch: the whole left end of the row.
-                    Line::Row(i) if x < r[0] + 54. => Hit::Switch(i),
-                    Line::Row(i) => Hit::Row(i),
-                    Line::Opt(i, j) => {
-                        let kind = ROWS[i].options[j].kind;
-                        let on = |side| contains(View::control(r, kind, side), x, y);
-                        if matches!(kind, Kind::Step(..)) && on(-1) {
-                            Hit::Opt(i, j, -1)
-                        } else if on(1) {
-                            Hit::Opt(i, j, 1)
-                        } else {
-                            Hit::Panel
-                        }
-                    }
-                };
-            }
-            return Hit::Panel;
-        }
-        // Small parts win over big ones.
         let place = Place::new(self);
-        let area = |&(_, [_, _, w, h]): &(Part, Rect)| w * h;
-        PARTS
+        let parts: Vec<(Part, Rect)> = PARTS
             .into_iter()
             .filter(|&p| self.hud_part(p))
             .map(|p| (p, place.spot(p).rect))
-            .filter(|&(_, [l, t, w, h])| contains([l - 4., t - 4., w + 8., h + 8.], x, y))
-            .min_by(|a, b| area(a).total_cmp(&area(b)))
-            .map_or(Hit::None, |(p, _)| Hit::Part(p))
+            .collect();
+        // Small parts win over big ones.
+        let area = |&(_, [_, _, w, h]): &(Part, Rect)| w * h;
+        move |x, y| {
+            if contains(view.rect, x, y) {
+                if contains(super::window::close(view.rect), x, y) {
+                    return Hit::Close;
+                }
+                if y < view.rect[1] + HEADER {
+                    return Hit::Title;
+                }
+                if contains(view.reset(), x, y) {
+                    return Hit::Reset;
+                }
+                if contains(view.done(), x, y) {
+                    return Hit::Done;
+                }
+                for i in 0..view.shown {
+                    let r = view.line(i);
+                    if !contains(r, x, y) {
+                        continue;
+                    }
+                    return match view.lines[view.first + i] {
+                        // A generous switch: the whole left end of the row.
+                        Line::Row(i) if x < r[0] + 54. => Hit::Switch(i),
+                        Line::Row(i) => Hit::Row(i),
+                        Line::Opt(i, j) => {
+                            let kind = ROWS[i].options[j].kind;
+                            let on = |side| contains(View::control(r, kind, side), x, y);
+                            if matches!(kind, Kind::Step(..)) && on(-1) {
+                                Hit::Opt(i, j, -1)
+                            } else if on(1) {
+                                Hit::Opt(i, j, 1)
+                            } else {
+                                Hit::Panel
+                            }
+                        }
+                    };
+                }
+                return Hit::Panel;
+            }
+            parts
+                .iter()
+                .copied()
+                .filter(|&(_, [l, t, w, h])| contains([l - 4., t - 4., w + 8., h + 8.], x, y))
+                .min_by(|a, b| area(a).total_cmp(&area(b)))
+                .map_or(Hit::None, |(p, _)| Hit::Part(p))
+        }
     }
     fn grab(&mut self, part: Option<Part>, [x, y]: [f32; 2]) {
         let rect = match part {

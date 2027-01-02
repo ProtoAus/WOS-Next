@@ -465,7 +465,10 @@ impl Ui {
         self.rect(x, y, w, h, CARD, alpha(GREEN, 0.6));
         self.rect(x + 2., y + 2., w - 4., h - 4., CARD - 2., PANEL);
         self.title([x + w * 0.5, y + 24.], 22., GREEN, "Ready", true);
-        self.text(x + w * 0.5, y + 43., 14., INK, "F4  /  !ready", false, true);
+        let how = self
+            .pad_style
+            .map_or("F4  /  !ready", |style| style.label(crate::console::pad::Y));
+        self.text(x + w * 0.5, y + 43., 14., INK, how, false, true);
         let lap = 2. * (w + h);
         for i in 0..26 {
             let p = (t * 0.5 * lap - 2. * i as f32).rem_euclid(lap);

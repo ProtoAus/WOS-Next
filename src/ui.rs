@@ -22,6 +22,7 @@ mod keys;
 mod lab;
 mod lines;
 pub(crate) mod marks;
+mod pad;
 mod panels;
 mod photos;
 mod picker;
@@ -104,6 +105,11 @@ pub struct Ui {
     position: Cached<[f32; 7]>,
     scratch: String,
     pad: keys::Pad,
+    /// The controller in use, for what names a button.
+    #[cfg(feature = "rooms")]
+    pad_style: Option<crate::console::pad::Style>,
+    /// The browser left its last line to the controller.
+    pad_footer: bool,
     /// Where the key and the mouse display are, for what must not cover them.
     pub pads: [[f32; 4]; 2],
     strafe: strafe::State,
@@ -144,6 +150,9 @@ impl Ui {
             position: Default::default(),
             scratch: String::with_capacity(128),
             pad: keys::Pad::default(),
+            #[cfg(feature = "rooms")]
+            pad_style: None,
+            pad_footer: false,
             strafe: strafe::State::default(),
             empty: [true; _],
             block: None,
@@ -600,6 +609,10 @@ impl Ui {
         t: f32,
         stats: &crate::telemetry::Telemetry,
     ) {
+        #[cfg(feature = "rooms")]
+        {
+            self.pad_style = c.pad.style.filter(|_| c.pad.active);
+        }
         if let Some(browser) = c.front_browser() {
             let look = window::look(c);
             // Animate the backdrop and caret without rebuilding the list or text.
@@ -612,6 +625,7 @@ impl Ui {
             self.draw_search_caret(t);
             #[cfg(feature = "rooms")]
             self.cup_overlay(browser, t);
+            self.pad_overlay(c);
             return;
         }
         if stats.mode.active() {
@@ -626,6 +640,7 @@ impl Ui {
             if c.hud.open {
                 // The world stays bright: the HUD is placed against it.
                 self.hud_editor(c, look);
+                self.pad_overlay(c);
                 return;
             }
             // One solid instance in the existing UI draw. No copy, blur or extra pass.
@@ -643,6 +658,7 @@ impl Ui {
                     (c.bindings.revision, c.hover, look),
                     |ui| ui.key_bindings(&c.bindings, c.hover, look),
                 );
+                self.pad_sticks(c);
             } else if c.lab.open {
                 self.cached(
                     |ui| &mut ui.lab,
@@ -661,6 +677,7 @@ impl Ui {
                 self.console(c, t, look);
             }
         }
+        self.pad_overlay(c);
     }
     fn console(&mut self, c: &Console, t: f32, look: window::Look) {
         let r = c.rect();

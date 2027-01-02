@@ -224,7 +224,7 @@ pub struct Browser {
     pub stance: usize,
     pub controls: rider::Controls,
     rider_people: bool,
-    yaw: f32,
+    pub yaw: f32,
     pub maps: Vec<Map>,
     /// Explicit Maps choices only. A filter or missing file never changes them.
     picks: std::collections::BTreeMap<String, String>,
@@ -928,6 +928,45 @@ impl Browser {
             .people_first
             .min(self.people.len().saturating_sub(self.layout.people_rows));
     }
+    /// Where Back has nowhere to go but out of the game.
+    pub(super) fn at_root(&self) -> bool {
+        !self.account.open && !self.drawer() && !self.looking && self.page < 2
+    }
+    pub(super) fn turn_page(&mut self, next: bool) {
+        let n = PAGES.len();
+        self.go((self.page + if next { 1 } else { n - 1 }) % n);
+        self.changed();
+    }
+    /// The list row that Enter would start, for the controller.
+    pub(super) fn selected_hit(&self) -> Option<Hit> {
+        if self.drawer() || self.people_open() && self.looking {
+            return None;
+        }
+        if self.missions() {
+            let book = self.book();
+            return (!self.story.standings && book.mission().is_some())
+                .then_some(Hit::Mission(story::Action::Level(book.selected)));
+        }
+        if self.page > 1 || self.welcome() {
+            return None;
+        }
+        #[cfg(feature = "rooms")]
+        if let Some(mode) = self.arena_selection() {
+            return Some(Hit::Arena(mode));
+        }
+        (self.selected_index < self.visible.len()).then_some(Hit::Map(self.selected_index))
+    }
+    /// Where typed letters go. The lobby list has no search of its own.
+    pub(super) fn search_field(&mut self) -> Option<Rect> {
+        if self.looking {
+            return Some(self.layout.search);
+        }
+        if self.page != 1 {
+            self.go(1);
+            self.changed();
+        }
+        Some(self.layout.map_search())
+    }
     /// Don't drop standalone players into an empty list of relay lobbies.
     pub(crate) fn start_maps(&mut self) {
         self.go(1);
@@ -1013,7 +1052,7 @@ impl Browser {
             size,
         ]
     }
-    fn hit(&self, at: [f32; 2]) -> Hit {
+    pub(super) fn hit(&self, at: [f32; 2]) -> Hit {
         let l = &self.layout;
         let has = |r| inside(r, at);
         if has(l.close) {
@@ -1754,7 +1793,7 @@ impl Console {
         }
         self.browser_action(hit);
     }
-    fn browser_action(&mut self, hit: Hit) {
+    pub(super) fn browser_action(&mut self, hit: Hit) {
         let invited = self.invited();
         let b = self.browser.as_mut().unwrap();
         match hit {

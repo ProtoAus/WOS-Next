@@ -205,6 +205,13 @@ impl Console {
             (_, true) => &buttons[..],
             _ => &buttons[..1],
         };
+        let tabs = [0, 1].map(|i| self.bindings.tab(i));
+        let tabs = self.bindings.open
+            && self.bindings.page.style.is_some()
+            && tabs.iter().any(|&r| contains(r, a, b));
+        if tabs && self.windows.drag.is_none() {
+            return false;
+        }
         let hit = target(r, a, b, buttons);
         let release = e.kind == 7 && e.key == 1;
         let hover = self.windows.drag.map_or(hit, |d| d.0);

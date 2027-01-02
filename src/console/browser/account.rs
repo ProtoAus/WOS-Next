@@ -178,6 +178,8 @@ fn forward_records(out: impl Read, tx: &SyncSender<String>) -> bool {
 }
 
 pub const COPY_CODE: usize = 4;
+/// From here on, a row of the list instead of a button.
+pub const ROW: usize = 1000;
 
 pub struct Panel {
     pub frame: Rect,
@@ -207,6 +209,25 @@ impl Panel {
 }
 
 impl Account {
+    /// What a controller can point at: a button, or an item of the list.
+    pub(in crate::console) fn spot(&self, at: [f32; 2], screen: [f32; 2]) -> Option<usize> {
+        let p = self.panel(screen);
+        p.hit(at).or_else(|| {
+            (self.tab == Tab::Items && self.linked.is_some() && inside(p.list, at))
+                .then(|| {
+                    (self.scroll.range(self.count(), p.rows))
+                        .find(|&i| inside(self.scroll.row(p.list, p.rows, i), at))
+                })
+                .flatten()
+                .map(|i| ROW + i)
+        })
+    }
+    pub(in crate::console) fn selected_row(&self) -> Option<usize> {
+        (self.tab == Tab::Items && self.linked.is_some())
+            .then_some(self.selected_item)
+            .flatten()
+            .map(|i| ROW + i)
+    }
     pub fn panel(&self, [w, h]: [f32; 2]) -> Panel {
         let linked = self.linked.is_some();
         let s = (h / 880.).min(w / 1200.).clamp(0.8, 1.65);

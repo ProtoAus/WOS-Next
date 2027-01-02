@@ -800,6 +800,62 @@ fn offline_browse_maps_plays_and_resumes_without_a_console_command() {
     assert_eq!(c.actions.pop_front().as_deref(), Some("map surf_001"));
 }
 #[test]
+fn a_controller_walks_the_maps_and_starts_one() {
+    use crate::console::pad::{self, tests::press};
+    let mut c = Console::new("", false);
+    c.resize([1280., 800.]);
+    let mut b = catalogue();
+    b.resize([1280., 800.]);
+    b.start_maps();
+    c.browser = Some(Box::new(b));
+    c.picker.open = true;
+    c.picker.launch = true;
+    c.pad_device(Some(pad::Style::Deck), "Steam Deck");
+    let map = |c: &Console| c.browser.as_ref().unwrap().selected_index;
+    press(&mut c, 12); // it was not in use yet: where am I?
+    let from = map(&c);
+    assert!(c.pad.focus.is_some());
+    // Further than the list shows, so it has to scroll.
+    for i in 1..=30 {
+        press(&mut c, 12);
+        for _ in 0..20 {
+            c.browser
+                .as_mut()
+                .unwrap()
+                .scroll
+                .advance(Instant::now() + Duration::from_secs(i));
+        }
+        assert_eq!(map(&c), from + i as usize);
+    }
+    let [x, y, w, h] = c.pad.focus.unwrap();
+    let list = c.browser.as_ref().unwrap().layout.list;
+    assert!(w > 100. && h > 10. && x >= list[0] - 1. && y >= list[1] - 1.);
+    // To the button beside the list and back to the same map.
+    press(&mut c, 14);
+    assert_eq!(map(&c), from + 30);
+    press(&mut c, 13);
+    assert_eq!(map(&c), from + 30);
+    press(&mut c, pad::B);
+    assert!(c.picker.open && c.actions.is_empty());
+    // Out of the game: the menu button, and only when it is meant.
+    press(&mut c, pad::START);
+    let note = &c.browser.as_ref().unwrap().note;
+    assert_eq!(note, "Press Menu again to quit");
+    assert!(c.picker.open && c.actions.is_empty());
+    press(&mut c, pad::START);
+    assert_eq!(c.actions.pop_front().as_deref(), Some("quit"));
+    press(&mut c, pad::RB);
+    assert_eq!(c.browser.as_ref().unwrap().page, 2);
+    press(&mut c, pad::LB);
+    press(&mut c, 12);
+    assert_eq!(c.browser.as_ref().unwrap().page, 1);
+    // At once, while the list is still on its way: this map and no other.
+    let b = c.browser.as_ref().unwrap();
+    let chosen = format!("map {}", b.selected().unwrap().name);
+    press(&mut c, pad::A);
+    assert_eq!(c.actions.pop_front(), Some(chosen));
+}
+#[test]
 fn unavailable_never_falls_back_to_local_for_a_lobby_or_target() {
     let mut b = catalogue();
     b.presence(Connection::Online, vec![rider("Mint", "surf_007")]);

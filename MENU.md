@@ -144,6 +144,8 @@ For manual loopback games use `--lobby` instead of `--lan-lobby`. Use a separate
 
 Press **K** in play (default) or **F2** in the browser. The menu opens on movement keys. **Scroll up** or click the blue hint to reveal **Sensitivity** (mouse, 0 to 1) and **Turn speed** (turn keys and buttons, 20 to 420 degrees per second). Drag a slider or click its number to type an exact value, including decimals. Enter accepts the number and Esc cancels the edit. **Apply** or **Ctrl+Enter** saves both settings and key changes.
 
+With a controller connected, the same window opens on its **Controller** tab. See [Controller and Steam Deck](CONTROLLER.md).
+
 ## Story Mode and Events
 
 - **Story Mode** and **Events** show the published WOS missions. Left/Right changes chapters; Up/Down or the wheel selects a mission. Each target shows its medal and trophy value. Only the best medal counts. With public boards enabled, the three fastest all-time WOS Clean runs for that exact main or bonus appear below the targets. These are route records, **not** event standings.

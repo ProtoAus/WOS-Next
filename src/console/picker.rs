@@ -7,7 +7,7 @@ use super::window::Layout;
 pub type Rect = [f32; 4];
 pub const TABS: [&str; 3] = ["All", "Courses", "Free play"];
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Hit {
     Bindings,
     Hud,
@@ -106,7 +106,7 @@ impl Picker {
     pub fn thumb(&self) -> (f32, f32) {
         self.layout.thumb(self.first, self.matches.len())
     }
-    fn hit(&self, x: f32, y: f32) -> Hit {
+    pub(super) fn hit(&self, x: f32, y: f32) -> Hit {
         let inside = |[l, t, w, h]: Rect| (l..l + w).contains(&x) && (t..t + h).contains(&y);
         let l = self.layout;
         if inside(l.extra) {
@@ -297,10 +297,11 @@ impl Console {
         if self.picker.open && self.picker.launch {
             // Esc leads out of every page. One too many must not end the game.
             let asked = self.picker.leaving.replace(std::time::Instant::now());
+            let key = self.pad_menu_name().unwrap_or("Esc");
             if let Some(b) = self.browser.as_mut()
                 && asked.is_none_or(|at| at.elapsed() > LEAVING)
             {
-                b.note = "Press Esc again to quit".into();
+                b.note = format!("Press {key} again to quit");
                 self.picker.revision = self.picker.revision.wrapping_add(1);
                 return;
             }

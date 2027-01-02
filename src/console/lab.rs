@@ -195,7 +195,7 @@ impl Layout {
             }
         }
     }
-    fn hit(&self, l: &Lab, x: f32, y: f32) -> Hit {
+    pub(super) fn hit(&self, l: &Lab, x: f32, y: f32) -> Hit {
         if contains(window::close(self.panel), x, y) {
             return Hit::Close;
         }

@@ -389,7 +389,15 @@ impl Board {
         self.note = None;
     }
 
-    fn hit(&self, x: f32, y: f32) -> Hit {
+    pub(super) fn kind(&self) -> usize {
+        match (self.tas, self.segmented) {
+            (true, _) => 2,
+            (_, true) => 1,
+            _ if self.ranked() => 3,
+            _ => 0,
+        }
+    }
+    pub(super) fn hit(&self, x: f32, y: f32) -> Hit {
         let inside = |r| super::window::contains(r, x, y);
         if let Some(m) = &self.menu {
             let on = (0..m.offers.len()).find(|&i| inside(m.slot(i)));

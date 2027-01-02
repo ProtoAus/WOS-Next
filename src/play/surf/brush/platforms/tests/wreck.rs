@@ -365,7 +365,7 @@ fn controller_press_blocked_during_loading_does_not_release_the_wreck() {
     q.poll(|| event.take());
     q.frame(1, &mut c, &mut g, false, |_, _| true);
     assert!(c.chase.crashed());
-    assert_eq!(g.gamepad.buttons(), [false; 2]);
+    assert!(!c.down("+jump"));
     c.enter_level("another", false);
     assert!(!c.chase.crashed());
 }

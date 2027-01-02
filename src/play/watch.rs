@@ -303,7 +303,7 @@ impl Game {
     /// Movement keys as the shown player had them.
     pub fn down(&self, c: &Console, key: &str) -> bool {
         let Some(w) = &self.watch else {
-            return c.down(key);
+            return c.down(key) || !c.captured() && self.gamepad.shows(key);
         };
         let cmd = &self.cmd;
         match key {

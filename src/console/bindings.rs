@@ -3,6 +3,7 @@
 //! commands are section headings. Each action has a primary and two alternates.
 use super::{BINDS, Console, Event, pairs, picker::Rect};
 use std::collections::BTreeMap;
+pub mod controller;
 #[cfg(test)]
 mod tests;
 mod tuning;
@@ -48,7 +49,10 @@ pub const ROWS: &[(&str, &str)] = &[
     ("Edit HUD", "hud_edit"),
     ("Quit game", "quit"),
 ];
-use super::window::Layout;
+use super::{
+    pad::is_button,
+    window::{Layout, contains},
+};
 
 type Binds = BTreeMap<String, String>;
 type Slots = [Option<String>; 3];
@@ -56,6 +60,8 @@ type Slots = [Option<String>; 3];
 pub enum Hit {
     #[default]
     None,
+    /// Keyboard or controller.
+    Tab(usize),
     Hint,
     Slider(usize),
     Number(usize),
@@ -100,6 +106,8 @@ pub struct Bindings {
     from_picker: bool,
     pub(super) drag: Option<Drag>,
     pub layout: Layout,
+    /// What a controller has instead, if there is one.
+    pub page: controller::Page,
     draft: Binds,
 }
 
@@ -110,7 +118,9 @@ fn action(cmd: &str) -> Option<usize> {
 
 impl Bindings {
     pub fn changed(&self) -> bool {
-        self.binds_changed || self.original_values != self.values
+        self.binds_changed
+            || self.original_values != self.values
+            || self.page.original != self.page.values
     }
     fn touch(&mut self) {
         self.revision = self.revision.wrapping_add(1);
@@ -128,6 +138,7 @@ impl Bindings {
             .split_whitespace()
             .step_by(2)
             .chain(self.draft.keys().map(String::as_str))
+            .filter(|key| !is_button(key))
         {
             if let Some(i) = self.draft.get(key).and_then(|s| action(s)) {
                 let row = &mut self.slots[i];
@@ -194,12 +205,19 @@ impl Bindings {
     }
     fn confirm(&mut self) {
         match std::mem::take(&mut self.mode) {
+            Mode::Conflict(k) if self.page.open => self.pad_assign(Some(k)),
             Mode::Conflict(k) => self.assign(Some(k)),
+            Mode::Defaults if self.page.open => {
+                self.reset_page();
+                self.browse();
+            }
             Mode::Defaults => {
                 // Keep unrelated macros and aliases, except those occupying
                 // a factory key, which the confirmation explicitly mentions.
-                self.draft.retain(|_, cmd| action(cmd).is_none());
-                self.draft.extend(pairs(BINDS));
+                self.draft
+                    .retain(|key, cmd| is_button(key) || action(cmd).is_none());
+                self.draft
+                    .extend(pairs(BINDS).into_iter().filter(|(key, _)| !is_button(key)));
                 let defaults = pairs(super::VARS);
                 self.values = SETTINGS.map(|s| defaults[s.var].parse().unwrap());
                 self.populate(&BTreeMap::new());
@@ -390,6 +408,23 @@ impl Bindings {
         Hit::None
     }
     fn handle(&mut self, e: &Event, name: &str) -> Hit {
+        if self.page.style.is_some() && matches!(e.kind, 5 | 6) && self.drag.is_none() {
+            let tab = (0..2).find(|&i| contains(self.tab(i), e.x, e.y));
+            let hover = tab.map_or(Hit::None, Hit::Tab);
+            if let Some(i) = tab {
+                if e.kind == 6 && e.key == 1 && matches!(self.mode, Mode::Browse) {
+                    self.show_tab(i == 1);
+                }
+                if self.hover != hover {
+                    self.hover = hover;
+                    self.touch();
+                }
+                return Hit::None;
+            }
+        }
+        if self.page.open {
+            return self.pad_page_event(e, name);
+        }
         if e.kind == 2
             && e.clicks != 0
             && !matches!(self.mode, Mode::Number(_))
@@ -504,11 +539,7 @@ impl Bindings {
                 }
                 Hit::Number(i) => self.edit_number(i),
                 Hit::Row(i) => self.select(i),
-                Hit::Defaults => {
-                    self.note = "Reset look settings and replace binds on default keys?".into();
-                    self.mode = Mode::Defaults;
-                    self.touch();
-                }
+                Hit::Defaults => self.ask_defaults(),
                 Hit::Scroll => {
                     let (top, h) = self.thumb();
                     if e.y < top {
@@ -570,6 +601,9 @@ impl Console {
         };
         self.bindings.layout(self.windows.menu);
         self.bindings.populate(&self.bind_columns);
+        let values = std::array::from_fn(|i| self.num(controller::setting(i).var));
+        let b = &mut self.bindings;
+        b.page.begin(self.pad.style, values, &b.draft);
         self.picker.open = false;
         self.hud.close();
         self.visible = false;
@@ -584,6 +618,16 @@ impl Console {
                 let value = self.bindings.values[i];
                 if value != self.bindings.original_values[i]
                     && let Err(e) = self.set(setting.var, &value.to_string(), true)
+                {
+                    self.bindings.note = e.to_string();
+                    self.bindings.touch();
+                    return;
+                }
+            }
+            for i in 0..controller::SETTINGS {
+                let value = self.bindings.page.values[i];
+                if value != self.bindings.page.original[i]
+                    && let Err(e) = self.set(controller::setting(i).var, &value.to_string(), true)
                 {
                     self.bindings.note = e.to_string();
                     self.bindings.touch();

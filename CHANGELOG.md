@@ -1,6 +1,14 @@
 # World of Surf Next — patch notes
 
-## v0.1.0-alpha.6 — Easier first steps
+## v0.1.0-alpha.6 — Controllers, Steam Deck and easier first steps
+
+- **[Controllers and Steam Deck](CONTROLLER.md)**: plug one in and play, menus included. Every window can be used without a mouse and shows the names printed on your controller (Xbox, PlayStation, Nintendo, Steam Deck). D-pad: save, load and step through saves. LB and RB: turn. Right stick: look.
+
+- **Strafing with a stick**: in the air the left stick is a D-pad. A crooked push still gives a full strafe, forward does nothing, and only the bottom middle brakes.
+
+- **Controller tab** in the key bindings: look and turn speed, dead zones, strafe and brake zones with a live picture of both sticks, and every button. It opens by itself when a controller is connected.
+
+- **Steam Deck**: fills the screen at its own resolution, and Steam's keyboard opens where you can type.
 
 - **Your name**: the first start asks once what others should call you, and uses it in lobbies, tournaments and beside your times. Esc plays as a guest. Guests keep the same number from now on.
 

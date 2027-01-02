@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Headless acceptance for the SDL -> engine event boundary (no GPU/window).
-// cc -O2 tests/gamepad_hotplug.c -I/usr/include/freetype2 -lSDL3 -lfreetype -lm -o target/pad
+// cc -O2 tests/gamepad_hotplug.c -I/usr/include/freetype2 -lSDL3 -lfreetype -lpng -lm -o target/pad
 // ./queue.sh nice -n19 unshare -cn env SDL_VIDEODRIVER=dummy target/pad
 #include "../gpu.c"
 #include <assert.h>
@@ -42,8 +42,10 @@ static int observe(int kind, int key, int value) {
   Event e;
   SDL_UpdateJoysticks();
   while (gpu_event(&e)) {
-    if (e.type == kind && (key < 0 || e.key == key) && (kind != 11 || e.dx == value)) {
+    if (e.type == kind && (key < 0 || e.key == key) &&
+        (kind != 11 || e.dx == value)) {
       assert(e.timestamp && e.timestamp <= SDL_GetTicksNS());
+      assert(kind != 15 || e.text[0]); // it has a name
       ++seen;
     }
   }
@@ -80,29 +82,58 @@ int main(void) {
     return 77;
   }
   SDL_Joystick *first = attach();
-  observe(-1, -1, 0);
+  assert(observe(15, 0, 0) == 1);
   SDL_Joystick *second = attach();
-  observe(-1, -1, 0);
-  assert(SDL_SetJoystickVirtualAxis(second, 0, 21000));
-  assert(!observe(11, 0, 21000));
-  for (int axis = 0; axis < 4; ++axis) {
-    int test = axis % 2 ? -21234 : 16009;
+  assert(!observe(15, -1, 0)); // open, but not played with
+  // A thumb resting on the other one changes nothing.
+  assert(SDL_SetJoystickVirtualAxis(second, 0, 9000));
+  assert(!observe(11, 0, 9000));
+  for (int axis = 0; axis < SDL_GAMEPAD_AXIS_COUNT; ++axis) {
+    // SDL maps the whole way of a trigger to 0..32767: only the end is equal.
+    int test = axis > 3 ? SDL_JOYSTICK_AXIS_MAX : axis % 2 ? -21234 : 16009;
     axis_sample(first, axis, test);
   }
-  for (int button = 0; button < 2; ++button) {
+  for (int button = 0; button < SDL_GAMEPAD_BUTTON_COUNT; ++button) {
+    // The middle one is Steam's.
+    const int seen = button != SDL_GAMEPAD_BUTTON_GUIDE;
     assert(SDL_SetJoystickVirtualButton(first, button, true));
-    assert(observe(12, button, 0) == 1);
+    assert(observe(12, button, 0) == seen);
     assert(SDL_SetJoystickVirtualButton(first, button, false));
-    assert(observe(13, button, 0) == 1);
+    assert(observe(13, button, 0) == seen);
   }
+  // Whoever is pressed is played with, and that press counts.
+  assert(SDL_SetJoystickVirtualButton(second, 3, true));
+  SDL_UpdateJoysticks();
+  Event e;
+  assert(gpu_event(&e) && e.type == 15);
+  assert(gpu_event(&e) && e.type == 12 && e.key == 3);
+  assert(!gpu_event(&e));
+  assert(SDL_SetJoystickVirtualButton(second, 3, false));
+  assert(observe(13, 3, 0) == 1);
+  // The one put down may be unplugged without a word.
+  SDL_Joystick *third = attach();
+  detach(third);
+  assert(!observe(14, -1, 0));
   assert(SDL_SetJoystickVirtualButton(first, 0, true));
-  assert(observe(12, 0, 0) == 1);
+  SDL_UpdateJoysticks();
+  assert(gpu_event(&e) && e.type == 15);
+  assert(gpu_event(&e) && e.type == 12 && e.key == 0);
+  // Pulled out with a button down: gone, then the other one takes over.
   detach(first);
-  assert(observe(14, -1, 0) == 1);
+  SDL_UpdateJoysticks();
+  int gone = 0, next = 0;
+  while (gpu_event(&e)) {
+    gone += e.type == 14;
+    next += e.type == 15;
+    assert(!next || gone); // in this order
+  }
+  assert(gone == 1 && next == 1);
   axis_sample(second, 0, -20000);
   detach(second);
   assert(observe(14, -1, 0) == 1);
-  assert(!observe(14, -1, 0));
+  assert(!observe(14, -1, 0) && !observe(15, -1, 0));
+  close_gamepads();
   SDL_Quit();
-  puts("PASS SDL virtual controller: axis signs, buttons, held disconnect, handover");
+  puts("PASS SDL virtual controllers: axes, buttons, names, switching, held "
+       "disconnect, handover");
 }

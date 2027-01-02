@@ -7,6 +7,7 @@ pub mod chat;
 pub mod hud;
 pub mod lab;
 mod log;
+pub mod pad;
 pub mod picker;
 mod suggestions;
 pub mod watch;
@@ -42,8 +43,8 @@ const BOXES: [(&str, &str, &str); 4] = [
         "yellow, what you have to touch to pick something up",
     ),
 ];
-const VARS: &str = "rider_shell 4806251 rider_trim 3201519 rider_model 1 rider_gear 0 rider_crash 2 rider_breakage 1 rider_crashcam 1 cam_idealdist 128 rider_probe 0 developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 cl_autoupdate 1 vid_vsync 0 r_lowlatency 1 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 r_cubeparallax 1 r_waterreflect 1 r_waterrate 144 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0 hud_timer_split 4 save_line 1 run_record 1 run_send 1 tas_prompt 0 run_line 1 name Player name_asked 0 zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_fps_x 0 hud_fps_y 0 hud_net_x 0 hud_net_y 1 hud_frametime_x 1 hud_frametime_y 0 hud_budget_x -1 hud_budget_y -1 hud_pipeline_x -1 hud_pipeline_y -1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0 hud_hitboxes 0 hud_hurtboxes 0 hud_collisionboxes 0 hud_pickupboxes 0";
-const BINDS: &str = "w +forward s +back a +moveleft d +moveright space +jump ctrl +duck shift +speed q +left e +right mouse1 +left mouse2 +right mwheelup +jump mwheeldown +jump v noclip r restart t rewind tab +showscores k keybinds f6 surflab z save_menu 1 sl_save 2 +sl_hold 4 sl_del f9 screenshot f10 quit ` toggleconsole";
+const VARS: &str = "rider_shell 4806251 rider_trim 3201519 rider_model 1 rider_gear 0 rider_crash 2 rider_breakage 1 rider_crashcam 1 cam_idealdist 128 rider_probe 0 developer 0 volume 0.35 sv_cheats 1 host_timescale 1 cl_drawhud 1 hud_bg_alpha 0.9 hud_boarding 0 hud_boarding_enter 1 hud_boarding_leave 1 hud_boarding_fade 3 hud_boarding_x 0.6646 hud_boarding_y 0.5 con_radius 15 cl_idrive 1 run_prestrafe 1 cl_forwardspeed 450 cl_sidespeed 450 cl_backspeed 450 cl_yawspeed 60 sensitivity 0.5 m_yaw 0.022 m_pitch 0.022 m_rawinput 1 sv_gravity 800 sv_airaccelerate 150 sv_accelerate 5 sv_friction 4 sv_stopspeed 75 sv_maxspeed 260 sv_maxvelocity 3500 pm_noclipspeed 4 fov 95 cl_maxfps 0 cl_autoupdate 1 vid_vsync 0 r_lowlatency 1 vid_multisample 4 vid_width 1920 vid_height 1200 r_wireframe 0 r_fullbright 0 r_drawworld 1 r_drawentities 1 r_drawparticles 1 r_lockpvs 0 mat_specular 1 r_cubeparallax 1 r_waterreflect 1 r_waterrate 144 showfps 0 cl_showpos 0 r_speeds 0 r_budget 0 r_pipelinehud 0 r_frametime 0 net_graph 0 scr_conalpha 0.94 scr_conblur 0 con_width 1000 con_height 600 con_x 460 con_y 152 con_textsize 19 crosshair 1 hud_timer 1 hud_timer_x 0.5 hud_timer_y 0 hud_timer_split 4 save_line 1 run_record 1 run_send 1 tas_prompt 0 run_line 1 name Player name_asked 0 zone_draw 1 zone_draw_dist 0 zone_bonus 1 zone_alpha 0.9 zone_thickness 1.5 zonetype_start_draw 1 zonetype_stage_draw 1 zonetype_checkpoint_draw 1 zonetype_end_draw 1 hud_speed 1 hud_energy 1 hud_strafe 1 hud_board 1 hud_keys 1 hud_fps_x 0 hud_fps_y 0 hud_net_x 0 hud_net_y 1 hud_frametime_x 1 hud_frametime_y 0 hud_budget_x -1 hud_budget_y -1 hud_pipeline_x -1 hud_pipeline_y -1 hud_keys_x 0.8760 hud_keys_y 0.7831 hud_keys_size 1.5 hud_mouse 1 hud_mouse_x 0.7281 hud_mouse_y 0.7831 hud_mouse_span 360 hud_mouse_trail 1 hud_scale 1 hud_speed_x 0.5 hud_speed_y 0.6269 hud_strafe_x 0.5 hud_strafe_y 0.42 hud_board_x 0.5 hud_board_y 0.5 hud_board_fade 3 hud_strafe_minspeed 200 hud_strafe_groundhold 0.12 hud_strafe_strict 1 hud_strafe_orient 1 hud_strafe_smooth 0.2 hud_strafe_band 1 hud_strafe_sens 1 hud_strafe_curve 1 hud_strafe_width 1 hud_strafe_height 1 hud_strafe_size 0 hud_strafe_rates 0 hud_strafe_why 0 hud_strafe_best 0 hud_update -1 hud_round 1 hud_board_grade 1 hud_board_kept 1 hud_board_cost 1 hud_board_words 0 hud_seq_units 1 hud_crosshair 1 hud_speed_show 1 hud_energy_ref 0 joystick 1 joy_yaw 200 joy_pitch 120 joy_curve 1.5 joy_deadzone_look 0.12 joy_deadzone_move 0.15 joy_inverty 0 joy_turnspeed 120 joy_airstrafe 1 joy_air_side 0.3 joy_air_back 40 joy_trigger 0.35 hud_hitboxes 0 hud_hurtboxes 0 hud_collisionboxes 0 hud_pickupboxes 0";
+const BINDS: &str = "w +forward s +back a +moveleft d +moveright space +jump ctrl +duck shift +speed q +left e +right mouse1 +left mouse2 +right mwheelup +jump mwheeldown +jump v noclip r restart t rewind tab +showscores k keybinds f6 surflab z save_menu 1 sl_save 2 +sl_hold 4 sl_del f9 screenshot f10 quit ` toggleconsole pad_up sl_save pad_down +sl_hold pad_left sl_prev pad_right sl_next pad_lb +left pad_rb +right pad_a +jump pad_rt +jump pad_b +duck pad_lt +duck pad_x restart pad_y rewind pad_ls +speed pad_back +showscores";
 const SOURCE: &[(&str, &str)] = &[
     ("cl_maxfps", "fps_max"),
     ("vid_vsync", "mat_vsync"),
@@ -103,6 +104,26 @@ fn description(k: &str) -> &'static str {
         "rider_shell" | "rider_trim" => {
             "Rider paint: #RRGGBB or decimal RGB (0..16777215). See Rider to pick a colour."
         }
+        "joystick" => "Use a controller (0/1). Restart the game to change it.",
+        "joy_yaw" => "Controller: degrees per second the right stick turns at most.",
+        "joy_pitch" => "Controller: degrees per second the right stick looks up and down at most.",
+        "joy_curve" => {
+            "Controller: 1 is linear. Higher makes small pushes of the right stick finer."
+        }
+        "joy_deadzone_look" => "Controller: part of the right stick's way that does nothing.",
+        "joy_deadzone_move" => {
+            "Controller: part of the left stick's way that does nothing on the ground."
+        }
+        "joy_inverty" => "Controller: push the right stick up to look down (0/1).",
+        "joy_turnspeed" => "Controller: degrees per second of buttons bound to +left and +right.",
+        "joy_airstrafe" => {
+            "Controller: in the air the left stick is a D-pad. Left and right are all or nothing, forward is off (0/1)."
+        }
+        "joy_air_side" => "Controller: how far to the side the stick must go to strafe in the air.",
+        "joy_air_back" => {
+            "Controller: degrees at the bottom middle of the stick where it brakes in the air. 0 never brakes."
+        }
+        "joy_trigger" => "Controller: how far to pull a trigger before it counts.",
         "hitboxes" => {
             "BattleSurf and BombSurf: show all boxes, or one kind: hit, hurt, collision or pickup. Again to hide."
         }
@@ -306,6 +327,7 @@ enum Button {
     Named(String),
     Mouse(i32),
     Wheel,
+    Pad(i32),
 }
 fn held_action(word: &str) -> Option<&'static str> {
     let name = word.strip_prefix(['+', '-'])?;
@@ -335,6 +357,7 @@ pub struct Console {
     pub lab: lab::Lab,
     pub watch: watch::Bar,
     pub hud: hud::Editor,
+    pub pad: pad::Pad,
     // Physical press order, including alternates. Key-up removes only its owner.
     held: Vec<(Button, &'static str)>,
     pub actions: VecDeque<String>,
@@ -428,6 +451,7 @@ fn event_key(e: &Event, name: &str) -> String {
         ),
         8 if e.dy > 0. => "mwheelup".into(),
         8 => "mwheeldown".into(),
+        12 | 13 => pad::bind_name(e.key).unwrap_or("pad").into(),
         _ => name.into(),
     }
 }
@@ -680,6 +704,19 @@ impl Console {
         }
         false
     }
+    /// What the turn buttons and keys do, in degrees per second. Left is
+    /// positive. A controller's shoulder buttons have a speed of their own.
+    pub fn turning(&self) -> f32 {
+        let speed = |action: &str| {
+            if !self.down(action) {
+                return 0.;
+            }
+            let owner = self.held.iter().rev().find(|(_, a)| *a == action);
+            let pad = matches!(owner, Some((Button::Pad(_), _)));
+            self.num(if pad { "joy_turnspeed" } else { "cl_yawspeed" })
+        };
+        speed("+left") - speed("+right")
+    }
     pub(crate) fn release_forward(&mut self) {
         self.held.retain(|(_, action)| *action != "+forward");
     }
@@ -902,6 +939,15 @@ impl Console {
                     (0., 2.)
                 }
                 "m_pitch" | "m_yaw" => (-1., 1.),
+                "joystick" | "joy_airstrafe" | "joy_inverty" => {
+                    check(n.fract() == 0., "expected 0 or 1")?;
+                    (0., 1.)
+                }
+                "joy_yaw" | "joy_pitch" | "joy_turnspeed" => (0., 1000.),
+                "joy_curve" => (0.5, 4.),
+                "joy_deadzone_look" | "joy_deadzone_move" => (0., 0.9),
+                "joy_air_side" | "joy_trigger" => (0.05, 0.95),
+                "joy_air_back" => (0., 180.),
                 "vid_multisample" => {
                     check([1., 2., 4.].contains(&n), "choose 1, 2 or 4; restart app")?;
                     (1., 4.)
@@ -1273,7 +1319,8 @@ impl Console {
                     } else if pressed {
                         let entry = (button.clone(), action);
                         if !self.held.contains(&entry) {
-                            if wosnext::SURF_TRIAL
+                            // A tap between two ticks still counts.
+                            if (wosnext::SURF_TRIAL || matches!(button, Button::Pad(_)))
                                 && *button != Button::Console
                                 && let Some(i) = ["+jump", "+duck", "+speed"]
                                     .iter()
@@ -1618,13 +1665,8 @@ impl Console {
             && e.kind == 2
             && e.clicks == 0
             && e.ctrl == 0
-            && !self.captured()
             && !self.binds.contains_key(name)
-            && self
-                .browser
-                .as_ref()
-                .and_then(|b| b.cup.room())
-                .is_some_and(|m| m.phase == surf_rooms::cup::Phase::Warmup)
+            && self.cup_warmup()
         {
             return crate::tournament::ready(self);
         }
@@ -1652,15 +1694,26 @@ impl Console {
             && e.kind == 2
             && e.clicks == 0
             && e.ctrl == 0
-            && self.update_hint.as_ref().is_some_and(|(_, ready)| *ready)
-            && !self.bindings.open
-            && !self.binds.contains_key(name)
-            // There it stops the download of a map.
-            && !self.browser.as_ref().is_some_and(|b| b.downloading());
+            && self.update_ready()
+            && !self.binds.contains_key(name);
         self.update_key |= wanted;
         wanted
     }
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    fn update_ready(&self) -> bool {
+        self.update_hint.as_ref().is_some_and(|(_, ready)| *ready)
+            && !self.bindings.open
+            // There it stops the download of a map.
+            && !self.browser.as_ref().is_some_and(|b| b.downloading())
+    }
     pub fn event(&mut self, e: &Event) {
+        if (12..=15).contains(&e.kind) {
+            return self.pad_event(e);
+        }
+        self.pad_other(e);
+        self.dispatch(e);
+    }
+    fn dispatch(&mut self, e: &Event) {
         let name = key(&e.name());
         #[cfg(all(feature = "rooms", feature = "menu-web"))]
         if self.update_event(e, &name) {

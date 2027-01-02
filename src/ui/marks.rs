@@ -35,6 +35,15 @@ pub(super) enum Mark {
     Aim,
     Ball,
     Seam,
+    // Buttons of a controller (pad.rs).
+    Cross,
+    Circle,
+    Square,
+    Triangle,
+    PadUp,
+    PadDown,
+    PadLeft,
+    PadRight,
 }
 /// Distance to a rod from `a` to `b` that is `r` thick at either end.
 fn rod([x, y]: [f32; 2], a: [f32; 2], b: [f32; 2], r: [f32; 2]) -> f32 {
@@ -238,6 +247,27 @@ impl Mark {
             Self::Seam => ring(-2.6, 12., 9.6, 0.85)
                 .min(ring(26.6, 12., 9.6, 0.85))
                 .max(disc(12., 12., 10.6)),
+            Self::Cross => {
+                rod(p, [4., 4.], [20., 20.], [1.5; 2]).min(rod(p, [20., 4.], [4., 20.], [1.5; 2]))
+            }
+            Self::Circle => ring(12., 12., 8.8, 1.5),
+            Self::Square => ((x - 12.).abs().max((y - 12.).abs()) - 8.).abs() - 1.5,
+            Self::Triangle => rod(p, [12., 3.5], [21.5, 20.], [1.5; 2])
+                .min(rod(p, [21.5, 20.], [2.5, 20.], [1.5; 2]))
+                .min(rod(p, [2.5, 20.], [12., 3.5], [1.5; 2])),
+            Self::PadUp | Self::PadDown | Self::PadLeft | Self::PadRight => {
+                let (a, b) = (x - 12., y - 12.);
+                let bar = |u: f32, v: f32| (u.abs() - 4.).max(v.abs() - 11.);
+                let plus = bar(a, b).min(bar(b, a));
+                // The arm that is meant is solid, the others only an outline.
+                let arm = match self {
+                    Self::PadUp => bar(a, b).max(b + 3.),
+                    Self::PadDown => bar(a, b).max(3. - b),
+                    Self::PadLeft => bar(b, a).max(a + 3.),
+                    _ => bar(b, a).max(3. - a),
+                };
+                arm.min((plus + 0.9).abs() - 0.9)
+            }
             _ => return None,
         })
     }
@@ -324,11 +354,22 @@ const MATCH: [Mark; 10] = [
     Mark::Ball,
     Mark::Seam,
 ];
-const _: () =
-    assert!((TABS.len() + OTHER.len() + MATCH.len()) * HEIGHT as usize <= ATLAS_W as usize);
+const PAD: [Mark; 8] = [
+    Mark::Cross,
+    Mark::Circle,
+    Mark::Square,
+    Mark::Triangle,
+    Mark::PadUp,
+    Mark::PadDown,
+    Mark::PadLeft,
+    Mark::PadRight,
+];
+const _: () = assert!(
+    (TABS.len() + OTHER.len() + MATCH.len() + PAD.len()) * HEIGHT as usize <= ATLAS_W as usize
+);
 
 pub(crate) fn install(bitmap: &mut [u8]) {
-    for m in TABS.into_iter().chain(OTHER).chain(MATCH) {
+    for m in TABS.into_iter().chain(OTHER).chain(MATCH).chain(PAD) {
         let (x, y) = m.origin();
         for j in 0..CELL as usize {
             let start = (y + j) * ATLAS_W as usize + x;
@@ -367,7 +408,7 @@ mod tests {
         bitmap[..border].fill(47);
         install(&mut bitmap);
         assert!(bitmap[..border].iter().all(|&a| a == 47));
-        for m in TABS.into_iter().chain(OTHER).chain(MATCH) {
+        for m in TABS.into_iter().chain(OTHER).chain(MATCH).chain(PAD) {
             let (x, y) = m.origin();
             let mut lit = 0;
             for j in 0..CELL as usize {

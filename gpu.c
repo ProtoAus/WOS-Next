@@ -851,6 +851,16 @@ void gpu_canvas(Uint32 *size) {
   size[0] = W;
   size[1] = H;
 }
+static bool environment(const char *name) {
+  const char *value = SDL_getenv(name);
+  return value && *value && SDL_strcmp(value, "0");
+}
+static bool steam_deck(void) { return environment("SteamDeck"); }
+// Steam's controller interface: the Deck, or Big Picture on a television.
+static bool steam_screen(void) {
+  return steam_deck() || environment("SteamGamepadUI") ||
+         environment("SteamTenfoot");
+}
 int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw,
              const Uint8 *asset, Uint32 asset_size, int warm_riders,
              const void *equipment, Uint32 equipment_bytes) {
@@ -858,12 +868,26 @@ int gpu_open(const Shader *codes, int validation, int aa, int vsync, int raw,
   rider.equipment_bytes = equipment_bytes;
   rider.asset = asset;
   rider.size = asset_size;
+  // SDL would put Steam's keyboard over every menu, not only over text fields.
+  if (steam_screen())
+    SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
   REQUIRE(SDL_Init(SDL_INIT_VIDEO));
   photo_mode = false;
   W = 1920;
   H = 1200;
+  SDL_WindowFlags shape = SDL_WINDOW_RESIZABLE;
+  if (steam_screen()) {
+    // No desktop to put a window on. The screen's own pixels, never a bigger
+    // picture that Steam then shrinks.
+    const SDL_DisplayMode *screen = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+    if (screen && screen->w >= 720 && screen->h >= 480) {
+      W = screen->w;
+      H = screen->h;
+    }
+    shape |= SDL_WINDOW_FULLSCREEN;
+  }
   win = SDL_CreateWindow("World of Surf     •     WOS Next", W, H,
-                         SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN |
+                         shape | SDL_WINDOW_HIDDEN |
                              SDL_WINDOW_HIGH_PIXEL_DENSITY);
   REQUIRE(win);
   REQUIRE(SDL_SetWindowMinimumSize(win, 720, 480));
@@ -1963,32 +1987,82 @@ int gpu_menu_frame(Uint32 font, int vsync, int queue, const void *ui,
                    .fitting = preview != NULL};
   return gpu_render(&f, NULL, 0, NULL, 0, ui, bytes, NULL, NULL, out);
 }
-// One SDL-mapped gamepad at a time. Never poll live axes here: the event
-// timestamp determines which simulation tick first sees a change.
+// Every pad is open, one is played with: the one last touched. A docked Deck
+// has its own controls beside the pad on the couch. Never poll live axes here:
+// the event timestamp determines which simulation tick first sees a change.
 static bool gamepads_enabled;
+static SDL_Gamepad *gamepads[8];
 static SDL_Gamepad *gamepad;
 static SDL_JoystickID gamepad_id;
+static bool gamepad_news; // tell the game which pad it is now
+static SDL_Event gamepad_first; // what made another pad the active one
+static bool gamepad_waiting;
 
+static SDL_Gamepad **gamepad_slot(SDL_JoystickID id) {
+  for (unsigned i = 0; i < COUNT(gamepads); i++)
+    if (id ? gamepads[i] && SDL_GetGamepadID(gamepads[i]) == id : !gamepads[i])
+      return &gamepads[i];
+  return NULL;
+}
+static void use_gamepad(SDL_Gamepad *pad) {
+  gamepad = pad;
+  gamepad_id = pad ? SDL_GetGamepadID(pad) : 0;
+  gamepad_news = pad != NULL;
+}
 static void open_gamepad(SDL_JoystickID id) {
-  gamepad = SDL_OpenGamepad(id);
-  if (gamepad)
-    gamepad_id = id;
-  else
+  SDL_Gamepad **slot = gamepad_slot(0);
+  if (gamepad_slot(id) || !slot)
+    return;
+  *slot = SDL_OpenGamepad(id);
+  if (!*slot)
     fprintf(stderr, "gamepad: %s\n", SDL_GetError());
+  else if (!gamepad)
+    use_gamepad(*slot);
 }
-static void close_gamepad(void) {
-  if (gamepad)
-    SDL_CloseGamepad(gamepad);
-  gamepad = NULL;
-  gamepad_id = 0;
+static void drop_gamepad(SDL_Gamepad **slot) {
+  const bool active = *slot == gamepad;
+  SDL_CloseGamepad(*slot);
+  *slot = NULL;
+  if (!active)
+    return;
+  use_gamepad(NULL);
+  for (unsigned i = 0; i < COUNT(gamepads) && !gamepad; i++)
+    if (gamepads[i] && SDL_GamepadConnected(gamepads[i]))
+      use_gamepad(gamepads[i]);
 }
-static void replace_gamepad(void) {
-  close_gamepad();
-  int count = 0;
-  SDL_JoystickID *ids = SDL_GetGamepads(&count);
-  for (int i = 0; ids && i < count && !gamepad; i++)
-    open_gamepad(ids[i]);
-  SDL_free(ids);
+// A press or a firm push on another pad moves play to it.
+static bool other_gamepad(const SDL_Event *e, SDL_JoystickID which, bool meant) {
+  if (which == gamepad_id)
+    return false;
+  SDL_Gamepad **slot = meant ? gamepad_slot(which) : NULL;
+  if (slot) {
+    use_gamepad(*slot);
+    gamepad_first = *e;
+    gamepad_waiting = true;
+  }
+  return true;
+}
+// The names printed on it: 0 Xbox, 1 PlayStation, 2 Nintendo, 3 Steam Deck.
+// Behind Steam Input SDL still reports the real controller's type.
+static int gamepad_style(void) {
+  switch (SDL_GetGamepadType(gamepad)) {
+  case SDL_GAMEPAD_TYPE_PS3:
+  case SDL_GAMEPAD_TYPE_PS4:
+  case SDL_GAMEPAD_TYPE_PS5:
+    return 1;
+  case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+  case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+  case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+  case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+    return 2;
+  default:
+    break;
+  }
+  const Uint16 product = SDL_GetGamepadProduct(gamepad);
+  return SDL_GetGamepadVendor(gamepad) == 0x28de &&
+                 (product == 0x1205 || steam_deck())
+             ? 3
+             : 0;
 }
 int gpu_gamepad_init(void) {
   // SDL also sends GAMEPAD_ADDED for devices present at initialization.
@@ -1996,9 +2070,41 @@ int gpu_gamepad_init(void) {
   gamepads_enabled = true;
   return 1;
 }
-void gpu_close(void) {
-  close_gamepad();
+static void close_gamepads(void) {
+  use_gamepad(NULL);
+  for (unsigned i = 0; i < COUNT(gamepads); i++) {
+    if (gamepads[i])
+      SDL_CloseGamepad(gamepads[i]);
+    gamepads[i] = NULL;
+  }
+  gamepad_waiting = false;
   gamepads_enabled = false;
+}
+// Steam's keyboard, for one line of text. It types like a real one. Returns 0
+// where there is none; people there have a keyboard in front of them.
+int gpu_keyboard(int show, float x, float y, float w, float h) {
+  if (!steam_screen())
+    return 0;
+  if (!show)
+    return SDL_OpenURL("steam://close/keyboard");
+  int ww, wh;
+  SDL_GetWindowSize(win, &ww, &wh);
+  const float sx = ww / (float)SDL_max(W, 1), sy = wh / (float)SDL_max(H, 1);
+  char url[128];
+  SDL_snprintf(url, sizeof(url),
+               "steam://open/keyboard?XPosition=%d&YPosition=%d&Width=%d&Height=%d&Mode=0",
+               (int)(x * sx), (int)(y * sy), (int)(w * sx), (int)(h * sy));
+  return SDL_OpenURL(url);
+}
+int gpu_steam(void) { return steam_screen(); }
+void gpu_pointer(int show) {
+  if (show)
+    SDL_ShowCursor();
+  else
+    SDL_HideCursor();
+}
+void gpu_close(void) {
+  close_gamepads();
   if (dev) {
     give_back();
     gpu_abort();
@@ -2197,7 +2303,22 @@ static bool fullscreen_key(const SDL_KeyboardEvent *key) {
 }
 int gpu_event(Event *out) {
   SDL_Event e;
-  while (SDL_PollEvent(&e)) {
+  for (;;) {
+    if (gamepad_news) {
+      gamepad_news = false;
+      *out = (Event){.type = 15,
+                     .key = gamepad_style(),
+                     .timestamp = gamepad_waiting ? gamepad_first.common.timestamp
+                                                  : SDL_GetTicksNS()};
+      const char *name = SDL_GetGamepadName(gamepad);
+      SDL_strlcpy(out->text, name ? name : "Controller", sizeof(out->text));
+      return 1;
+    }
+    if (gamepad_waiting) {
+      e = gamepad_first;
+      gamepad_waiting = false;
+    } else if (!SDL_PollEvent(&e))
+      break;
     *out = (Event){.timestamp = e.common.timestamp};
     out->ctrl = ((SDL_GetModState() & SDL_KMOD_CTRL) != 0) |
                 (((SDL_GetModState() & SDL_KMOD_SHIFT) != 0) << 1);
@@ -2250,33 +2371,43 @@ int gpu_event(Event *out) {
       out->type = 10;
       break;
     case SDL_EVENT_GAMEPAD_ADDED:
-      if (gamepads_enabled && !gamepad)
+      if (gamepads_enabled)
         open_gamepad(e.gdevice.which);
       continue;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-      if (!gamepad || e.gaxis.which != gamepad_id ||
-          e.gaxis.axis > SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
+      if (e.gaxis.axis > SDL_GAMEPAD_AXIS_RIGHT_TRIGGER ||
+          other_gamepad(&e, e.gaxis.which, SDL_abs(e.gaxis.value) > 16000))
         continue;
       out->type = 11;
-      out->key = e.gaxis.axis; // left x/y, right x/y
+      out->key = e.gaxis.axis; // left x/y, right x/y, triggers
       out->dx = e.gaxis.value;
       break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
-      if (!gamepad || e.gbutton.which != gamepad_id ||
-          e.gbutton.button > SDL_GAMEPAD_BUTTON_EAST)
+      // The middle button belongs to Steam or the system.
+      if (e.gbutton.button >= SDL_GAMEPAD_BUTTON_COUNT ||
+          e.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE ||
+          other_gamepad(&e, e.gbutton.which, e.gbutton.down))
         continue;
       out->type = e.gbutton.down ? 12 : 13;
-      out->key = e.gbutton.button; // south, east
+      out->key = e.gbutton.button;
       break;
-    case SDL_EVENT_GAMEPAD_REMOVED:
-    case SDL_EVENT_GAMEPAD_REMAPPED:
-      if (!gamepad || e.gdevice.which != gamepad_id)
+    case SDL_EVENT_GAMEPAD_REMOVED: {
+      SDL_Gamepad **slot = gamepad_slot(e.gdevice.which);
+      if (!slot)
         continue;
-      if (e.type == SDL_EVENT_GAMEPAD_REMOVED)
-        replace_gamepad();
+      const bool active = *slot == gamepad;
+      drop_gamepad(slot);
+      if (!active)
+        continue;
       out->type = 14;
       break;
+    }
+    case SDL_EVENT_GAMEPAD_REMAPPED:
+    case SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED:
+      // Steam swapped the controller behind its virtual one, or its layout.
+      gamepad_news |= gamepad && e.gdevice.which == gamepad_id;
+      continue;
     default:
       continue;
     }
@@ -2292,7 +2423,7 @@ int gpu_event(Event *out) {
   // earlier input when its removal event is available.
   if (gamepad && !SDL_GamepadConnected(gamepad)) {
     *out = (Event){.type = 14, .timestamp = SDL_GetTicksNS()};
-    replace_gamepad();
+    drop_gamepad(gamepad_slot(gamepad_id));
     return 1;
   }
   return 0;

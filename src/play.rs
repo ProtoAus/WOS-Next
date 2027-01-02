@@ -888,7 +888,6 @@ impl Game {
 
     fn discard_taps(&mut self, c: &mut Console) {
         c.taps = [false; 3];
-        self.gamepad.taps = [false; 2];
     }
 
     // A save hold may begin and end entirely between simulation ticks. Keep
@@ -958,7 +957,6 @@ impl Game {
     pub fn tick_with_view(&mut self, c: &mut Console) -> Option<[f32; 2]> {
         // Sample once, even if this interval is parked or belongs to a camera.
         let [jump_tap, duck_tap, walk_tap] = std::mem::take(&mut c.taps);
-        let [pad_jump, pad_duck] = std::mem::take(&mut self.gamepad.taps);
         self.local_consent(c);
         if self.watching() || self.parked(c) {
             return None;
@@ -974,26 +972,26 @@ impl Game {
         let observing = self.finder.observing();
         let held = |k: &str| (!observing && c.down(k)) as i32;
         let dt = self.cmd.dt;
-        let key_turn = (held("+left") - held("+right")) as f32 * c.num("cl_yawspeed") * dt;
+        let key_turn = if observing { 0. } else { c.turning() * dt };
         self.player.yaw = (self.player.yaw + key_turn) % 360.;
-        let [turn, tilt] = if observing {
-            [0.; 2]
-        } else {
-            self.gamepad.look()
-        };
-        if turn != 0. || tilt != 0. {
-            self.player.yaw = (self.player.yaw - turn * 180. * dt) % 360.;
-            self.player.pitch = (self.player.pitch + tilt * 120. * dt).clamp(-89., 89.);
+        let pad = crate::input::Settings::read(c);
+        let mut pad_turn = [0.; 2];
+        if !observing && !c.chase.orbiting() {
+            let [turn, tilt] = self.gamepad.look(&pad, dt);
+            if turn != 0. || tilt != 0. {
+                let pitch = self.player.pitch;
+                self.player.yaw = (self.player.yaw + turn) % 360.;
+                self.player.pitch = (pitch + tilt).clamp(-89., 89.);
+                pad_turn = [turn, self.player.pitch - pitch];
+            }
         }
         let [strafe, back] = if observing {
             [0.; 2]
         } else {
-            self.gamepad.movement()
-        };
-        let [jump, duck] = if observing {
-            [false; 2]
-        } else {
-            self.gamepad.buttons()
+            let fall = c.num("sv_gravity") * dt;
+            let free = self.noclip || self.camera.is_some();
+            self.gamepad
+                .movement(&pad, &self.player, &self.prev, fall, free)
         };
         let forward_speed = c.num("cl_forwardspeed");
         let back_speed = c.num("cl_backspeed");
@@ -1005,10 +1003,8 @@ impl Game {
                 .clamp(-back_speed, forward_speed),
             side: (side + strafe).clamp(-1., 1.) * c.num("cl_sidespeed"),
             up: (held("+moveup") - held("+movedown")) as f32 * 450.,
-            jump: i32::from(
-                !observing && (c.down("+jump") || c.wheel || jump || jump_tap || pad_jump),
-            ),
-            duck: i32::from(!observing && (c.down("+duck") || duck || duck_tap || pad_duck)),
+            jump: i32::from(!observing && (c.down("+jump") || c.wheel || jump_tap)),
+            duck: i32::from(!observing && (c.down("+duck") || duck_tap)),
             walk: i32::from(!observing && (c.down("+speed") || walk_tap)),
             noclip: self.noclip as i32,
             version: if wosnext::SURF_TRIAL { 25 } else { 24 },
@@ -1037,6 +1033,7 @@ impl Game {
                 walk: cmd.walk,
                 ..Cmd::native_defaults()
             };
+            self.gamepad.turned(pad_turn);
             return Some([self.player.pitch, self.player.yaw]);
         }
         // Other rules, or slow motion: a try like that has no time.
@@ -1071,11 +1068,9 @@ impl Game {
         {
             self.cup_last = Some(self.cup_state());
         }
-        self.live_turn = Some(if self.player.teleports == teleports {
-            key_turn
-        } else {
-            0.
-        });
+        let stayed = self.player.teleports == teleports;
+        self.live_turn = Some(if stayed { key_turn } else { 0. });
+        self.gamepad.turned(if stayed { pad_turn } else { [0.; 2] });
         Some(view)
     }
     pub fn step(&mut self, cmd: Cmd) {
@@ -1255,15 +1250,44 @@ impl Game {
             self.live_turn = self.live_turn.map(|_| 0.);
         }
     }
+    /// A new tick: the picture has caught up with the last one's turn. If this
+    /// tick is held back, nothing is left over to swing the view with.
+    pub(crate) fn turn_done(&mut self) {
+        self.gamepad.turned([0.; 2]);
+        self.live_turn = self.live_turn.map(|_| 0.);
+    }
     pub(crate) fn render_yaw(&self, c: &Console, alpha: f32) -> f32 {
         // The command already committed the whole turn. Interpolate only that
         // contribution, never mouse samples, teleports or recorded angles.
-        let yaw = self.player.yaw;
+        let mut yaw = self.player.yaw;
+        let rest = 1. - alpha.clamp(0., 1.);
         if self.turn_held(c) {
-            (yaw - self.live_turn.unwrap_or_default() * (1. - alpha.clamp(0., 1.))) % 360.
-        } else {
-            yaw
+            yaw = (yaw - self.live_turn.unwrap_or_default() * rest) % 360.;
         }
+        // The stick turns in ticks too, and would shake on a faster screen.
+        let behind = self.gamepad.behind()[0];
+        if behind != 0. {
+            yaw = (yaw - behind * rest) % 360.;
+        }
+        yaw
+    }
+    /// The same for looking up and down. Only a stick does that in ticks.
+    pub(crate) fn render_pitch(&self, alpha: f32) -> f32 {
+        self.player.pitch - self.gamepad.behind()[1] * (1. - alpha.clamp(0., 1.))
+    }
+    /// The right stick where there is no player to turn: replays, the line
+    /// viewer and the orbit. False if it is the player's own view.
+    pub(crate) fn pad_camera(&mut self, c: &mut Console, [yaw, pitch]: [f32; 2]) -> bool {
+        if self.watching() {
+            self.watch_look([pitch, yaw]);
+        } else if self.finder.observing() {
+            self.finder.look([pitch, yaw]);
+        } else if c.chase.orbiting() {
+            c.chase.orbit([-yaw, pitch], [1.; 3]);
+        } else {
+            return false;
+        }
+        true
     }
     /// Where the player stands, between the last two ticks.
     pub(crate) fn feet(&self, alpha: f32) -> V {
@@ -1276,12 +1300,11 @@ impl Game {
         self.prev.eye + (self.player.eye - self.prev.eye) * alpha
     }
     pub fn view(&self, c: &Console, alpha: f32, t: f32) -> View {
-        let p = self.player;
         let mut eye = self.feet(alpha);
         eye[2] += self.eye_height(alpha);
         let own = watch::Camera {
             eye,
-            pitch: p.pitch,
+            pitch: self.render_pitch(alpha),
             yaw: self.render_yaw(c, alpha),
         };
         let watch::Camera { eye, pitch, yaw } = self.watch_view().unwrap_or(own);

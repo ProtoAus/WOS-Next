@@ -85,9 +85,20 @@ impl Ui {
         }
     }
     pub(super) fn key_bindings(&mut self, b: &Bindings, hover: u8, look: Look) {
+        if b.page.open {
+            return self.pad_page(b, hover, look);
+        }
         let l = b.keys();
-        let note = if b.changed() { "Unsaved changes" } else { "" };
+        let tabs = b.page.style.is_some();
+        let note = if b.changed() && !tabs {
+            "Unsaved changes"
+        } else {
+            ""
+        };
         self.window(l.panel, "Key bindings", (note, GOLD), hover, look);
+        if tabs {
+            self.pad_tabs(b);
+        }
         if matches!(b.mode, Mode::Browse | Mode::Number(_)) {
             self.button(
                 l.extra,
