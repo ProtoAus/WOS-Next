@@ -22,7 +22,7 @@ def check_file(path, expected):
 
 def prepare(out):
     files = [Path('bridge.h'), Path('motion/Makefile'), Path('motion/mover.sha256')]
-    for sub in ('motion', 'motion/mover', 'motion/collision'):
+    for sub in ('motion', 'motion/mover', 'motion/collision', 'motion/arena'):
         files.extend(p.relative_to(ROOT) for p in (ROOT / sub).iterdir() if p.suffix in ('.c', '.h'))
     with tempfile.TemporaryDirectory(prefix='surf-trial-') as temp:
         work = Path(temp)
