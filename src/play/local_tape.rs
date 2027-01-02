@@ -8,7 +8,10 @@ use wosnext::commands::{Input, LONGEST_TICKS};
 #[cfg(test)]
 mod tests;
 
-const PREFIX: &[u8] = concat!("WOSLOC01", env!("COURSE_ID")).as_bytes();
+const FORMAT: &str = "WOSLOC01";
+/// The rules a recording was made by: those of every map, and those of maps
+/// whose speed pads once pushed the wrong way (build.rs).
+const RULES: [&str; 2] = [env!("COURSE_ID"), env!("PADS_ID")];
 const HEADER: usize = 192;
 const FRAME: usize = 24;
 const CHECKSUM: usize = 32;
@@ -18,6 +21,8 @@ pub(crate) struct Build {
     pub map: String,
     pub bsp: [u8; 32],
     pub zone: [u8; 32],
+    /// `Surf::newer_pads`
+    pub pads: bool,
 }
 
 fn check_map(map: &str) -> Result<()> {
@@ -31,6 +36,12 @@ fn check_map(map: &str) -> Result<()> {
 }
 
 impl Build {
+    pub fn rules(&self) -> &'static str {
+        RULES[usize::from(self.pads)]
+    }
+    fn prefix(&self) -> Vec<u8> {
+        [FORMAT, self.rules()].concat().into_bytes()
+    }
     fn fields(&self) -> Result<[u8; 128]> {
         check_map(&self.map)?;
         let mut fields = [0; 128];
@@ -46,7 +57,7 @@ impl Build {
         let Ok(fields) = self.fields() else {
             return String::new();
         };
-        hash(&[PREFIX, &fields].concat())
+        hash(&[&self.prefix()[..], &fields].concat())
     }
 }
 
@@ -96,7 +107,7 @@ pub(crate) fn encode(
     validate(count, LONGEST_TICKS, elapsed, parts)?;
     check(!inputs[0].restarts(), "restart on first tick")?;
     let mut bytes = Vec::with_capacity(HEADER + count * FRAME + CHECKSUM);
-    bytes.extend_from_slice(PREFIX);
+    bytes.extend_from_slice(&build.prefix());
     bytes.extend_from_slice(&(count as u32).to_le_bytes());
     bytes.extend_from_slice(&elapsed.to_le_bytes());
     bytes.extend_from_slice(&code(origin)?.to_le_bytes());
@@ -140,10 +151,9 @@ fn command(frame: &[u8; FRAME], tick: usize) -> Result<Input> {
 
 pub(crate) fn decode(bytes: &[u8], cap: usize) -> Result<Tape> {
     check(bytes.len() >= HEADER + CHECKSUM, "short local tape")?;
-    check(
-        bytes.starts_with(PREFIX),
-        "wrong local tape format or revision",
-    )?;
+    let rules = bytes.strip_prefix(FORMAT.as_bytes());
+    let rules = rules.and_then(|b| RULES.iter().position(|id| b.starts_with(id.as_bytes())));
+    let rules = rules.ok_or("wrong local tape format or revision")?;
     let count = bytes.u(24)?;
     let elapsed = bytes.u(28)? as u32;
     let parts = bytes.u(164)? as u32;
@@ -160,6 +170,7 @@ pub(crate) fn decode(bytes: &[u8], cap: usize) -> Result<Tape> {
         map: map.to_owned(),
         bsp: body[100..132].try_into()?,
         zone: body[132..164].try_into()?,
+        pads: rules == 1,
     };
     let mut inputs = Vec::with_capacity(count);
     for (tick, frame) in body[HEADER..].as_chunks::<FRAME>().0.iter().enumerate() {

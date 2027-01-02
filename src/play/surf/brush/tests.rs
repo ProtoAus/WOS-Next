@@ -101,7 +101,7 @@ fn speed_pads_follow_their_own_mode_and_the_rider_steers_all_but_the_first() {
     }
     // Standing still: the way you look.
     assert!(near(touch(&mut map, ZERO, 90.), [0., 2000., 0.]));
-    assert!(!map.legacy_tape_compatible());
+    assert!(map.newer_pads());
 
     let slow = [("HorizontalSpeedMode", "3"), ("HorizontalSpeed", "100")];
     assert!(near(
@@ -137,7 +137,7 @@ fn speed_pads_follow_their_own_mode_and_the_rider_steers_all_but_the_first() {
     ];
     let mut map = pad(&own);
     assert!(near(touch(&mut map, [30., -40., 5.], 0.), [0., 500., 5.]));
-    assert!(map.legacy_tape_compatible());
+    assert!(!map.newer_pads());
 }
 
 #[test]

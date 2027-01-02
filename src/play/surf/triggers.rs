@@ -291,14 +291,11 @@ pub(super) fn read(
     }
     Ok((events, doors))
 }
-// WOSLOC01 sent every speed trigger along its own angle. Keep the old contract
-// for unaffected maps without accepting incompatible evidence on changed maps.
-pub(super) fn legacy_compatible(events: &[Trigger]) -> bool {
-    !events.iter().any(|t| t.newer)
-}
 impl Surf {
-    pub(crate) fn legacy_tape_compatible(&self) -> bool {
-        legacy_compatible(&self.events)
+    /// Speed pads were once sent along their own angle on every map. Here that
+    /// was wrong, so recordings on this map go by other rules than before.
+    pub(crate) fn newer_pads(&self) -> bool {
+        self.events.iter().any(|t| t.newer)
     }
     pub(super) fn triggers(&mut self, from: V, p: &mut Player, h: f32, cmd: &Cmd) {
         self.contacts.clear();

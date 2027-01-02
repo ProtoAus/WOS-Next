@@ -24,16 +24,14 @@ mod tests;
 impl Game {
     pub(crate) fn enable_submissions(&mut self, name: &str, bsp: [u8; 32], zone: Option<[u8; 32]>) {
         if let Some(zone) = zone
-            && self
-                .surf
-                .as_ref()
-                .is_some_and(|s| s.legacy_tape_compatible())
+            && let Some(surf) = &self.surf
             && self.course.is_some()
         {
             self.record.enable_local(Build {
                 map: name.to_ascii_lowercase(),
                 bsp,
                 zone,
+                pads: surf.newer_pads(),
             });
         }
     }
@@ -59,6 +57,7 @@ fn open_file(root: &Path, name: &str, file: &Path) -> Result<(Build, Game)> {
     let mut bsp = [0; 32];
     let (files, _) = maps::read_bsp(name, file, false, true, Some(&mut bsp))?;
     let world = Surf::read(&files)?;
+    let pads = world.newer_pads();
     let mut g = Game::spawn(Spawn::local(world.spawn));
     g.begin_surf(Box::new(world));
     g.points = maps::viewpoints(&files)?;
@@ -71,20 +70,10 @@ fn open_file(root: &Path, name: &str, file: &Path) -> Result<(Build, Game)> {
             map: name.into(),
             bsp,
             zone,
+            pads,
         },
         g,
     ))
-}
-
-/// For recordings, which outlive a build. A live judge runs the racer's own
-/// build and can take every map.
-fn recorded(root: &Path, name: &str) -> Result<(Build, Game)> {
-    let (build, g) = open(root, name)?;
-    check(
-        g.surf.as_ref().is_some_and(|s| s.legacy_tape_compatible()),
-        "This map's speed pads require newer local replay rules",
-    )?;
-    Ok((build, g))
 }
 
 pub(super) fn replay(game: &mut Game, tape: &Tape) -> Result<i32> {
@@ -156,8 +145,8 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
         }
         [flag] if flag == "--local-job-info" => println!("WOSLOC01 {ID}"),
         [flag, maps, name] if flag == "--local-job-build" => {
-            let (build, _) = recorded(Path::new(maps), name)?;
-            println!("WOSLOC01 {ID} {}", build.token());
+            let (build, _) = open(Path::new(maps), name)?;
+            println!("WOSLOC01 {} {}", build.rules(), build.token());
         }
         [flag, maps, path, cap] if flag == "--local-job" => {
             let cap: usize = cap.parse()?;
@@ -165,7 +154,7 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
             let bytes = bounded(path, 224 + 24 * cap)?;
             let tape = local_tape::decode(&bytes, cap).unwrap_or_else(|_| reject("format"));
             drop(bytes);
-            let (build, mut game) = recorded(Path::new(maps), &tape.build.map)?;
+            let (build, mut game) = open(Path::new(maps), &tape.build.map)?;
             check(build.token() == tape.build.token(), "wrong operator assets")?;
             let teleports = replay(&mut game, &tape).unwrap_or_else(|_| reject("replay"));
             let route = match tape.route {
@@ -177,8 +166,10 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
             // the movement simulation can infer. The worker compares them.
             debug_assert!(tape.parts > 0);
             println!(
-                "WOS1 checked {ID} {} {route} {} {teleports}",
-                build.map, tape.elapsed
+                "WOS1 checked {} {} {route} {} {teleports}",
+                build.rules(),
+                build.map,
+                tape.elapsed
             );
         }
         _ => return Err("invalid local checker arguments".into()),

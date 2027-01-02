@@ -6,6 +6,7 @@ fn main() {
     for (name, metadata) in [
         ("MOTION_ID", "DEP_WOSNEXT_MOTION_ID"),
         ("COURSE_ID", "DEP_WOSNEXT_COURSE_ID"),
+        ("PADS_ID", "DEP_WOSNEXT_PADS_ID"),
         ("WOS_SHADER_DIR", "DEP_WOSNEXT_SHADERS"),
     ] {
         println!(

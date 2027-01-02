@@ -8,6 +8,8 @@
 
 - **Riders**: standing surf has the posture of the original game, and stances blend into each other more slowly.
 
+- **Recordings**: runs on maps with "direction of travel" speed pads are recorded again, under rules of their own. Recordings of all other maps stay valid.
+
 - **Light**: maps with several light layers, such as Courtyard, now have their sunlight and its shadows.
 
 ## v0.1.0-alpha.4 — Tournaments

@@ -73,6 +73,16 @@ fn contract(motion: u64) -> (String, String) {
     (format!("{id:016x}"), format!("{sources:016x}"))
 }
 
+/// Speed pads once pushed every rider along one axis, whatever the map said.
+/// Recordings on maps where that made a difference mean something else since
+/// then, so they have a name of their own. All others keep theirs.
+fn pads(contract: &str) -> String {
+    format!(
+        "{:016x}",
+        include_bytes(START, format!("{contract} speed pads 1").as_bytes())
+    )
+}
+
 fn main() {
     build(std::path::Path::new("motion"));
 }
@@ -88,12 +98,15 @@ pub fn build(motion_dir: &std::path::Path) {
     let motion = format!("{motion:016x}");
     println!("cargo:rustc-env=MOTION_ID={motion}");
     println!("cargo:rustc-env=COURSE_ID={contract}");
+    let pads = pads(&contract);
+    println!("cargo:rustc-env=PADS_ID={pads}");
     println!("cargo:rustc-env=COURSE_SOURCES={sources}");
     // rooms/desktop uses this same engine without adding registry dependencies
     // to the default build or the standalone checker.
     println!("cargo:rustc-check-cfg=cfg(feature, values(\"rooms\", \"shadow\"))");
     println!("cargo::metadata=motion_id={motion}");
     println!("cargo::metadata=course_id={contract}");
+    println!("cargo::metadata=pads_id={pads}");
     println!("cargo::metadata=shaders={out}");
     for path in ["build.rs", "motion"] {
         track(path);

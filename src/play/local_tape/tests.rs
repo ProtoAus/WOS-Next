@@ -7,6 +7,7 @@ fn build() -> Build {
         map: "test-a_2".into(),
         bsp: [0x13; 32],
         zone: [0xa6; 32],
+        pads: false,
     }
 }
 
@@ -81,6 +82,28 @@ fn wire_layout_build_token_and_native_command_bytes() -> Result<()> {
             &tape.inputs
         )?
     );
+    Ok(())
+}
+
+#[test]
+fn a_map_with_newer_speed_pads_has_a_name_of_its_own() -> Result<()> {
+    let pads = Build {
+        pads: true,
+        ..build()
+    };
+    let [old, new] = [build(), pads].map(|b| (b.token(), b));
+    assert_ne!(old.0, new.0);
+    for (token, build) in [old, new] {
+        let bytes = encode(&build, (0, 1), (0, 512), 2, 4, &inputs())?;
+        assert_eq!(&bytes[8..24], build.rules().as_bytes());
+        // The sender and the server work the token out from the file alone.
+        assert_eq!(token, hash(&[&bytes[..24], &bytes[36..164]].concat()));
+        let back = decode(&bytes, 3)?;
+        assert_eq!((back.build.pads, back.build.token()), (build.pads, token));
+    }
+    let mut other = sample();
+    other[8] ^= 1;
+    assert!(decode(&other, 3).is_err());
     Ok(())
 }
 

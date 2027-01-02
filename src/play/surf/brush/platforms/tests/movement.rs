@@ -468,6 +468,7 @@ mod local_evidence {
             map: "synthetic".into(),
             bsp: [1; 32],
             zone: [2; 32],
+            pads: false,
         });
         c.run("+forward");
         (g, c)
