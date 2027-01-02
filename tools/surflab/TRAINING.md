@@ -2,6 +2,59 @@
 
 **Status: Deep is opt-in. The learned model is offline only.** The audit below describes an earlier baseline (`e90fc6f` plus the first SurfLab changes). Boundary and contract fixes, command archives, multi-prefix resume and the experiments below supersede parts of that baseline. The goals at the end are promotion gates, not a claim that the solver has cleared them. Desktop behaviour: [SURF-FINDER](../../SURF-FINDER.md). Current search: [SOLVE](SOLVE.md). Paths below are relative to WOS-Next; `solve/` abbreviates `tools/surflab/src/atlas/evidence/start/solve/`.
 
+## Phase 4: planning a way through the map
+
+Done differently from the plan below. Deep doesn't build a graph of ramps out of evidence. It fills the space a player fits through from the next gate back to the rider (`src/labroute.rs`), with a toll on climbing, on flying with nothing below and on walking. The search follows that field. The details are in [SOLVE](SOLVE.md#deep-and-quick). No recordings, waypoints or map names are involved.
+
+All three fixtures below that used to get stuck now finish from rest, and a fresh replay confirms them. The course times are in timed ticks:
+
+| Route | Before | Now |
+| --- | --- | --- |
+| Demise, Main | partial, checkpoint 1 of 3 | finished, 4,643 |
+| Sandtrap2, Main | partial, 0 of 3 | finished, 3,593 |
+| Sandtrap2, Bonus 4 | partial | finished, 1,256 |
+| Garden, Main | finished, 6,417 | finished, 6,462 |
+| Colin Blaster 69000, Main | finished, 7,102 | finished, 7,254 |
+
+What it took, besides the field:
+
+* **Terrain as the native mover has it.** The scout for reviewed maps used to fly through rock: on the local mover, terrain is a one-sided floor. An early "finish" on Demise was such a line. Scouts now get every triangle as a slab with all edge planes. Ordinary play is unchanged.
+* **A scout and a follower** on reviewed maps, because the exact native mover is about 50 times slower. If the follower loses the path, the search without a scout still runs.
+* **Hopping.** A rider who lands fast jumps on at once instead of running.
+* **The relay:** short beams from the most energetic riders of every stretch.
+
+Switching off one part at a time, same step limits:
+
+| Route | All | Without fitted steering (phase 5) | Without relay |
+| --- | --- | --- | --- |
+| Demise, Main | finished, 4,643 | finished, 4,643 | partial |
+| Sandtrap2, Main | finished, 3,593 | finished, 3,629 | not measured |
+| Sandtrap2, Bonus 4 | finished, 1,256 | finished, 1,027 | partial |
+| Colin Blaster 69000, Main | finished, 7,254 | finished, 7,079 | finished, 7,207 |
+
+The relay earns its place. **The fitted steering windows don't show a benefit** on these four: every route finishes without them, two of them faster. They stay for now because four known routes are too few to remove them on.
+
+### Ten routes nobody tuned for
+
+The maps were drawn before the first run from our installed maps: a fixed pseudo-random order of map families that appear in no fixture, document or earlier experiment, the first six with stages (Stage 2) and the first four without (Main). Each route ran once, from rest, with the Deep from before phase 4 and the current one. All ten use the local mover.
+
+| Route | Before | Now |
+| --- | --- | --- |
+| Lux, Main | partial, 241 | **finished, 3,592** |
+| Aesthetic, Stage 2 | partial, 143 | **finished, 463** |
+| Anzchamps, Stage 2 | partial, 127 | **finished, 705** |
+| Artois, Stage 2 | finished, 691 | finished, 738 |
+| Elysium5, Main | partial, 512, no checkpoint | partial, 1,293, checkpoint 1 of 5 |
+| Interference, Main | partial, 227 | partial, 1,957, no checkpoint |
+| Joutsenlaulu, Main | partial, 602 | partial, 1,102, no checkpoint |
+| Overgrowth, Stage 2 | partial, 513 | partial, 1,355 |
+| Kaaba, Stage 2 | partial, 195 | the same |
+| Themeless, Stage 2 | partial, 234 | the same |
+
+**1 of 10 finished before, 4 of 10 now**, and no finish was lost. This is not a comparison at equal work: the old search gives up after 2 to 13 seconds, the new one used up to ten minutes where it failed. Its four finishes took 8 to 22 seconds. Ten routes are a small sample, and they count as development maps from now on.
+
+Open: on Kaaba and Themeless the planner finds no way to the goal at all, and the reason isn't known yet. On the other four the search runs out of time or steps somewhere along the plan.
+
 ## What worked and what did not (phases 5–7)
 
 **5. Within-map learning.** On a failed timed local leg, Deep can try a wider beam and then an adaptive retry. The adaptive pass draws twelve short steering windows at a branch point, fits delay, duration, angle and side to at most four distinct successful motion cells, then tries twelve more. It only compares equal-length continuations from that snapshot. This distribution is thrown away on leaving the branch. Only replayable commands survive. Reviewed maps use a separate geometric approach and lift recovery, not this fit. The comparison below is of whole planners; it does not isolate the contribution of the fit.
@@ -35,7 +88,7 @@ The fixed local split used 8 training routes from 4 families (3,202 pairs), 4 va
 | Test, cold | 3/10 | 3/10 | 4/10 |
 | Test, identical revisit bank | 3/10 | 3/10 | 3/10 |
 
-No paired finish win or loss versus baseline on either test. On the three common cold finishes the model was slower twice and tied once. Replay-based revisits improved all three baseline times (477→453, 403→402 and 195→162 timed ticks), but did not convert a partial. This small sample does not establish generalization. Do not tune against it and then call it unseen. Longer transfer labels, family-level confidence, independent splits, broader map coverage and render-frame measurements remain open. The model stays out of normal search.
+No paired finish win or loss versus baseline on either test. On the three common cold finishes the model was slower twice and tied once. Replay-based revisits improved all three baseline times (477→453, 403→402 and 195→162 timed ticks), but did not convert a partial. This small sample does not establish generalization. Do not tune against it and then call it unseen. Longer transfer labels, family-level confidence, an independent split for the model, broader map coverage and render-frame measurements remain open. The model stays out of normal search.
 
 ## Decision
 
@@ -73,6 +126,8 @@ Keep the two movement backends, real tick simulation, isolated worker, bounded d
 | Medium, frame time | `src/ui/lines/lab.rs` simplifies strokes but still scans the lead each frame. `finder/job.rs::Drop` can synchronously wait on a killed child. Fewer preview bytes are not an FPS measurement. | Measure UI build, frame p50/p95/p99 and cancel/map-switch stalls with fixed camera and identical builds. Compare idle, solver without overlay, preview and final playback. Move static sample/marker indexing to receipt and child reaping off-frame if measured. No file I/O, replay or training on the render thread. |
 
 ### First four development cases
+
+Now finished, all four; see phase 4 above. The table is kept as the state before it.
 
 These are **known development fixtures**, never evidence of generalisation. I reran the earlier desktop binary on the four local cases. Passing its full-precision playback samples back through the course timer reproduced the events below. That diagnostic is not a substitute for the solver’s own command replay. No map assets or recordings should be committed.
 
