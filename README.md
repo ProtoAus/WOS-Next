@@ -1,27 +1,41 @@
 # World of Surf Next
 
-A standalone surf game for Linux. Run `./wosnext` and choose **Maps**. Search Surf or Bhop and press Enter to download an enabled build and its available timer. **Tab** opens the leaderboard. `./wosnext --offline` keeps play local.
-
-The launcher enables the public catalogue, leaderboards and map art for ordinary play when libcurl (7.85+), json-c and libjpeg development packages are installed. Manual Cargo builds need `--features menu-web`. You can also install your own trusted `.bsp` files.
-
-For multiplayer, run `./wosnext` with a bundled guest profile or select a trusted relay once with `./wosnext --set-online /path/to/profile`. The next launch connects automatically. [Server setup, chat, public WOS profiles and map selection](MENU.md#play-with-other-people). No relay is bundled with the source code.
-
-For a resumable free-camera tour of your maps, run `./wosnext --photo-queue`. Click or press F9 to save a clean 3840×2160 PNG and load the next map. [Photo queue, review gallery and retakes](PHOTOS.md).
-
-For [enhanced offline practice](tools/surf-trial/README.md), run `./wosnext --practice surf_anubis` with a reviewed map installed. The Linux launcher uses the new movement by default for plain `--practice` sessions. These sessions are unranked: no recordings or submissions, and saves last only until you leave the map. For standard movement, persistent saves and recordings use `./wosnext --standard --practice surf_anubis`. Normal launches and multiplayer are unchanged.
-
 ## Build on Linux
 
-Install Git, Rust with Cargo, Python 3, GCC, GNU Make, binutils and `glslc`, plus the development packages for SDL3, FreeType, libpng 1.6, libzip, liblzma, zstd and zlib. Native builds use `ccache` for C when installed unless you set `CC`.
+**1. Install what it needs.** Open a terminal and paste the lines for your system.
+
+Arch, CachyOS, EndeavourOS:
+
+```sh
+sudo pacman -Syu --needed base-devel git rust python shaderc sdl3 freetype2 libpng libzip curl json-c libjpeg-turbo
+```
+
+Ubuntu 26.04 or newer:
+
+```sh
+sudo apt update
+sudo apt install git rustup python3 build-essential pkg-config glslc libsdl3-dev libfreetype-dev libpng-dev libzip-dev liblzma-dev libzstd-dev libcurl4-openssl-dev libjson-c-dev libjpeg-dev
+rustup default stable
+```
+
+**2. Download and play.**
 
 ```sh
 git clone https://github.com/ProtoAus/WOS-Next.git
 cd WOS-Next
-cargo build --release --locked
+./wosnext
 ```
 
-For repeated edits, `cargo build --profile iterate --locked` reuses optimized Rust code and writes to `target/iterate/` without replacing the release build.
+The first start builds the game and takes a few minutes. After that it opens right away.
 
-[Menu and controls](MENU.md) · [Rooms and live sessions](rooms/README.md) · [Record and verify runs](REPLAYS.md) · [Patch notes](CHANGELOG.md)
+**Play again:** open a terminal in the `WOS-Next` folder and run `./wosnext`.
+
+**Update:** run `git pull`, then `./wosnext --build`.
+
+## Windows
+
+Not supported yet. The game only builds on Linux for now.
+
+---
 
 [GPL v2 or later](LICENSE) · [Third-party notices](NOTICE) · Not affiliated with Valve.
