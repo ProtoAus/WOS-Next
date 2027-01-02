@@ -314,7 +314,9 @@ fn standing_carve_extends_the_loaded_leg_and_keeps_the_hand_down() {
             );
             let (loaded, free) = if n[1] < 0. { (3, 6) } else { (6, 3) };
             assert!(clearance(tall[loaded], plane).abs() < 0.001);
-            assert!(clearance(tall[free], plane) > 10.);
+            // Two contacts, not three: the other boot is well off the face.
+            assert!(clearance(tall[free], plane) > 20.);
+            assert!(clearance(low[free], plane).abs() < 1.);
         }
     }
 }

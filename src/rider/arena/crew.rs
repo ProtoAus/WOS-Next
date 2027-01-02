@@ -114,9 +114,18 @@ impl Member {
         self.terrain.planted()
     }
     /// The stance of every other surfer: stride, carve, hand on the bank. No
-    /// more often than they are solved, whatever the frame rate.
-    pub fn stand(&mut self, r: &Rider, t: f32, pitch: f32, map: Option<&Hulls>) -> rig::Pose {
-        if self.posed != 0. && (0.0..1. / 144.).contains(&(t - self.posed)) {
+    /// more often than they are solved, whatever the frame rate; but the one
+    /// the camera follows in every picture, or its feet slip under it.
+    pub fn stand(
+        &mut self,
+        r: &Rider,
+        t: f32,
+        pitch: f32,
+        map: Option<&Hulls>,
+        own: Option<Own>,
+    ) -> rig::Pose {
+        let since = t - self.posed;
+        if own.is_none() && self.posed != 0. && (0.0..1. / 144.).contains(&since) {
             return self.legs;
         }
         self.posed = t;
@@ -128,11 +137,12 @@ impl Member {
                 feet: r.pos,
                 yaw: r.yaw.to_radians().sin_cos(),
                 velocity: r.vel,
-                strafe: None,
                 carry: false,
                 ducked: r.duck,
-                grounded: r.ground.then_some(true),
-                bank: None,
+                footing: own.and_then(|o| o.footing).unwrap_or(terrain::Footing {
+                    grounded: r.ground.then_some(true),
+                    ..Default::default()
+                }),
             },
             t,
             map,

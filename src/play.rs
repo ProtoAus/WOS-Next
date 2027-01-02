@@ -1271,10 +1271,13 @@ impl Game {
             scale(self.player.pos, alpha),
         )
     }
+    pub(crate) fn eye_height(&self, alpha: f32) -> f32 {
+        self.prev.eye + (self.player.eye - self.prev.eye) * alpha
+    }
     pub fn view(&self, c: &Console, alpha: f32, t: f32) -> View {
         let p = self.player;
         let mut eye = self.feet(alpha);
-        eye[2] += self.prev.eye + (p.eye - self.prev.eye) * alpha;
+        eye[2] += self.eye_height(alpha);
         let own = watch::Camera {
             eye,
             pitch: p.pitch,

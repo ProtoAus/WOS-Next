@@ -206,28 +206,32 @@ fn one_movement_per_tick_bounded_carry_and_duplicate_edges() {
         ..Input::default()
     };
     g.seats[0].inputs = vec![
-        Input {
-            seq: 6,
-            round: 0,
-            ..cmd
-        },
+        cmd,
+        cmd,
         Input {
             seq: 4,
             press: 0,
             ..cmd
         },
-        cmd,
-        cmd,
+        Input {
+            seq: 6,
+            round: 0,
+            ..cmd
+        },
     ];
+    // Two of them came together: one step each, in order.
     g.advance(1);
     assert_eq!(g.w.steps, 4);
-    assert_eq!(g.m.s.riders[0].ack, 4);
+    assert_eq!(g.m.s.riders[0].ack, 3);
     assert_eq!(g.m.s.riders[0].swing_ms, g.m.s.now_ms);
-    g.advance(46);
+    g.advance(1);
+    assert_eq!(g.w.steps, 6);
+    assert_eq!(g.m.s.riders[0].ack, 4);
+    g.advance(45);
     g.seats[0].inputs.push(cmd);
     g.advance(1);
     assert_eq!(g.m.s.riders[0].swing_ms, 0);
-    assert_eq!(g.w.moves.iter().filter(|(_, c)| c.forward != 0.).count(), 7);
+    assert_eq!(g.w.moves.iter().filter(|(_, c)| c.forward != 0.).count(), 8);
 }
 
 #[test]
@@ -705,8 +709,11 @@ fn duplicate_seats_and_duplicate_commands_never_buy_an_extra_step() {
     g.seats.push(g.seats[0].clone());
     g.advance(1);
     assert_eq!(g.w.steps - steps, 2);
-    assert_eq!(g.m.s.riders[0].ack, swing.seq);
+    assert_eq!(g.m.s.riders[0].ack, toss.seq);
     assert_eq!(g.m.s.riders[0].balls, 4);
+    g.advance(1);
+    assert_eq!(g.w.steps - steps, 4);
+    assert_eq!(g.m.s.riders[0].ack, swing.seq);
     g.advance(12);
     assert_eq!(g.m.s.objects.iter().filter(|o| o.hot).count(), 1);
 }

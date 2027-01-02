@@ -151,16 +151,21 @@ fn sample_ground(surf: &Hulls, pose: &Pose, root: V, s: f32, c: f32) -> [Option<
 
 /// The local mover knows the exact bank and airborne bit. Room riders
 /// infer both from their interpolated position and our map queries.
+#[derive(Clone, Copy, Default)]
+pub struct Footing {
+    /// Right-positive local command. Ghosts have travel, not key data.
+    pub strafe: Option<f32>,
+    pub grounded: Option<bool>,
+    /// In the look frame, from the feet.
+    pub bank: Option<Plane>,
+}
 pub(super) struct Step {
     pub feet: V,
     pub yaw: (f32, f32),
     pub velocity: V,
-    /// Right-positive local command. Ghosts have travel, not key data.
-    pub strafe: Option<f32>,
     pub carry: bool,
     pub ducked: bool,
-    pub grounded: Option<bool>,
-    pub bank: Option<Plane>,
+    pub footing: Footing,
 }
 impl Tracker {
     /// The hand that leans on a bank: 1 the left one, -1 the right one.
@@ -188,9 +193,10 @@ impl Tracker {
         self.last = Some(t);
         let (s, c) = step.yaw;
         let feet = step.feet;
+        let footing = step.footing;
         let [x, y, vz] = step.velocity;
         let speed = x * x + y * y;
-        let ground = step.grounded.unwrap_or_else(|| {
+        let ground = footing.grounded.unwrap_or_else(|| {
             if first || surf.is_none() {
                 speed < 345. * 345. && vz.abs() < 105.
             } else {
@@ -201,12 +207,12 @@ impl Tracker {
             pose,
             feet,
             s.atan2(c).to_degrees(),
-            ground && step.bank.is_none(),
+            ground && footing.bank.is_none(),
             t,
             step.carry,
         );
         let moved = add(feet, scale(self.last_root, -1.));
-        if step.bank.is_some() || step.grounded == Some(false) {
+        if footing.bank.is_some() || footing.grounded == Some(false) {
             self.next = t;
             self.planes = [None; 2];
         } else if first
@@ -233,7 +239,7 @@ impl Tracker {
                 normal: local(p.normal),
             })
         });
-        if let Some(bank) = step.bank {
+        if let Some(bank) = footing.bank {
             samples = [Some(bank); 2];
             // A local plane is exact and already in the current look frame.
             // Smoothing it against last frame's yaw can push the free leg
@@ -252,8 +258,8 @@ impl Tracker {
             // speed; ascending along it is not a jump.
             supported |= dot(local(step.velocity), p.normal) < 140.;
         }
-        if step.grounded.is_some() || surf.is_none() {
-            supported = ground || step.bank.is_some();
+        if footing.grounded.is_some() || surf.is_none() {
+            supported = ground || footing.bank.is_some();
         }
         self.state.carry = step.carry;
         let goal = if step.ducked { 0. } else { 1. };
@@ -270,7 +276,8 @@ impl Tracker {
             [
                 c * y - s * x,
                 vz,
-                step.strafe
+                footing
+                    .strafe
                     .unwrap_or_else(|| (s * x - c * y) / speed.sqrt().max(160.)),
             ],
             if first { 0. } else { dt },
@@ -467,11 +474,13 @@ mod tests {
                     feet: [0.; 3],
                     yaw: (0., 1.),
                     velocity: [450., 0., 0.],
-                    strafe: None,
                     carry: false,
                     ducked: i >= 80,
-                    grounded: Some(false),
-                    bank: (i > 0).then_some(face),
+                    footing: Footing {
+                        strafe: None,
+                        grounded: Some(false),
+                        bank: (i > 0).then_some(face),
+                    },
                 },
                 i as f32 / 120.,
                 None,
@@ -523,11 +532,13 @@ mod tests {
                             feet: [0.; 3],
                             yaw: (s, c),
                             velocity: [450., 0., 0.],
-                            strafe: None,
                             carry: false,
                             ducked,
-                            grounded: Some(false),
-                            bank: Some(face),
+                            footing: Footing {
+                                strafe: None,
+                                grounded: Some(false),
+                                bank: Some(face),
+                            },
                         },
                         t,
                         None,
@@ -597,11 +608,13 @@ mod tests {
                     feet: [i as f32 * 2., 0., 50.],
                     yaw: (0., 1.),
                     velocity: [240., 0., 0.],
-                    strafe: Some(side),
                     carry: false,
                     ducked: false,
-                    grounded: Some(false),
-                    bank: None,
+                    footing: Footing {
+                        strafe: Some(side),
+                        grounded: Some(false),
+                        bank: None,
+                    },
                 },
                 i as f32 / 120.,
                 None,

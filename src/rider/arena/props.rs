@@ -15,6 +15,24 @@ fn square(g: &rig::Glove) -> (V, V) {
     let axis = unit(g.along);
     (axis, unit(along(g.back, axis, -dot(axis, g.back))))
 }
+/// Which way the palm of an open hand faces. The thumb line decides it: with
+/// the thumb on the wrong side this is the back of the other hand.
+fn facing_out(g: &rig::Glove, side: f32) -> V {
+    let (thumb, back) = square(g);
+    scale(cross(thumb, back), side)
+}
+/// The middle of a ball of radius `r` that lies in this hand.
+pub(super) fn seat(g: &rig::Glove, side: f32, size: f32, r: f32) -> V {
+    along(g.palm, facing_out(g, side), r + 1.1 * size)
+}
+/// An open hand with its palm towards `up` and its fingers towards `out`.
+pub(super) fn open(palm: V, out: V, up: V, side: f32) -> rig::Glove {
+    rig::Glove {
+        palm,
+        along: scale(cross(up, out), side),
+        back: scale(out, -1.),
+    }
+}
 
 impl Art<'_> {
     /// `size` of the whole thing: one in the world, less in your own hands.
@@ -228,57 +246,86 @@ impl Art<'_> {
         self.taper(wrist, end, [1.9, 2.3], [PALM; 2], Finish::Paint);
         self.knuckle(wrist, 1.9, PALM);
     }
-    /// An open hand under a ball of radius `r`, its middle `up` over the palm.
-    pub(super) fn cup(&mut self, g: &rig::Glove, side: f32, size: f32, up: f32, r: f32) {
-        let (axis, back) = square(g);
-        let palm = scale(cross(axis, back), side);
-        let palm = if palm[2] < 0. { scale(palm, -1.) } else { palm };
-        let at = |out: f32, over: f32, h: f32| {
-            let p = along(g.palm, back, -out * size);
-            along(along(p, palm, h * size), axis, over * size)
-        };
-        // Round the ball: degrees from straight down, out along `way`.
-        let (middle, r) = (along(g.palm, palm, up), r + 0.85 * size);
-        let round = |deg: f32, turn: f32| {
-            let (s, c) = deg.to_radians().sin_cos();
+    /// A hand closed round a ball of radius `r` that lies in it: the palm
+    /// under it, four fingers up its far side and over the middle, the thumb
+    /// up the other. side: as in `fist`; grip: 1 tight, less to show more of
+    /// the ball.
+    pub(super) fn cup(&mut self, g: &rig::Glove, side: f32, size: f32, r: f32, grip: f32) {
+        let (thumb, back) = square(g);
+        let out = scale(back, -1.);
+        let (palm, middle) = (seat(g, side, size, 0.), seat(g, side, size, r));
+        let up = facing_out(g, side);
+        // On the ball: degrees up from the palm, on the side `turn` degrees
+        // from the fingers towards the thumb.
+        let round = |deg: f32, turn: f32, thick: f32| {
+            let (s, c) = (grip * deg).to_radians().sin_cos();
             let (y, x) = turn.to_radians().sin_cos();
-            let way = add(scale(back, -x), scale(axis, y));
-            along(along(middle, palm, -c * r), way, s * r)
+            let way = along(scale(out, x), thumb, y);
+            let r = r + 0.92 * thick * size;
+            along(along(middle, up, -c * r), way, s * r)
         };
         let wide = self.girth;
         self.girth = size;
         let wrist = along(g.palm, back, 4.4 * size);
         self.cuff(wrist, back, size);
-        let (a, b) = (at(-1.2, -1.2, -0.3), at(-1.2, 1.3, -0.3));
-        self.taper(a, b, [1.5, 1.6], [PALM; 2], Finish::Paint);
-        self.knuckle(a, 1.5, PALM);
-        self.knuckle(b, 1.6, PALM);
+        let deep = along(palm, up, -1.3 * size);
+        for (over, fat) in [(-1.5, 1.35), (0., 1.5), (1.4, 1.45)] {
+            let heel = along(along(deep, back, 2.4 * size), thumb, 0.8 * over * size);
+            let ridge = along(along(deep, back, -0.9 * size), thumb, over * size);
+            self.taper(heel, ridge, [fat, 1.3], [PALM; 2], Finish::Paint);
+            self.knuckle(heel, fat, PALM);
+        }
         for i in 0..4 {
-            let over = -2.5 + 1.66 * i as f32;
-            let k = 0.86 + 0.05 * i as f32;
-            let turn = -42. + 24. * i as f32;
-            let chain = [at(1.3, over, -0.25), round(48., turn), round(86., turn)];
-            let root = along(wrist, axis, 0.45 * over * size);
-            self.taper(root, chain[0], [1.25, 1.1 * k], [STEEL; 2], Finish::Paint);
-            self.knuckle(chain[0], 1.14 * k, STEEL);
-            self.taper(chain[0], chain[1], [1.02 * k, k], [GLOVE; 2], Finish::Paint);
-            self.knuckle(chain[1], 1.01 * k, GLOVE);
+            // From the little finger to the first one, next to the thumb.
+            let at = i as f32 - 1.5;
+            let k = [0.88, 0.97, 1., 0.95][i];
+            let (turn, reach) = (4. + 27. * at, [0.86, 0.97, 1., 0.95][i]);
+            let knuckle = along(
+                along(along(deep, out, 1.5 * size), thumb, 1.7 * at * size),
+                up,
+                -0.1,
+            );
+            let chain = [
+                knuckle,
+                round(50. * reach, turn, 1.08 * k),
+                round(88. * reach, turn, k),
+                round(119. * reach, turn, 0.9 * k),
+            ];
+            let root = along(along(wrist, thumb, 0.8 * at * size), up, -0.5 * size);
+            self.taper(root, knuckle, [1.15, 1.14 * k], [STEEL; 2], Finish::Paint);
+            self.knuckle(knuckle, 1.2 * k, STEEL);
+            for n in 0..3 {
+                let fat = [1.12, 1.06, 0.98, 0.86].map(|f| f * k);
+                self.taper(
+                    chain[n],
+                    chain[n + 1],
+                    [fat[n], fat[n + 1]],
+                    [GLOVE; 2],
+                    Finish::Paint,
+                );
+                self.knuckle(chain[n + 1], fat[n + 1] * 1.01, GLOVE);
+            }
+        }
+        let base = along(along(deep, back, 1.9 * size), thumb, 2.1 * size);
+        let chain = [
+            base,
+            round(52., 118., 1.15),
+            round(86., 108., 1.05),
+            round(112., 98., 0.95),
+        ];
+        self.taper(wrist, base, [1.3, 1.35], [STEEL; 2], Finish::Paint);
+        self.knuckle(base, 1.37, STEEL);
+        for n in 0..3 {
+            let fat = [1.3, 1.16, 1.08, 0.94];
             self.taper(
-                chain[1],
-                chain[2],
-                [0.98 * k, 0.84 * k],
+                chain[n],
+                chain[n + 1],
+                [fat[n], fat[n + 1]],
                 [GLOVE; 2],
                 Finish::Paint,
             );
-            self.knuckle(chain[2], 0.85 * k, GLOVE);
+            self.knuckle(chain[n + 1], fat[n + 1] * 1.01, GLOVE);
         }
-        let chain = [at(-1.6, 2.4, 0.), round(58., 104.), round(92., 96.)];
-        self.taper(wrist, chain[0], [1.3, 1.25], [STEEL; 2], Finish::Paint);
-        self.knuckle(chain[0], 1.27, STEEL);
-        self.taper(chain[0], chain[1], [1.2, 1.05], [GLOVE; 2], Finish::Paint);
-        self.knuckle(chain[1], 1.06, GLOVE);
-        self.taper(chain[1], chain[2], [1.04, 0.9], [GLOVE; 2], Finish::Paint);
-        self.knuckle(chain[2], 0.91, GLOVE);
         self.girth = wide;
     }
     pub(super) fn ball(&mut self, p: V, fire: bool, spin: f32, size: f32) {

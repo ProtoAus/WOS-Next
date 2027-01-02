@@ -32,6 +32,16 @@ fn course(tris: &[Tri], extra: &[BoxSpec]) -> Surf {
     }
 }
 
+#[cfg(feature = "rooms")]
+#[test]
+fn a_match_answer_does_not_move_the_picture() {
+    use crate::play::{Game, Spawn};
+    let map = course(&[], &[]);
+    let mut g = Game::spawn(Spawn::local(map.spawn));
+    g.begin_surf(Box::new(map));
+    crate::combat::answers_do_not_move_the_picture(&mut g);
+}
+
 #[test]
 fn local_guides_replay_main_stage_bonus_and_free_play() {
     use crate::{

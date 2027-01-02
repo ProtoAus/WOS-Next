@@ -248,6 +248,14 @@ impl Camera {
     }
 }
 
+/// The body the camera follows: how solid it is this close, and what its own
+/// mover knows of the ground. Everybody else's feet are worked out.
+#[derive(Clone, Copy)]
+pub struct Own {
+    pub id: u32,
+    pub fade: f32,
+    pub footing: Option<super::terrain::Footing>,
+}
 /// One picture of a match.
 #[derive(Default)]
 pub struct Stage {
@@ -256,8 +264,10 @@ pub struct Stage {
     pub me: u32,
     pub bodies: Vec<Body>,
     pub flash: f32,
-    /// Yourself from behind, and how solid.
-    pub own: Option<(u32, f32)>,
+    /// Yourself from behind.
+    pub own: Option<Own>,
+    /// Seconds, for whatever only has to keep moving.
+    pub time: f32,
 }
 
 /// Append to the ordinary rider batch, after its per-frame clear.
@@ -265,7 +275,7 @@ pub fn draw(batch: &mut Batch, stage: &Stage, crew: &mut Crew, view: &View, map:
     let snapshot = &stage.snapshot;
     let camera = Camera::new(view);
     let me = match stage.own {
-        Some((id, _)) if id == stage.me => 0,
+        Some(own) if own.id == stage.me => 0,
         _ => stage.me,
     };
     let first_person = me != 0 && snapshot.rider(me).is_some_and(|r| r.alive);
@@ -277,7 +287,7 @@ pub fn draw(batch: &mut Batch, stage: &Stage, crew: &mut Crew, view: &View, map:
         map,
         local: false,
         particles: view.particles,
-        time: snapshot.now_ms as f32 * 0.001,
+        time: stage.time,
         flash: stage.flash,
         girth: 1.,
         alpha: 1.,
@@ -307,10 +317,11 @@ pub fn draw(batch: &mut Batch, stage: &Stage, crew: &mut Crew, view: &View, map:
         }
         let reach = swing::reach(r.weapon) + 44.;
         if let Some(d) = camera.distance(along(r.pos, Z, 36.), reach) {
-            let fade = stage.own.filter(|o| o.0 == r.id).map_or(1., |o| o.1);
+            let own = stage.own.filter(|o| o.id == r.id);
+            let fade = own.map_or(1., |o| o.fade);
             let mut m = art.crew.take(r);
             art.alpha = fade;
-            art.rider(r, snapshot, &mut m, d, fade);
+            art.rider(r, snapshot, &mut m, d, own);
             art.alpha = 1.;
             art.crew.keep(r, m);
         }

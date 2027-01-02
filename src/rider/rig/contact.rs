@@ -112,6 +112,7 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
     // Cross through a square stance on a head-on cut, not a left/right switch.
     let lateral = -0.5 * feet.iter().flatten().map(|(n, _)| n[1]).sum::<f32>();
     let side = (lateral / BRACE_SIDE).clamp(-1., 1.);
+    let mut free_leg = [0.; 2];
     let uphill_side = c
         .brace
         .unwrap_or(side * side.abs() * (3. - 2. * side.abs()));
@@ -134,18 +135,25 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
             let ramp = Joint::new(tilt, add(scale(n, d), scale(uphill, 8. + 8. * c.upright)));
             let mut pos = add(flat.pos(), scale(Z, walk * dz));
             if edge > 0. {
-                // Only ducking lowers the free boot into a three-point
-                // brace. On side swaps the glove releases before transfer.
+                // Ducked, both boots and the glove are on the face. Standing,
+                // the other leg is off it, and by so much that nobody takes
+                // it for a third foot down. On side swaps the glove releases
+                // before transfer.
                 let free = (-side * uphill_side).max(0.);
+                let off = c.upright * free;
                 let stance = [
                     -(11. - 4. * c.upright) * side * uphill_side,
                     side * (8. - c.upright + 2. * free),
-                    4. + 11. * c.upright * free,
+                    4.,
                 ];
+                let kick = [-8., 19. * side, 27.];
+                let stance = add(stance, scale(sub(kick, stance), off));
                 let slide = sub(ramp.transform(stance), flat.pos());
                 pos = add(pos, scale(slide, edge));
                 let yaw = turn(Z, 0.24 * side + 0.3 * uphill_side);
-                boot.q = towards(flat.q, yaw, edge);
+                let toe = product(turn(X, 0.5 * side * off), turn(Y, 0.5 * off));
+                boot.q = towards(flat.q, product(toe, yaw), edge);
+                free_leg[usize::from(side < 0.)] = off * edge;
                 let lift = sole(*boot) - ((1. - edge) * sole(flat) + 4. * edge);
                 pos = add(pos, scale(n, lift));
             }
@@ -195,7 +203,7 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
         towards(p[0].q, turn(Z, 0.32 * uphill_side), weight),
         add(p[0].pos(), scale(sub(seat, p[0].pos()), weight)),
     );
-    legs(p, weight);
+    stand(p, weight, free_leg);
     for j in &mut p[..7] {
         *j = frame.concat(*j);
     }
@@ -241,6 +249,10 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
 }
 
 pub(super) fn legs(p: &mut Pose, weight: f32) {
+    stand(p, weight, [0.; 2]);
+}
+/// `free`: a leg that carries nothing may be lifted as high as the hip.
+fn stand(p: &mut Pose, weight: f32, free: [f32; 2]) {
     // Intersect both legs' vertical reach intervals before compromising
     // either plant. Keep ankles below their hips so the knee pole is defined.
     // Ease off full extension as the knees take the load.
@@ -250,7 +262,7 @@ pub(super) fn legs(p: &mut Pose, weight: f32) {
     for (i, side) in [(1, 1.), (4, -1.)] {
         attach(p, i, 0, [0., 5. * side, -1.]);
         let [x, y, z] = sub(p[i + 2].pos(), p[i].pos());
-        lower = lower.max(z + 5.);
+        lower = lower.max(z + 5. - 40. * free[i / 4]);
         upper = upper.min(z + (max_reach * max_reach - x * x - y * y).max(0.).sqrt());
     }
     let dz = 0f32.min(upper).max(lower).min(12.);
@@ -259,7 +271,7 @@ pub(super) fn legs(p: &mut Pose, weight: f32) {
         p[i].p[2] += dz;
         // An impossible step or ledge releases the lower boot, never a link.
         let mut delta = sub(p[i + 2].pos(), p[i].pos());
-        delta[2] = delta[2].min(-5.);
+        delta[2] = delta[2].min(40. * free[i / 4] - 5.);
         let reach = dot(delta, delta).sqrt().max(max_reach);
         let pos = add(p[i].pos(), scale(delta, max_reach / reach));
         p[i + 2] = Joint::new(p[i + 2].q, pos);

@@ -402,12 +402,14 @@ impl Scene {
     pub(crate) fn arena(
         &mut self,
         snapshot: &surf_rooms::arena::Snapshot,
+        time: f32,
         me: u32,
         fallen: &[crate::combat::Body],
         flash: f32,
     ) {
         let (stage, _) = self.trails.arena.get_or_insert_with(Default::default);
         stage.snapshot.clone_from(snapshot);
+        stage.time = time;
         stage.me = me;
         stage.own = None;
         stage.flash = flash;
@@ -468,7 +470,7 @@ impl Scene {
         if let Some((stage, _)) = &mut self.trails.arena
             && stage.me != 0
         {
-            stage.own = rider.map(|r| (stage.me, r.opacity()));
+            stage.own = rider.map(|r| r.own(stage.me));
             self.trails.local = None;
             return;
         }

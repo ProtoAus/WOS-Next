@@ -137,7 +137,7 @@ impl Surf {
             logic: self.logic.state.clone(),
         })
     }
-    #[cfg(feature = "checker")]
+    #[cfg(any(feature = "checker", all(test, feature = "rooms")))]
     pub(crate) fn arena_read(&self) -> [f32; 14] {
         self.body.arena_read()
     }

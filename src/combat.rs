@@ -25,6 +25,7 @@ mod camera;
 mod fall;
 mod flight;
 mod sound;
+mod steady;
 use camera::{Boom, FALL, Replay, Shot, Stage};
 pub(crate) use fall::{Body, HIPS};
 
@@ -156,9 +157,9 @@ fn bend(a: f32, b: f32, f: f32) -> f32 {
 }
 /// Move the poses of one received frame towards the next. States, stock and
 /// times stay those of the older frame.
-fn between(s: &mut Snapshot, next: &Snapshot, at: u32) {
+fn between(s: &mut Snapshot, next: &Snapshot, at: f64) {
     let span = next.now_ms.saturating_sub(s.now_ms);
-    let f = at.saturating_sub(s.now_ms) as f32 / span.max(1) as f32;
+    let f = (at - f64::from(s.now_ms)).max(0.) as f32 / span.max(1) as f32;
     if span == 0 || span > 250 || f > 1. {
         return;
     }
@@ -184,11 +185,14 @@ fn between(s: &mut Snapshot, next: &Snapshot, at: u32) {
             o.vel = mix(o.vel, n.vel);
         }
     }
-    s.now_ms = at;
+    s.now_ms = at as u32;
 }
 /// The frame at a past moment, and the one after it.
-fn recorded(history: &VecDeque<Snapshot>, at: u32) -> Option<(&Snapshot, Option<&Snapshot>)> {
-    let i = history.partition_point(|s| s.now_ms <= at).max(1) - 1;
+fn recorded(history: &VecDeque<Snapshot>, at: f64) -> Option<(&Snapshot, Option<&Snapshot>)> {
+    let i = history
+        .partition_point(|s| f64::from(s.now_ms) <= at)
+        .max(1)
+        - 1;
     Some((history.get(i)?, history.get(i + 1)))
 }
 
@@ -224,7 +228,10 @@ pub struct Session {
     camera: Shot,
     follow: usize,
     rendered: Snapshot,
+    /// What the picture shows, and the same in whole milliseconds.
+    pace: steady::Pace,
     clock: u32,
+    drift: steady::Drift,
     smoothing: V,
     live: bool,
     beat: sound::Beat,
@@ -258,7 +265,9 @@ impl Session {
                 mode,
                 ..Default::default()
             },
+            pace: steady::Pace::default(),
             clock: 0,
+            drift: steady::Drift::default(),
             smoothing: [0.; 3],
             live: false,
             beat: sound::Beat::default(),
@@ -395,7 +404,7 @@ impl Session {
     }
     fn reconcile(&mut self, g: &mut Game, r: Rider, reset: bool) {
         let Some(world) = &mut g.surf else { return };
-        let old = g.player;
+        let (old, before, bank) = (g.player, g.prev, world.ramp_normal);
         let mut p = pose(r);
         // An ACK can skip commands under loss. Restore actual server crouch,
         // landing and grip state, never a guessed local checkpoint.
@@ -434,6 +443,17 @@ impl Session {
             let delta = sub(old.pos, p.pos);
             if length(delta) < 40. && length(delta) > 0.2 {
                 self.smoothing = add(self.smoothing, delta);
+            }
+            // The answer to the very last command: nothing is replayed, but
+            // the picture is still on its way from the step before it.
+            if self.pending.is_empty() && length(delta) < 40. {
+                p.boarding = old.boarding;
+                world.ramp_normal = bank;
+                prev = Player {
+                    pos: sub(before.pos, delta),
+                    eye: before.eye,
+                    ..p
+                };
             }
             if length(delta) >= 40. || length(self.smoothing) > 48. {
                 self.smoothing = [0.; 3]
@@ -486,6 +506,8 @@ impl Session {
             self.history.clear();
             self.replay = None;
             self.clock = s.now_ms;
+            self.pace = steady::Pace::start(s.now_ms);
+            self.drift.clear();
             self.follow = 0;
             c.release();
             g.gamepad.release();
@@ -555,20 +577,19 @@ impl Session {
         mut audio: Option<&mut Audio>,
     ) {
         if !self.live {
-            scene.arena(&Snapshot::default(), 0, &[], 0.);
+            scene.arena(&Snapshot::default(), 0., 0, &[], 0.);
             return;
         }
-        let elapsed = now
-            .saturating_duration_since(self.received)
-            .as_millis()
-            .min(75) as u32;
-        let clock = (self.latest.now_ms + elapsed).max(self.clock);
-        let delta = clock.saturating_sub(self.clock);
+        let delta = self.pace.step(now, self.latest.now_ms, self.received) as f32;
+        // States and their times are never older than the frame they are from.
+        let clock = (self.pace.at as u32)
+            .max(self.latest.now_ms)
+            .max(self.clock);
         self.clock = clock;
         let r = *self.latest.rider(self.id).unwrap();
         let map = g.scenery();
         let me = self.id;
-        let mut at = clock;
+        let mut at = self.pace.at;
         // Your own knockout is over once you stand again. Others' replays
         // belong to the end of the round.
         let mut replay = self.replay.take().filter(|p| {
@@ -580,16 +601,17 @@ impl Session {
         });
         let stage = replay.as_ref().map_or(Stage::Over, |p| p.stage(now));
         let past = match stage {
-            Stage::Eyes(t) | Stage::Outside(t) => Some(t),
+            Stage::Eyes(t) | Stage::Outside(t) => Some(f64::from(t)),
             Stage::Over => {
                 replay = None;
                 None
             }
             Stage::Live(_) => None,
         };
-        let past = past.or((!r.alive).then(|| clock.saturating_sub(BEHIND)));
+        let past = past.or((!r.alive).then(|| (self.pace.at - f64::from(BEHIND)).max(0.)));
         if let Some((frame, next)) = past.and_then(|at| recorded(&self.history, at)) {
-            at = past.unwrap_or(clock);
+            at = past.unwrap_or(at);
+            self.drift.clear();
             self.rendered.clone_from(frame);
             if let Some(next) = next {
                 between(&mut self.rendered, next, at);
@@ -601,7 +623,7 @@ impl Session {
                 && let span = self.latest.now_ms.saturating_sub(old.now_ms)
                 && (1..=90).contains(&span)
             {
-                let f = (at.saturating_sub(self.latest.now_ms) as f32 / span as f32).min(1.);
+                let f = ((at - f64::from(self.latest.now_ms)) as f32 / span as f32).clamp(0., 1.);
                 for p in self.rendered.riders.iter_mut().filter(|p| p.alive) {
                     if let Some(o) = old.rider(p.id).filter(|o| o.life == p.life) {
                         p.pitch = bend(o.pitch, p.pitch, f);
@@ -611,9 +633,10 @@ impl Session {
             }
         }
         let s = &mut self.rendered;
-        let dt = (at.saturating_sub(s.now_ms).min(60) as f32) * 0.001;
-        s.now_ms = at;
-        if dt > 0. {
+        let lead = at - f64::from(s.now_ms);
+        let dt = lead.clamp(-30., 60.) as f32 * 0.001;
+        s.now_ms = s.now_ms.max(at as u32);
+        if dt != 0. {
             for other in s.riders.iter_mut().filter(|p| p.alive) {
                 other.pos = add(other.pos, scale(other.vel, dt));
             }
@@ -626,9 +649,13 @@ impl Session {
                 }
             }
         }
+        if past.is_none() {
+            self.drift.ease(s, self.latest.now_ms, delta);
+        }
         self.knocked(g);
         let s = &self.rendered;
-        let step = delta as f32 * 0.001;
+        let now_ms = s.now_ms;
+        let step = delta * 0.001;
         self.picture = Picture::Own;
         // Whose eyes the picture is from; 0 from outside.
         let mut eyes = self.id;
@@ -641,7 +668,7 @@ impl Session {
                 let avoid = if p.victim == self.id { 0 } else { self.id };
                 p.eyes(map, s, avoid, step).unwrap_or((p.last, 0))
             } else {
-                (p.outside(map, at, body), 0)
+                (p.outside(map, now_ms, body), 0)
             };
             shot.apply(view);
             eyes = who;
@@ -666,7 +693,7 @@ impl Session {
             eyes = 0;
             if let Some(p) = seen {
                 let shot = Shot::of(p);
-                let left = p.dizzy_until.saturating_sub(at);
+                let left = p.dizzy_until.saturating_sub(now_ms);
                 let outside = self.boom.place(map, p.id, shot, left, step);
                 outside.unwrap_or(shot).apply(view);
                 eyes = if outside.is_some() { 0 } else { p.id };
@@ -675,11 +702,11 @@ impl Session {
                 self.camera.apply(view);
             }
         } else {
-            self.smoothing = scale(self.smoothing, (-0.024 * delta as f32).exp());
+            self.smoothing = scale(self.smoothing, (-0.024 * delta).exp());
             let end = add(view.eye, self.smoothing);
-            if map.is_none_or(|m| m.visual_contact(view.eye, end).is_none()) {
-                view.eye = end;
-            }
+            let clear = map.is_none_or(|m| m.visual_contact(view.eye, end).is_none());
+            let shift = if clear { self.smoothing } else { [0.; 3] };
+            view.eye = add(view.eye, shift);
             let mut local = self.local(r, clock);
             // Cover the interval between a physical press and its next 15 ms command.
             if playing(&self.latest) && !c.captured() {
@@ -690,9 +717,14 @@ impl Session {
             local.eye = g.player.eye;
             local.yaw = view.yaw;
             local.pitch = view.pitch;
+            local.duck = g.player.ducked != 0;
+            local.ground = g.player.grounded != 0;
             let s = &mut self.rendered;
             if let Some(p) = s.riders.iter_mut().find(|p| p.id == self.id) {
-                *p = local;
+                // Seen from behind, the body moves as the camera does: between
+                // two steps, not from one to the next.
+                let pos = add(g.feet(g.render_alpha), shift);
+                *p = Rider { pos, ..local };
             }
             if local.toss_ms != 0
                 && !s
@@ -730,7 +762,7 @@ impl Session {
                 eyes = 0;
             }
             if left > 0 {
-                let t = clock as f32 * 0.001;
+                let t = steady::Pace::seconds(self.pace.at);
                 let fade = (left.min(3000 - left.min(3000)) as f32 / 250.).min(1.);
                 let k = fade * (1. - 0.55 * self.boom.out);
                 view.pitch += 4. * (1.7 * t).sin() * k;
@@ -738,6 +770,7 @@ impl Session {
                 view.roll += 10. * (2.3 * t).sin() * k;
             }
         }
+        let time = steady::Pace::seconds(at);
         self.replay = replay;
         self.camera = Shot::from(view);
         if let Some(beep) = self.beat.step(&self.rendered, me, &self.camera)
@@ -748,7 +781,7 @@ impl Session {
         self.shake(view);
         self.outside = eyes != self.id;
         let flash = self.beat.flash(self.rendered.now_ms);
-        scene.arena(&self.rendered, eyes, &self.bodies, flash);
+        scene.arena(&self.rendered, time, eyes, &self.bodies, flash);
     }
     /// The last picture was from your own eyes, not a replay's or another's.
     pub fn own_eyes(&self) -> bool {
@@ -834,6 +867,53 @@ pub fn threat(s: &Snapshot, id: u32) -> Option<(f32, Object)> {
     Some(((d - 24.).max(0.) / closing.max(1.), o))
 }
 
+/// Running over a flat floor. An answer from the match that agrees must not
+/// move what is drawn between two steps, whatever it has answered so far.
+#[cfg(test)]
+pub(crate) fn answers_do_not_move_the_picture(g: &mut Game) {
+    let mut session = Session::new(Mode::Battle);
+    let mut sent = VecDeque::new();
+    for seq in 1..=80 {
+        let input = Input {
+            seq,
+            forward: 450.,
+            side: if seq > 40 { 450. } else { 0. },
+            ..Input::default()
+        };
+        g.prev = g.player;
+        let world = g.surf.as_mut().unwrap();
+        world.step(&mut g.player, movement(input, false, false), None);
+        let p = g.player;
+        sent.push_back(Rider {
+            id: 1,
+            alive: true,
+            ack: seq,
+            pos: p.pos,
+            vel: p.vel,
+            eye: p.eye,
+            ground: p.grounded != 0,
+            duck: p.ducked != 0,
+            carry: world.arena_read(),
+            ..Rider::default()
+        });
+        session.pending.push_back(input);
+        // None, one or two commands are still on their way.
+        let late = seq as usize % 3;
+        if sent.len() <= late {
+            continue;
+        }
+        let r = sent[sent.len() - 1 - late];
+        let shown = [0., 0.4, 1.].map(|f| g.feet(f));
+        session.reconcile(g, r, false);
+        for (f, old) in [0., 0.4, 1.].into_iter().zip(shown) {
+            let off = length(sub(g.feet(f), old));
+            assert!(off < 0.05, "{seq} late {late} at {f}: {off}");
+        }
+        assert!(seq < 10 || length(sub(g.player.pos, g.prev.pos)) > 2.);
+        assert_eq!(session.smoothing, [0.; 3]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -890,23 +970,23 @@ mod tests {
             ..Default::default()
         };
         let history: VecDeque<_> = [frame(100, 0., 350., 0), frame(130, 30., 10., 128)].into();
-        let (a, b) = recorded(&history, 115).unwrap();
+        let (a, b) = recorded(&history, 115.).unwrap();
         let mut s = a.clone();
-        between(&mut s, b.unwrap(), 115);
+        between(&mut s, b.unwrap(), 115.);
         assert_eq!((s.now_ms, s.riders[0].swing_ms), (115, 0));
         assert!((s.riders[0].pos[0] - 15.).abs() < 0.001);
         // The short way round, never through the back of the head.
         assert!((s.riders[0].yaw - 360.).abs() < 0.001);
         // Before the first frame and after the last one, show what there is.
-        assert_eq!(recorded(&history, 5).unwrap().0.now_ms, 100);
-        let (last, next) = recorded(&history, 900).unwrap();
+        assert_eq!(recorded(&history, 5.).unwrap().0.now_ms, 100);
+        let (last, next) = recorded(&history, 900.).unwrap();
         assert!(last.now_ms == 130 && next.is_none());
-        assert!(recorded(&VecDeque::new(), 5).is_none());
+        assert!(recorded(&VecDeque::new(), 5.).is_none());
         // A respawn is a cut.
         let mut far = frame(130, 30., 10., 0);
         far.riders[0].life = 4;
         let mut s = history[0].clone();
-        between(&mut s, &far, 115);
+        between(&mut s, &far, 115.);
         assert_eq!(s.riders[0].pos, [0.; 3]);
     }
 }

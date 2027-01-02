@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! What a match sounds like. Two snapshots in, the sounds between them out:
 //! the loudness, the pitch and the distances are those of the old game. A hit
-//! close by is a crack; the further off, the more of it is bass and echo.
+//! close by is a crack; the further off, the more of it is bass.
 use super::{Shot, V, add, dot, length, scale, sub};
 use crate::audio::arena::{Heard, Take};
 use surf_rooms::arena::{Flight, Kind, Mode, Object, Phase, Snapshot, Weapon};
 
-/// Share of a hit that reaches the walls. 0 is a dry room.
-const HALL: f32 = 0.8;
+/// Share of a hit that reaches the walls: enough to hear how large the place
+/// is, and always well under the hit itself. Only hits and what they do to
+/// somebody ring; everything else is heard dry, or it all runs together.
+const HALL: f32 = 0.2;
+const DRY: f32 = 0.;
 
 fn bearing(ear: &Shot, at: V) -> (f32, f32) {
     let d = sub(at, ear.eye);
@@ -30,7 +33,7 @@ impl Source {
         let (far, pan) = bearing(ear, at);
         let direct = self.volume * (1. - far * self.atten * 0.001).max(0.);
         let echo = self.echo * self.volume / (1. + far / 900.);
-        (direct > 0.01 || echo > 0.03).then(|| Heard {
+        (direct > 0.01 || echo > 0.02).then(|| Heard {
             cut: (20_000. * (-far / 1500.).exp()).max(900.),
             ..Heard::new(self.take, direct, pan, self.pitch, echo)
         })
@@ -59,7 +62,13 @@ fn far(ear: &Shot, at: V, kind: Far, out: &mut Vec<Heard>) {
         return;
     }
     let mut play = |take, volume: f32, pitch| {
-        out.push(Heard::new(take, volume * k, pan, pitch, 0.5 * volume * k));
+        out.push(Heard::new(
+            take,
+            volume * k,
+            pan,
+            pitch,
+            0.6 * HALL * volume * k,
+        ));
     };
     if kind == Far::Blast {
         play(Take::Thunder, 0.4, 0.60);
@@ -89,7 +98,7 @@ fn swung(weapon: Weapon) -> Source {
             Weapon::Stick => 1.,
             Weapon::Lance => 0.86,
         },
-        echo: 0.06,
+        echo: DRY,
     }
 }
 /// Your own contact, as soon as it is predicted.
@@ -150,15 +159,15 @@ pub(super) fn between(
         }
         let died = was.alive && !r.alive;
         if died && new.mode == Mode::Bomb {
-            play(out, source(Take::Impact2, 1., 0.3, 0.52, 1.));
-            play(out, source(Take::Impact1, 0.8, 0.4, 0.68, 0.8));
-            play(out, source(Take::Spark, 0.7, 0.5, 0.60, 0.7));
-            play(out, source(Take::Thunder, 0.55, 0.35, 1.9, 0.9));
+            play(out, source(Take::Impact2, 1., 0.3, 0.52, 1.5 * HALL));
+            play(out, source(Take::Impact1, 0.8, 0.4, 0.68, HALL));
+            play(out, source(Take::Spark, 0.7, 0.5, 0.60, DRY));
+            play(out, source(Take::Thunder, 0.55, 0.35, 1.9, HALL));
             far(ear, at, Far::Blast, out);
             continue;
         }
         if died {
-            play(out, source(Take::Impact2, 0.7, 0.8, 0.8, 0.6));
+            play(out, source(Take::Impact2, 0.7, 0.8, 0.8, HALL));
             far(ear, at, Far::Knockout, out);
             continue;
         }
@@ -166,13 +175,13 @@ pub(super) fn between(
             play(out, swung(r.weapon));
         }
         if r.dizzy_until > was.dizzy_until {
-            play(out, source(Take::Impact2, 1., 0.8, vary(now), 0.6));
+            play(out, source(Take::Impact2, 1., 0.8, vary(now), HALL));
             play(
                 out,
-                source(Take::Birds, if mine { 0.4 } else { 0.85 }, 1., 1., 0.),
+                source(Take::Birds, if mine { 0.4 } else { 0.85 }, 1., 1., DRY),
             );
             if mine {
-                play(out, source(Take::Ring, 0.3, 1., 1., 0.));
+                play(out, source(Take::Ring, 0.3, 1., 1., DRY));
             }
         }
         // A blast is credited to whoever sent it, without a second swing.
@@ -195,10 +204,7 @@ pub(super) fn between(
         } else if r.pickup_ms != was.pickup_ms && r.pickup_ms != 0 {
             let grab = r.weapon != was.weapon && r.weapon != Weapon::Bat;
             let take = if grab { Take::Grab } else { Take::Catch };
-            play(
-                out,
-                source(take, if mine { 0.8 } else { 0.6 }, 1., 1., 0.08),
-            );
+            play(out, source(take, if mine { 0.8 } else { 0.6 }, 1., 1., DRY));
         }
     }
     let dt = now.saturating_sub(old.now_ms) as f32 * 0.001;
@@ -206,17 +212,17 @@ pub(super) fn between(
         let play = |out: &mut Vec<Heard>, s: Source| out.extend(s.at(ear, o.pos));
         let Some(was) = old.objects.iter().find(|p| p.id == o.id) else {
             if o.kind == Kind::Bomb && o.hot {
-                play(out, source(Take::Spark, 0.9, 0.6, 0.70, 0.5));
-                play(out, source(Take::Thunder, 0.45, 0.5, 2.6, 0.5));
+                play(out, source(Take::Spark, 0.9, 0.6, 0.70, DRY));
+                play(out, source(Take::Thunder, 0.45, 0.5, 2.6, DRY));
             } else if o.kind != Kind::Bomb && o.hot && o.hits > 0 {
                 // A hot ball sent back: it catches fire.
-                play(out, source(Take::Fire, 1., 0.7, 1., 0.5));
+                play(out, source(Take::Fire, 1., 0.7, 1., DRY));
             }
             continue;
         };
         let served = |o: &Object| o.state == Flight::Held && o.target == me;
         if o.kind == Kind::Bomb && served(o) && !served(was) {
-            out.push(own(Take::Dong, 0.8, 1., 0.15));
+            out.push(own(Take::Dong, 0.8, 1., DRY));
         }
         if o.kind != Kind::Bomb
             && o.state == Flight::Flying
@@ -229,21 +235,21 @@ pub(super) fn between(
                 let k = (hard / 900.).min(1.);
                 play(
                     out,
-                    source(Take::Impact1, 0.6 * k, 1., 1.3 * vary(now), 0.25 * k),
+                    source(Take::Impact1, 0.6 * k, 1., 1.3 * vary(now), DRY),
                 );
             }
         }
     }
     if old.phase != new.phase {
         out.extend(match new.phase {
-            Phase::Live => Some(own(Take::Bell, 0.8, 1., 0.35)),
-            Phase::Result => Some(own(Take::Dong, 0.9, 1., 0.4)),
+            Phase::Live => Some(own(Take::Bell, 0.8, 1., DRY)),
+            Phase::Result => Some(own(Take::Dong, 0.9, 1., DRY)),
             _ => None,
         });
     } else if new.phase == Phase::Freeze {
         let left = |s: &Snapshot| s.until_ms.saturating_sub(s.now_ms).div_ceil(1000);
         if left(new) != left(old) && (1..=3).contains(&left(new)) {
-            out.push(own(Take::Bong, 0.7, 1., 0.2));
+            out.push(own(Take::Bong, 0.7, 1., DRY));
         }
     }
     hush
@@ -295,7 +301,7 @@ impl Beat {
             volume: 0.8,
             atten: 0.5,
             pitch: pitch * bent,
-            echo: 0.12,
+            echo: DRY,
         }
         .at(ear, o.pos)
     }
@@ -347,7 +353,8 @@ mod tests {
         let of = |v: &[Heard], t| v.iter().find(|h| h.is(t)).copied();
         let close = hit(150.);
         let crack = of(&close, Take::Bat).unwrap();
-        assert!(crack.left > 0.8 && crack.echo > 0.6 && crack.cut > 15_000.);
+        assert!(crack.left > 0.8 && crack.cut > 15_000.);
+        assert!((0.1..0.25 * crack.left).contains(&crack.echo));
         assert!(of(&close, Take::Catch).is_none());
         let middle = of(&hit(900.), Take::Bat).unwrap();
         assert!(middle.left < 0.4 * crack.left && middle.cut < crack.cut);
@@ -360,7 +367,25 @@ mod tests {
                 "{away}"
             );
             if let Some(h) = of(&v, Take::Bat) {
-                assert!(h.left == 0. && h.echo > 0.03 && h.cut < 7_000.);
+                assert!(h.left == 0. && h.echo > 0.02 && h.cut < 7_000.);
+            }
+        }
+    }
+    #[test]
+    fn only_hits_ring_and_always_under_the_hit_itself() {
+        let old = pair(Mode::Battle, 200.);
+        let mut new = old.clone();
+        new.now_ms = 1030;
+        new.phase = Phase::Result;
+        new.riders[0].pickup_ms = 1020;
+        new.riders[1].swing_ms = 1020;
+        let mut out = vec![];
+        between(&old, &new, 1, &Shot::default(), false, &mut out);
+        assert!(out.len() == 3 && out.iter().all(|h| h.echo == 0.));
+        for away in [100., 400., 800., 3000.] {
+            for h in hit(away) {
+                let loud = h.left.max(h.right);
+                assert!(h.echo < 0.35 * loud.max(0.3), "{away} {h:?}");
             }
         }
     }

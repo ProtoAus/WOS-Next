@@ -9,6 +9,8 @@ mod geometry;
 use geometry::*;
 #[path = "sim/battle.rs"]
 mod battle;
+#[path = "sim/line.rs"]
+mod line;
 #[path = "sim/melee.rs"]
 mod melee;
 use battle::Ball;
@@ -39,6 +41,7 @@ struct Swing {
 #[derive(Default)]
 struct Player {
     rtt: u32,
+    line: line::Line,
     last: Input,
     received: u32,
     born: u32,
@@ -329,20 +332,12 @@ impl Match {
         if r.ready_ms <= now {
             r.ready_ms = 0;
         }
-        // Retain fresh presses even if a newer movement command came in the
-        // same datagram. Consume blocked presses too, including during freeze.
+        // Retain fresh presses even of commands that are only caught up with.
+        // Consume blocked presses too, including during freeze.
         let mut ack = r.ack;
         let mut primary = None;
         let mut secondary = None;
-        for &cmd in &seat.inputs {
-            if cmd.seq <= r.ack
-                || cmd.round != self.s.round
-                || ![cmd.yaw, cmd.pitch, cmd.forward, cmd.side]
-                    .into_iter()
-                    .all(f32::is_finite)
-            {
-                continue;
-            }
+        for cmd in p.line.next(&seat.inputs, r.ack, self.s.round) {
             if cmd.seq > ack && cmd.press & 12 != 0 {
                 r.vote_ffa = cmd.press & 4 != 0;
             }

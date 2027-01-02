@@ -133,12 +133,12 @@ impl Motion {
     }
 }
 
-/// The left hand with a ball: held out, thrown up, and down to the hip for
-/// the next one. From between the shoulders.
+/// The ball in the left hand: held out, thrown up, and the way down to the
+/// hip for the next one. From between the shoulders.
 fn offhand(toss: u32) -> V {
-    const REST: V = [14., 11., -6.];
-    const THROW: V = [18., 3., 0.];
-    const HIP: V = [4., 15., -16.];
+    const REST: V = [14.5, 11.5, -1.5];
+    const THROW: V = [18., 3., 4.9];
+    const HIP: V = [4., 15., -11.1];
     let t = toss as f32;
     let dip = ease(t / 65.) * ease((130. - t) / 65.);
     if toss <= 130 {
@@ -149,8 +149,10 @@ fn offhand(toss: u32) -> V {
         mix(HIP, REST, ease((t - 400.) / 440.))
     }
 }
-/// From that palm to the middle of the ball.
-const UNDER: f32 = 4.9;
+/// That hand is open to the sky, its fingers forward and a little in.
+const FACE: V = [-0.14, -0.22, 1.];
+const FINGERS: V = [0.86, -0.5, 0.];
+const BALL: f32 = 3.78;
 /// Carried on a shoulder, the shaft against the neck: chest axes.
 const REST_HAND: V = [9.5, 9.5, 13.];
 const REST_AXIS: V = [-0.76, 0.05, 0.645];
@@ -173,8 +175,9 @@ impl Art<'_> {
         snap: &Snapshot,
         m: &mut crew::Member,
         distance: f32,
-        fade: f32,
+        own: Option<Own>,
     ) {
+        let fade = self.alpha;
         let now = snap.now_ms;
         let paint = colours(r.team, r.id, snap.ffa);
         let rot = r.yaw.to_radians().sin_cos();
@@ -211,7 +214,7 @@ impl Art<'_> {
         // a new weapon in them.
         let u = took as f32;
         let scoop = ease(u / 200.) * ease((640. - u) / 440.) * (1. - action);
-        let mut pose = m.stand(r, t, r.pitch + 38. * scoop, self.map);
+        let mut pose = m.stand(r, t, r.pitch + 38. * scoop, self.map, own);
         if dizzy && r.ground {
             let sit = rig::animate([9., 9., 0.], t, 40., 0., false);
             pose = rig::blend(&pose, &sit, low);
@@ -319,17 +322,15 @@ impl Art<'_> {
                 let mut ball = add(centre, offhand(toss));
                 ball = mix(
                     ball,
-                    add(centre, [16., 9., -25.]),
+                    add(centre, [16., 9., -20.1]),
                     if stock { scoop } else { 0. },
                 );
+                let open = props::open(ball, FINGERS, FACE, 1.);
+                let down = sub(ball, props::seat(&open, 1., 1., BALL));
                 hand = rig::Glove {
-                    palm: mix(hand.palm, ball, held),
-                    along: mix(hand.along, [0.25, 0.95, 0.15], held),
-                    back: mix(
-                        hand.back,
-                        sub(add(shoulders[0], [-1., 5., -14.]), ball),
-                        held,
-                    ),
+                    palm: mix(hand.palm, add(ball, down), held),
+                    along: mix(hand.along, open.along, held),
+                    back: mix(hand.back, open.back, held),
                 };
                 pole = mix(pole, [-0.35, 0.65, -1.], held);
             }
@@ -364,7 +365,7 @@ impl Art<'_> {
                 }
                 drawn |= [super::super::LEFT, super::super::RIGHT][i];
                 if i == 0 && held > 0.5 {
-                    self.cup(&g, side, 1., UNDER, 3.78);
+                    self.cup(&g, side, 1., BALL, 0.77);
                 } else {
                     self.fist(&g, girth, side, 1.);
                 }
@@ -384,7 +385,7 @@ impl Art<'_> {
                 .any(|o| o.state == Flight::Toss && o.owner == r.id);
         // The first ball only shows once the hand has reached it.
         if carrying && (r.balls > 1 || took >= 200) {
-            let p = along(world(gloves[0].palm), Z, UNDER);
+            let p = world(props::seat(&gloves[0], 1., 1., BALL));
             self.ball(p, r.fires > 0, t * 0.65, ease(4. * held - 2.));
             if r.fires > 0 {
                 self.flame(p, scale(r.vel, 0.4), 1., 0.9);

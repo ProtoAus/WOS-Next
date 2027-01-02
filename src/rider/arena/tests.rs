@@ -26,9 +26,17 @@ fn shot(riders: Vec<Rider>) -> Snapshot {
         ..Default::default()
     }
 }
+fn own(fade: f32) -> Own {
+    Own {
+        id: 1,
+        fade,
+        footing: None,
+    }
+}
 fn stage(s: &Snapshot, me: u32) -> Stage {
     Stage {
         snapshot: s.clone(),
+        time: s.now_ms as f32 * 0.001,
         me,
         ..Default::default()
     }
@@ -211,7 +219,7 @@ fn third_person_shows_your_own_swing() {
         eye: [-120., 0., 80.],
         ..camera()
     };
-    stage.own = Some((1, 1.));
+    stage.own = Some(own(1.));
     let b = paint(&stage, &view);
     check_batch(&b);
     assert_eq!(b.palettes.len(), 2);
@@ -228,7 +236,7 @@ fn third_person_shows_your_own_swing() {
     };
     assert_eq!(bats(&b), 2);
     // Too close to the eye: the bat lets you see past it like the body does.
-    stage.own = Some((1, 0.5));
+    stage.own = Some(own(0.5));
     let b = paint(&stage, &view);
     assert_eq!(bats(&b), 2);
     assert!(
@@ -240,6 +248,58 @@ fn third_person_shows_your_own_swing() {
     let mut crew = Crew::default();
     draw(&mut Batch::default(), &stage, &mut crew, &view, None);
     assert_eq!(crew.ribbons.len(), 8);
+}
+/// It lies on the palm with the fingers up round it, in front of the hand and
+/// not behind it, from your own eyes and from outside.
+#[test]
+fn the_ball_lies_in_the_hand_that_holds_it() {
+    let mut s = shot(vec![rider(1)]);
+    s.riders[0].balls = 4;
+    let outside = View {
+        eye: [120., 0., 70.],
+        yaw: 180.,
+        ..camera()
+    };
+    let drawn = |v: &Instance| (v.paint[2].abs().floor(), v.paint[3]);
+    let at = |v: &Instance| -> V { v.origin[..3].try_into().unwrap() };
+    for (b, eye) in [
+        (paint(&stage(&s, 1), &camera()), [0.; 3]),
+        (paint(&stage(&s, 0), &outside), outside.eye),
+    ] {
+        let ball = b.instances.iter().find(|v| drawn(v) == (19., -2.)).unwrap();
+        let (middle, r) = (at(ball), ball.origin[3]);
+        let joints: Vec<V> = b
+            .instances
+            .iter()
+            .filter(|v| drawn(v) == (17., -2.))
+            .map(|v| sub(at(v), middle))
+            .filter(|d| dot(*d, *d).sqrt() < 1.5 * r)
+            .collect();
+        // Three joints of each finger and the thumb touch it, none is in it.
+        let touching = joints
+            .iter()
+            .filter(|d| (1.05..1.4).contains(&(dot(**d, **d).sqrt() / r)));
+        assert!(touching.count() >= 15, "{joints:?}");
+        assert!(joints.iter().all(|d| dot(*d, *d).sqrt() > 1.05 * r));
+        // Nothing of the hand is between your eye and the ball.
+        if eye == [0.; 3] {
+            let to_eye = unit_of(scale(middle, -1.));
+            assert!(joints.iter().all(|d| dot(unit_of(*d), to_eye) < 0.72));
+        }
+    }
+    // The thumb is where that hand has it, whichever way the palm is turned.
+    for side in [1., -1.] {
+        for up in [[0., 0., 1.], [0., 0.6, 0.8], [-0.8, 0., 0.6]] {
+            let g = props::open([1., 2., 3.], [0., -0.8, 0.6], up, side);
+            let d = sub(props::seat(&g, side, 1., 3.78), g.palm);
+            let fingers = [0., -0.8, 0.6];
+            let face = along(up, fingers, -dot(up, fingers));
+            assert!(dot(unit_of(d), unit_of(face)) > 0.999);
+        }
+    }
+}
+fn unit_of(v: V) -> V {
+    scale(v, dot(v, v).sqrt().recip())
 }
 #[test]
 fn what_hunts_you_wears_your_colour_and_blinks_on_the_beep() {

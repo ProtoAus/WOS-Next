@@ -65,9 +65,9 @@ static void echo_sample(Echo *e, float in, float out[2]) {
              {23710, .17f, .40f, .34f}};
   static const unsigned length[LINES] = {2539, 3049, 3467, 3911,
                                          4337, 4889, 5393, 5939};
-  // 60 dB in 2.6 s, treble in about a third of that.
-  static const float keep[LINES] = {.8689f, .8446f, .8253f, .8053f,
-                                    .7866f, .7631f, .7421f, .7202f};
+  // 60 dB in 1.3 s, treble in about a third of that.
+  static const float keep[LINES] = {.7550f, .7135f, .6813f, .6486f,
+                                    .6187f, .5820f, .5505f, .5182f};
   unsigned at = e->at++;
   e->wall[at & (WALL - 1)] = in + 1e-20f;
   float left = 0, right = 0;
@@ -98,8 +98,8 @@ static void echo_sample(Echo *e, float in, float out[2]) {
   sum *= 2.f / LINES;
   for (int i = 0; i < LINES; ++i)
     e->line[i][at & (TAIL - 1)] = taken[i] - sum + (i & 1 ? -x : x);
-  left += .52f * (taken[0] - taken[2] + taken[5] - taken[7]);
-  right += .52f * (taken[1] - taken[3] + taken[4] - taken[6]);
+  left += .36f * (taken[0] - taken[2] + taken[5] - taken[7]);
+  right += .36f * (taken[1] - taken[3] + taken[4] - taken[6]);
   // Walls return little of the deepest bass. What they do return must not
   // stand on top of the thump itself.
   e->rumble[0] += .0105f * (left - e->rumble[0]);

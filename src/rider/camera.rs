@@ -98,6 +98,8 @@ pub struct Local {
     instance: Instance,
     pose: rig::Pose,
     gear: u8,
+    #[cfg(feature = "rooms")]
+    footing: Option<terrain::Footing>,
 }
 impl Local {
     /// Cosmetic tournament shot. Use the normal skinned batch without
@@ -139,11 +141,17 @@ impl Local {
             instance,
             pose,
             gear: if broken { 0 } else { gear },
+            footing: None,
         }
     }
+    /// The same rider in a match, where it has a bat in its hands.
     #[cfg(feature = "rooms")]
-    pub(crate) fn opacity(&self) -> f32 {
-        (self.instance.paint[2] as u32 & 255) as f32 / 255.
+    pub(crate) fn own(&self, id: u32) -> super::arena::Own {
+        super::arena::Own {
+            id,
+            fade: (self.instance.paint[2] as u32 & 255) as f32 / 255.,
+            footing: self.footing,
+        }
     }
     pub fn draw(&self, riders: &mut Batch) {
         riders.push(self.instance, self.pose, self.gear);
@@ -289,11 +297,12 @@ impl Guide {
                     feet: d.pos,
                     yaw: facing,
                     velocity: d.vel,
-                    strafe: None,
                     carry: gear & 1 != 0,
                     ducked,
-                    grounded: Some(d.flags & GROUND != 0),
-                    bank: None,
+                    footing: terrain::Footing {
+                        grounded: Some(d.flags & GROUND != 0),
+                        ..Default::default()
+                    },
                 },
                 t,
                 None,
@@ -307,6 +316,8 @@ impl Guide {
             instance,
             pose,
             gear,
+            #[cfg(feature = "rooms")]
+            footing: None,
         };
         self.last = Some((t, local));
         local
@@ -396,7 +407,9 @@ impl Boom {
         };
         self.settle = (self.settle - dt).max(0.);
         if !self.wreck {
-            let rider = blend(g.feet(g.render_alpha), eye, 0.57);
+            // From the eye down: in a match a correction moves both a little.
+            let feet = add(eye, [0., 0., -g.eye_height(g.render_alpha)]);
+            let rider = blend(feet, eye, 0.57);
             self.pivot = blend(self.pivot, rider, catch_up);
         }
         if active {
@@ -440,20 +453,26 @@ impl Boom {
         let gear = c.num("rider_gear") as u8;
         let mut pose = self.motion.base(p.ducked != 0, time, p.pitch, gear);
         let mut skid = None;
+        #[cfg(feature = "rooms")]
+        let mut known = None;
         if !g.noclip {
             let carry = gear & 1 != 0;
-            let bank = super::skid::support(g, facing, carry).and_then(|c| c.feet[0]);
+            let footing = terrain::Footing {
+                strafe: Some(g.cmd.side / 450.),
+                grounded: Some(p.grounded != 0 && p.boarding == 0),
+                bank: super::skid::support(g, facing, carry).and_then(|c| c.feet[0]),
+            };
+            #[cfg(feature = "rooms")]
+            known.replace(footing);
             let contacts = self.terrain.conform(
                 &mut pose,
                 terrain::Step {
                     feet,
                     yaw: facing,
                     velocity: p.vel,
-                    strafe: Some(g.cmd.side / 450.),
                     ducked: p.ducked != 0,
                     carry,
-                    grounded: Some(p.grounded != 0 && p.boarding == 0),
-                    bank,
+                    footing,
                 },
                 time,
                 g.scenery(),
@@ -473,6 +492,8 @@ impl Boom {
             instance,
             pose,
             gear,
+            #[cfg(feature = "rooms")]
+            footing: known,
         }
     }
 }

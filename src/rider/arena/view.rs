@@ -144,11 +144,12 @@ pub(super) fn shaft(w: Weapon, ms: u32, back: bool, pitch: f32, lens: f32) -> (V
     (grip, direction(turn, lift))
 }
 
-/// The left hand that holds a ball, throws it up and fetches the next one.
+/// The ball in your left hand: where that hand holds it, throws it up and
+/// fetches the next one.
 fn offhand(toss: u32, took: u32) -> V {
-    const HOLD: V = [18., 9.5, -10.6];
-    const THROW: V = [19.5, 7.5, -4.4];
-    const HIP: V = [11., 12., -27.];
+    const HOLD: V = [18.5, 9.5, -6.9];
+    const THROW: V = [20., 7.5, -0.7];
+    const HIP: V = [11.5, 12., -23.3];
     let t = toss as f32;
     let hand = if toss <= 130 {
         let dip = ease(t / 65.) * ease((130. - t) / 65.);
@@ -169,25 +170,35 @@ fn offhand(toss: u32, took: u32) -> V {
     let u = (t - 200.) / 440.;
     let k = 1. - (1. - u) * (1. - u);
     let way = add(
-        scale([13., 2., -22.], (1. - k) * (1. - k)),
-        scale([23., 17., -15.], 2. * k * (1. - k)),
+        scale([13.5, 2., -18.3], (1. - k) * (1. - k)),
+        scale([23.5, 17., -11.3], 2. * k * (1. - k)),
     );
     let lift = 3. * (PI * ((u - 0.3) / 0.7).clamp(0., 1.)).sin();
     along(along(way, hand, k * k), Z, lift)
 }
 /// The ball in that hand, or on its way up from it.
 pub(super) fn toss_position(toss: u32) -> V {
-    let palm = |ms| add(offhand(ms, u32::MAX), [0.5, 0., UNDER]);
     if toss <= 130 {
-        return palm(toss);
+        return offhand(toss, u32::MAX);
     }
     let t = toss as f32 * 0.001;
     let height = 250. * t - 450. * t * t;
     let arc = [31., 1.8, (height * 0.47 - 1.5).clamp(-15., 15.)];
-    mix(palm(130), arc, ease((t - 0.13) / 0.09))
+    mix(offhand(130, u32::MAX), arc, ease((t - 0.13) / 0.09))
 }
-/// From the palm to the middle of the ball in it.
-const UNDER: f32 = 3.7;
+/// That hand lies open to you, a little on its side: you look into the palm
+/// and at the ball in it, with the fingers up behind it and not before it.
+const FACE: V = [-0.5, -0.25, 0.83];
+const FINGERS: V = [0.8, -0.55, 0.];
+/// The hand under a ball there.
+fn under(ball: V) -> rig::Glove {
+    let g = props::open(ball, FINGERS, FACE, 1.);
+    let down = sub(ball, props::seat(&g, 1., ARMS, 3.78 * ball_size(ball)));
+    rig::Glove {
+        palm: add(ball, down),
+        ..g
+    }
+}
 /// As large on the screen in the hand as where you meet it.
 pub(super) fn ball_size([x, _, _]: V) -> f32 {
     (x / 31.).clamp(0.62, 1.)
@@ -261,11 +272,11 @@ impl Art<'_> {
         // Once you swing the ball goes in the pocket and the bat gets both.
         let held = ease(m.ball) * (1. - swing::both(ms));
         if held > 0. {
-            let hand = add(add(offhand(toss, took), common), sway);
+            let hand = under(add(add(offhand(toss, took), common), sway));
             left = rig::Glove {
-                palm: mix(left.palm, hand, held),
-                along: mix(left.along, [0.29, -0.96, 0.], held),
-                back: mix(left.back, [-0.41, 0.23, -0.9], held),
+                palm: mix(left.palm, hand.palm, held),
+                along: mix(left.along, hand.along, held),
+                back: mix(left.back, hand.back, held),
             };
         }
         let pose = rig::view_arms([left, right], ARMS);
@@ -275,8 +286,7 @@ impl Art<'_> {
         if held < 0.5 {
             self.fist(&left, girth, 1., ARMS);
         } else {
-            let r = 3.78 * ball_size(left.palm);
-            self.cup(&left, 1., ARMS, UNDER, r);
+            self.cup(&left, 1., ARMS, 3.78 * ball_size(left.palm), 1.);
         }
         self.weapon(r.weapon, grip, axis, scale_by, paint, true);
         let carrying = stock
@@ -288,8 +298,9 @@ impl Art<'_> {
                 .any(|o| o.state == Flight::Toss && o.owner == r.id);
         // The first ball only shows once the hand has reached it.
         if carrying && held > 0.5 && (r.balls > 1 || took >= 200) {
-            let p = add(left.palm, [0.5, 0., UNDER]);
-            let size = ball_size(p) * ease(4. * held - 2.);
+            let size = ball_size(left.palm);
+            let p = props::seat(&left, 1., ARMS, 3.78 * size);
+            let size = size * ease(4. * held - 2.);
             self.ball(p, r.fires > 0, self.time * 0.65, size);
             if r.fires > 0 {
                 self.flame(p, [0.; 3], 1., size * 0.8);

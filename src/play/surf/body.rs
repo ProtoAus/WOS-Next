@@ -30,7 +30,7 @@ type Contents = unsafe extern "C" fn(*const c_void, *const V) -> i32;
 unsafe extern "C" {
     fn motion_local_create() -> *mut c_void;
     fn motion_local_reset(body: *mut c_void);
-    #[cfg(feature = "checker")]
+    #[cfg(any(feature = "checker", all(test, feature = "rooms")))]
     fn motion_arena_read(body: *const c_void, out: *mut [f32; 14]);
     #[cfg(feature = "rooms")]
     fn motion_arena_restore(body: *mut c_void, data: *const [f32; 14]) -> i32;
@@ -100,7 +100,7 @@ impl Body {
     pub fn pose(&mut self, p: &Player) {
         unsafe { motion_local_pose(self.0.as_ptr(), p) };
     }
-    #[cfg(feature = "checker")]
+    #[cfg(any(feature = "checker", all(test, feature = "rooms")))]
     pub fn arena_read(&self) -> [f32; 14] {
         let mut out = [0.; 14];
         // SAFETY: a live body and a writable fixed-length record. No pointers retained.
