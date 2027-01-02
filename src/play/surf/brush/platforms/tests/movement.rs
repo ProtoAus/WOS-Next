@@ -27,6 +27,7 @@ fn course(tris: &[Tri], extra: &[BoxSpec]) -> Surf {
         events: vec![],
         touched: vec![],
         left: vec![],
+        progress: None,
         logic: Default::default(),
         doors: vec![],
     }

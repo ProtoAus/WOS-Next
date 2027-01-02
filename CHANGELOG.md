@@ -14,6 +14,10 @@
 
 - **Esc** in the first menu asks before it ends the game.
 
+- **[SurfLab](SURF-FINDER.md)**: **Deep** works out a way through the map first and then looks for a line along it, from a standing start and without recordings. It now finishes Main on Demise and Sandtrap2 and Sandtrap2's Bonus 4. It takes up to twelve minutes; plenty of maps still only get a partial line. Timed results are kept on your computer: **Load** shows them again, **Resume** keeps searching. Guides look where they are going and steer with left and right.
+
+- **Teleports**: `trigger_teleport_relative` works, which 15 surf maps such as Excavation, Sodacity, Dune and Crucible use, and so do Momentum's own teleports, as on Colin Blaster, including those that lead back to the last progress trigger. Runs on these maps are recorded under rules of their own; recordings of all other maps stay valid. Teleports that depend on a player's name are still missing.
+
 ## v0.1.0-alpha.5 — Rankings, updates and livelier matches
 
 - **[Rankings, medals and ratings](TOURNAMENTS.md#rankings-medals-and-ratings)**: tournaments on a server that checks the times now count. The winner gets gold, in larger fields there is silver and bronze, and everybody gets a rating that moves with each tournament. Open **Tournaments → Rankings**. Guests keep their results too and can choose a name.

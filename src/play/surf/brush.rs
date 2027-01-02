@@ -283,6 +283,12 @@ impl<'a> Builder<'a> {
         });
         Ok(())
     }
+    /// The middle of a model's box, where its entity stands.
+    pub fn middle(&self, model: usize, origin: V) -> Result<V> {
+        let at = model.checked_mul(48).ok_or("bad model id")?;
+        let (lo, hi) = (self.f["14"].vec3(at)?, self.f["14"].vec3(at + 12)?);
+        Ok(add(origin, scale(add(lo, hi), 0.5)))
+    }
     pub fn model(&mut self, model: usize, origin: V, event: Option<usize>) -> Result<()> {
         self.pass += 1;
         let head = self.f["14"].i(model

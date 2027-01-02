@@ -74,9 +74,9 @@ fn contract(motion: u64) -> (String, String) {
 }
 
 /// Speed pads once pushed every rider along one axis, whatever the map said,
-/// and trigger_momentum_teleport did nothing. Recordings on maps where that made
-/// a difference mean something else since then, so they have a name of their
-/// own. All others keep theirs.
+/// and Momentum's and relative teleports did nothing. Recordings on maps where
+/// that made a difference mean something else since then, so they have a name of
+/// their own. All others keep theirs.
 fn pads(contract: &str) -> String {
     format!(
         "{:016x}",

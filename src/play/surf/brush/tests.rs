@@ -55,7 +55,7 @@ fn momentum_teleport_only_arms_named_entry_triggers() {
     let sounds = Footings::default();
     for (key, value, enabled) in [
         ("VelocityMode", "1", true),
-        ("ProgressTeleport", "1", false),
+        ("ProgressTeleport", "1", true),
         ("TeleportOnEndTouch", "1", false),
         ("StartDisabled", "1", false),
     ] {
@@ -77,9 +77,132 @@ fn momentum_teleport_only_arms_named_entry_triggers() {
         assert_eq!(t.len(), usize::from(enabled), "{key}");
         assert_eq!(t.iter().any(|t| t.newer), enabled);
         if enabled {
-            assert!(matches!(t[0].event, Event::Teleport { mode: 1, .. }));
+            // Its own target comes before the last progress trigger.
+            assert!(matches!(t[0].event, Event::Teleport { .. }));
         }
     }
+}
+
+/// Triggers that all have the same box, at places of their own. The middle of
+/// its model is 16 above the origin.
+fn trigger_map(triggers: &[&[(&str, &str)]]) -> crate::play::surf::Surf {
+    let mut f = box_map(false);
+    let bounds: Vec<u8> = [-32f32, -40., -16., 32., 40., 48.]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let mut models = 0;
+    let mut text = String::new();
+    let world = [("classname", "worldspawn")];
+    let start = [("classname", "info_player_start"), ("origin", "0 0 200")];
+    for e in [&world[..], &start]
+        .into_iter()
+        .chain(triggers.iter().copied())
+    {
+        text += "{\n";
+        for (k, v) in e {
+            text += &format!("\"{k}\" \"{v}\"\n");
+        }
+        if field_of(e, "classname").starts_with("trigger") {
+            models += 1;
+            text += &format!("\"model\" \"*{models}\"\n");
+            let list = f.get_mut("14").unwrap();
+            list.extend_from_within(..48);
+            list[48 * models..48 * models + 24].copy_from_slice(&bounds);
+        }
+        text += "}\n";
+    }
+    f.insert("0".into(), text.into_bytes());
+    crate::play::surf::Surf::read(&f).unwrap()
+}
+fn field_of<'a>(e: &[(&str, &'a str)], key: &str) -> &'a str {
+    e.iter().find(|(k, _)| *k == key).map_or("", |(_, v)| v)
+}
+fn step_in(map: &mut crate::play::surf::Surf, pos: V, vel: V) -> crate::play::Player {
+    let mut p = crate::play::Player {
+        pos,
+        vel,
+        pitch: 11.,
+        yaw: 33.,
+        ..Default::default()
+    };
+    map.triggers(pos, &mut p, 62., &crate::play::Cmd::native_defaults());
+    p
+}
+
+#[test]
+fn a_relative_teleport_counts_from_the_middle_of_its_trigger() {
+    let mut map = trigger_map(&[&[
+        ("classname", "trigger_teleport_relative"),
+        ("teleportoffset", "100 -50 -342"),
+        ("origin", "512 0 0"),
+    ]]);
+    // One unit up, as out of every teleport.
+    let out = [512. + 100., -50., 16. - 342. + 1.];
+    for side in [-8., 0., 8.] {
+        let p = step_in(&mut map, [512. + side, side, 0.], [900., -40., -300.]);
+        assert_eq!((p.pos, p.vel, p.pitch, p.yaw), (out, ZERO, 11., 33.));
+        assert_eq!(p.teleports, 1);
+    }
+    assert!(map.newer_pads());
+}
+
+#[test]
+fn a_progress_teleport_leads_to_the_last_progress_trigger() {
+    let progress = |to, origin| {
+        [
+            ("classname", "trigger_momentum_progress"),
+            ("teleport_destination", to),
+            ("origin", origin),
+        ]
+    };
+    let place = |name, origin| {
+        [
+            ("classname", "info_teleport_destination"),
+            ("targetname", name),
+            ("origin", origin),
+            ("angles", "0 90 0"),
+        ]
+    };
+    let back = [
+        ("classname", "trigger_momentum_teleport"),
+        ("ProgressTeleport", "1"),
+        ("VelocityMode", "1"),
+        ("spawnflags", "4097"),
+        ("origin", "512 0 0"),
+    ];
+    let mut map = trigger_map(&[
+        &progress("first", "1024 0 0"),
+        &progress("second", "2048 0 0"),
+        &back,
+        &place("first", "10 20 30"),
+        &place("second", "40 50 60"),
+    ]);
+    let fall = |map: &mut _| step_in(map, [512., 0., 0.], [0., 0., -500.]);
+    // Nowhere to go back to yet.
+    assert_eq!(fall(&mut map).teleports, 0);
+    step_in(&mut map, [1024., 0., 0.], ZERO);
+    let p = fall(&mut map);
+    assert_eq!((p.pos, p.vel, p.yaw), ([10., 20., 31.], ZERO, 90.));
+    let saved = map.moment().unwrap();
+    step_in(&mut map, [2048., 0., 0.], ZERO);
+    assert_eq!(fall(&mut map).pos, [40., 50., 61.]);
+    map.resume(&saved);
+    assert_eq!(fall(&mut map).pos, [10., 20., 31.]);
+    map.restart();
+    assert_eq!(fall(&mut map).teleports, 0);
+
+    // A target of its own comes first.
+    let mut own = back.to_vec();
+    own.push(("target", "second"));
+    let mut map = trigger_map(&[
+        &progress("first", "1024 0 0"),
+        &own,
+        &place("first", "10 20 30"),
+        &place("second", "40 50 60"),
+    ]);
+    step_in(&mut map, [1024., 0., 0.], ZERO);
+    assert_eq!(fall(&mut map).pos, [40., 50., 61.]);
 }
 
 #[test]

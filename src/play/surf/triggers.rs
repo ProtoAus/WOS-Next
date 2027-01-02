@@ -13,6 +13,10 @@ pub(super) enum Event {
         turn: bool,
         landmark: Option<V>,
     },
+    /// Momentum: where the next `Back` leads.
+    Progress(Player),
+    /// To the last `Progress` someone stepped in.
+    Back(Exit),
     Push(V),
     /// The pad's own direction, and a horizontal and a vertical speed.
     Speed {
@@ -22,6 +26,14 @@ pub(super) enum Event {
     },
     /// Once for each time someone steps in, see logic.rs.
     Deeds(Vec<usize>),
+}
+/// How someone comes out of a teleport that has no landmark.
+#[derive(Clone, Copy)]
+pub(super) struct Exit {
+    pub mode: i32,
+    pub speed: f32,
+    pub snap: bool,
+    pub turn: bool,
 }
 /// What a speed trigger does with the speed it finds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,6 +91,12 @@ struct Frame {
 pub(super) struct Door {
     entry: Frame,
     exit: Frame,
+}
+/// Switched on under either spelling of its name.
+fn set(e: &Entity, key: &str, lower: &str) -> bool {
+    [key, lower]
+        .iter()
+        .any(|k| !matches!(field(e, k), "" | "0"))
 }
 fn forward(angles: V) -> V {
     let (s, c) = angles[1].to_radians().sin_cos();
@@ -227,31 +245,17 @@ pub(super) fn read(
             continue;
         }
         let event = match class {
-            // Momentum's named subclass uses the same destination and
-            // VelocityMode fields. Only handle the ordinary on-entry form;
-            // progress-dependent and on-leave triggers are not instant warps.
-            "trigger_momentum_teleport"
-                if [
-                    "ProgressTeleport",
-                    "progressteleport",
-                    "TeleportOnEndTouch",
-                    "teleportonendtouch",
-                ]
-                .iter()
-                .any(|k| !matches!(field(e, k), "" | "0")) =>
-            {
+            // Momentum's teleport has the same fields and two more forms. The
+            // one that waits until you leave is not supported: no map in our
+            // collection has it.
+            "trigger_momentum_teleport" if set(e, "TeleportOnEndTouch", "teleportonendtouch") => {
                 continue;
             }
             "trigger_teleport" | "trigger_momentum_teleport" => {
-                let Some(&dest) = targets.get(&field(e, "target").to_ascii_lowercase()) else {
-                    continue;
-                };
                 let landmark = targets
                     .get(&field(e, "landmark").to_ascii_lowercase())
                     .map(|p| p.pos);
-                Event::Teleport {
-                    dest,
-                    landmark,
+                let exit = Exit {
                     mode: number(e, "VelocityMode")
                         .or_else(|| number(e, "velocitymode"))
                         .unwrap_or(0.) as i32,
@@ -264,7 +268,51 @@ pub(super) fn read(
                     } else {
                         field(e, "UseLandmarkAngles") == "1" || field(e, "uselandmarkangles") == "1"
                     },
+                };
+                match targets.get(&field(e, "target").to_ascii_lowercase()) {
+                    Some(&dest) => Event::Teleport {
+                        dest,
+                        landmark,
+                        mode: exit.mode,
+                        speed: exit.speed,
+                        snap: exit.snap,
+                        turn: exit.turn,
+                    },
+                    // A target of its own comes first.
+                    None if class == "trigger_momentum_teleport"
+                        && set(e, "ProgressTeleport", "progressteleport") =>
+                    {
+                        Event::Back(exit)
+                    }
+                    None => continue,
                 }
+            }
+            // From the middle of the trigger, wherever someone enters it, and
+            // without their speed. They keep looking the same way.
+            "trigger_teleport_relative" => {
+                let Some(offset) = vector(e, "TeleportOffset").or(vector(e, "teleportoffset"))
+                else {
+                    continue;
+                };
+                Event::Teleport {
+                    dest: Player {
+                        pos: add(builder.middle(id, origin)?, offset),
+                        eye: 64.,
+                        ..Default::default()
+                    },
+                    landmark: None,
+                    mode: 1,
+                    speed: 0.,
+                    snap: false,
+                    turn: false,
+                }
+            }
+            "trigger_momentum_progress" => {
+                let name = field(e, "teleport_destination").to_ascii_lowercase();
+                let Some(&dest) = targets.get(&name) else {
+                    continue;
+                };
+                Event::Progress(dest)
             }
             "trigger_push" => Event::Push(scale(
                 forward(vector(e, "pushdir").unwrap_or(ZERO)),
@@ -295,9 +343,14 @@ pub(super) fn read(
         };
         check(events.len() < 16384, "too many local triggers")?;
         builder.model(id, origin, Some(events.len()))?;
-        let newer = class == "trigger_momentum_teleport"
-            || matches!(event, Event::Speed { dir, upward, .. }
-                if dir == ZERO || matches!(upward, Gauge::AtLeast(_) | Gauge::AtMost(_)));
+        let newer = match event {
+            Event::Teleport { .. } => class != "trigger_teleport",
+            Event::Progress(_) | Event::Back(_) => true,
+            Event::Speed { dir, upward, .. } => {
+                dir == ZERO || matches!(upward, Gauge::AtLeast(_) | Gauge::AtMost(_))
+            }
+            _ => false,
+        };
         events.push(Trigger {
             id: id as i32,
             event,
@@ -307,10 +360,54 @@ pub(super) fn read(
     }
     Ok((events, doors))
 }
+fn arrive(p: &mut Player, carry: &mut V, dest: Player, landmark: Option<V>, exit: Exit) {
+    let Exit {
+        mode,
+        speed,
+        snap,
+        turn,
+    } = exit;
+    p.grounded = 0;
+    p.teleports = p.teleports.saturating_add(1);
+    // Feet-origin teleports lift one unit to clear the floor.
+    // Landmark seams instead carry the offset and velocity.
+    p.pos = if let Some(reference) = landmark {
+        add(dest.pos, sub(p.pos, reference))
+    } else {
+        add(dest.pos, [0., 0., 1.])
+    };
+    if turn {
+        p.pitch = 0.;
+        p.yaw = dest.yaw;
+        if snap {
+            let mut v = scale(forward([0., p.yaw, 0.]), p.speed());
+            v[2] = p.vel[2];
+            p.vel = v;
+        }
+    }
+    if landmark.is_none() {
+        if mode != 0 {
+            *carry = ZERO;
+        }
+        p.vel = match mode {
+            1 => ZERO,
+            2 => [0., 0., p.vel[2].min(0.)],
+            3 => scale(
+                forward([dest.pitch, dest.yaw, 0.]),
+                if speed > 0. {
+                    speed
+                } else {
+                    dot(p.vel, p.vel).sqrt()
+                },
+            ),
+            _ => p.vel,
+        };
+    }
+}
 impl Surf {
     /// Speed pads were once sent along their own angle on every map, and
-    /// Momentum's teleports did nothing. Where that was wrong, recordings go by
-    /// other rules than before.
+    /// Momentum's and relative teleports did nothing. Where that was wrong,
+    /// recordings go by other rules than before.
     pub(crate) fn newer_pads(&self) -> bool {
         self.events.iter().any(|t| t.newer)
     }
@@ -333,20 +430,30 @@ impl Surf {
             .retain(|&i| self.events[i].need.is_none_or(|need| need.met(collected)));
         // Before a teleport ends the round for the others.
         for idx in &self.touched {
-            if let Event::Deeds(deeds) = &self.events[*idx].event
-                && !self.left.contains(idx)
-            {
-                self.logic.touch(deeds);
+            if self.left.contains(idx) {
+                continue;
+            }
+            match &self.events[*idx].event {
+                Event::Deeds(deeds) => self.logic.touch(deeds),
+                Event::Progress(_) => self.progress = Some(*idx),
+                _ => {}
             }
         }
         for &idx in &self.touched {
             let Trigger { id, event: e, .. } = &self.events[idx];
-            if cmd.noclip != 0 && !matches!(e, Event::Teleport { .. } | Event::Deeds(_)) {
+            if cmd.noclip != 0 && matches!(e, Event::Push(_) | Event::Speed { .. }) {
                 continue;
             }
             self.contacts.push(*id);
             match *e {
-                Event::Deeds(_) => {}
+                Event::Deeds(_) | Event::Progress(_) => {}
+                Event::Back(exit) => {
+                    let last = self.progress.map(|i| &self.events[i].event);
+                    if let Some(&Event::Progress(dest)) = last {
+                        arrive(p, &mut self.carry, dest, None, exit);
+                        break;
+                    }
+                }
                 Event::Teleport {
                     dest,
                     mode,
@@ -355,42 +462,13 @@ impl Surf {
                     turn,
                     landmark,
                 } => {
-                    p.grounded = 0;
-                    p.teleports = p.teleports.saturating_add(1);
-                    // Feet-origin teleports lift one unit to clear the floor.
-                    // Landmark seams instead carry the offset and velocity.
-                    p.pos = if let Some(reference) = landmark {
-                        add(dest.pos, sub(p.pos, reference))
-                    } else {
-                        add(dest.pos, [0., 0., 1.])
+                    let exit = Exit {
+                        mode,
+                        speed,
+                        snap,
+                        turn,
                     };
-                    if turn {
-                        p.pitch = 0.;
-                        p.yaw = dest.yaw;
-                        if snap {
-                            let mut v = scale(forward([0., p.yaw, 0.]), p.speed());
-                            v[2] = p.vel[2];
-                            p.vel = v;
-                        }
-                    }
-                    if landmark.is_none() {
-                        if mode != 0 {
-                            self.carry = ZERO;
-                        }
-                        p.vel = match mode {
-                            1 => ZERO,
-                            2 => [0., 0., p.vel[2].min(0.)],
-                            3 => scale(
-                                forward([dest.pitch, dest.yaw, 0.]),
-                                if speed > 0. {
-                                    speed
-                                } else {
-                                    dot(p.vel, p.vel).sqrt()
-                                },
-                            ),
-                            _ => p.vel,
-                        };
-                    }
+                    arrive(p, &mut self.carry, dest, landmark, exit);
                     break;
                 }
                 Event::Speed {

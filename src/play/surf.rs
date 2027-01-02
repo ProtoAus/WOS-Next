@@ -60,6 +60,8 @@ pub(crate) struct Surf {
     touched: Vec<usize>,
     /// Touched a tick ago.
     left: Vec<usize>,
+    /// The last progress trigger someone stepped in.
+    progress: Option<usize>,
     pub logic: Logic,
     doors: Vec<Door>,
 }
@@ -70,6 +72,7 @@ pub(crate) struct Moment {
     contacts: Vec<i32>,
     touched: Vec<usize>,
     ramp_normal: V,
+    progress: Option<usize>,
     logic: logic::State,
 }
 /// A teleport that leads somewhere new: trigger box and exit.
@@ -176,6 +179,7 @@ impl Surf {
             contacts: self.contacts.clone(),
             touched: self.touched.clone(),
             ramp_normal: self.ramp_normal,
+            progress: self.progress,
             logic: self.logic.state.clone(),
         })
     }
@@ -199,6 +203,7 @@ impl Surf {
         m.contacts.clone_from(&self.contacts);
         m.touched.clone_from(&self.touched);
         m.ramp_normal = self.ramp_normal;
+        m.progress = self.progress;
         m.logic.clone_from(&self.logic.state);
     }
     #[allow(dead_code)]
@@ -215,6 +220,7 @@ impl Surf {
         self.contacts.clone_from(&m.contacts);
         self.touched.clone_from(&m.touched);
         self.ramp_normal = m.ramp_normal;
+        self.progress = m.progress;
         self.logic.state.clone_from(&m.logic);
         self.hulls.ride(self.logic.trains(1.));
     }
@@ -301,6 +307,7 @@ impl Surf {
             contacts: vec![],
             touched: vec![],
             left: vec![],
+            progress: None,
             logic,
             ramp_normal: ZERO,
         })
@@ -311,6 +318,7 @@ impl Surf {
         self.contacts.clear();
         self.touched.clear();
         self.ramp_normal = ZERO;
+        self.progress = None;
         self.logic.restart();
         self.hulls.ride(self.logic.trains(1.));
         self.spawn
