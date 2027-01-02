@@ -143,10 +143,17 @@ impl Input {
                 break;
             }
             if let Some(e) = event {
+                // Physical ownership still needs key-up during focus loss.
+                let fresh = self.presses.fresh(&e);
+                // The device's focus history survives scheduler replacement on
+                // a map load. Don't acquire binds or look from background input.
+                if wosnext::SURF_TRIAL && g.gamepad.unfocused && (2..=8).contains(&e.kind) {
+                    continue;
+                }
                 // Sample after advancing to this event, not at poll time. The
                 // same press still reaches the recording and the normal bind.
                 let captured = c.captured();
-                let press = self.presses.fresh(&e) && !captured;
+                let press = fresh && !captured;
                 if e.kind != 5 && !captured && !g.finder.observing() {
                     g.record_input(&e, c);
                 }
@@ -155,6 +162,9 @@ impl Input {
                     // when there is no frame scheduler to observe it.
                     let before = g.gamepad.buttons();
                     g.gamepad.event(&e, captured);
+                    if wosnext::SURF_TRIAL {
+                        g.discard_parked_taps(c);
+                    }
                     if press && before != g.gamepad.buttons() {
                         c.chase.dismiss();
                     }
@@ -187,6 +197,9 @@ impl Input {
                 } else {
                     c.event(&e);
                     g.actions(c);
+                    if wosnext::SURF_TRIAL {
+                        g.discard_parked_taps(c);
+                    }
                     g.release_turn(c);
                     if g.quit {
                         // A map command can precede focus, controller or close
@@ -226,3 +239,8 @@ fn speed(c: &Console) -> u64 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[cfg(surf_trial)]
+#[path = "../tools/surf-trial/native.rs"]
+mod native;

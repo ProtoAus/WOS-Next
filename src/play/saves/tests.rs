@@ -346,6 +346,38 @@ fn a_try_ends_where_the_map_sends_it_back() {
     assert_eq!(g.saves.trail.points, [[0., 0., 0.], [100., 0., 0.]]);
 }
 
+#[cfg(surf_trial)]
+#[test]
+fn trial_parked_taps_do_not_leak_into_resume() {
+    use crate::input::Input;
+    for release in [12_u64, 21] {
+        let (mut c, mut g) = (
+            Console::new("test", false),
+            Game::new("", Some(([0.; 3], [0.; 3]))).unwrap(),
+        );
+        c.run("bind h +sl_hold");
+        c.event(&Event::sample(1, 2, "H"));
+        c.actions.clear(); // emulate completed load at the start of the interval
+        g.saves.parked = true;
+        let mut q = Input::new(0);
+        let mut events = [
+            Event::sample(2_000_000, 2, "Space"),
+            Event::sample(3_000_000, 3, "Space"),
+            Event::sample(4_000_000, 12, ""),
+            Event::sample(5_000_000, 13, ""),
+            Event::sample(release * 1_000_000, 3, "H"),
+        ]
+        .into_iter();
+        q.poll(|| events.next());
+        let f = q.frame(30_000_000, &mut c, &mut g, false, |g, c| {
+            g.tick(c);
+            assert_eq!(g.cmd.jump, 0);
+            true
+        });
+        assert_eq!(f.states, if release < 15 { 2 } else { 1 });
+    }
+}
+
 #[test]
 fn window_keys_belong_to_it_only_while_it_is_open() {
     let mut c = Console::new("surf_test", false);

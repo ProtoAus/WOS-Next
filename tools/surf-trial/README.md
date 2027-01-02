@@ -12,6 +12,8 @@ Install a reviewed revision of `surf_anubis` (default), `surf_boreas`, `surf_dem
 - Put `--standard` first to opt out: `./wosnext --standard --offline --practice surf_demise`. Use this for persistent saves, recordings and SurfLab route searches.
 - Ordinary launches, `--offline` alone and sessions with additional options (e.g. capture, scripts or rooms) keep the standard desktop. The launcher chooses the executable; directly launching the regular Cargo binary does not switch movement.
 
+Brief jump, crouch and walk presses between two ticks count once. Losing focus or opening a menu clears pending presses. Direction keys still use the held state at the tick boundary; this mode does not try to infer partial input from the player's subsequent movement.
+
 This is an experiment, **not** a new ranked ruleset or an exact simulator of another game. It combines full-precision steering yaw, flat-ledge support checks, ramp contact ordering, prop sweep changes, movement-time scaling and drop teleport handling. Try grazing a flat lip without jumping, a deliberate landing, a jump, changing ramps, and a stage teleport. Small differences in starting position can still change which ramp catches the player. Don't use this executable to grade runs.
 
 ## Why a separate build?
@@ -46,3 +48,37 @@ cc -O2 -std=c11 -ffp-contract=off -I"$d/source" tools/surf-trial/test.c \
 ```
 
 These checks exercise the desktop tick, ordinary and late ledge landings, intentional jumps, steering smaller than one short-angle step, prop intervals, drop-state release and snapshot restore. They are not evidence of whole-map equivalence. Run the standard desktop and checker tests separately.
+
+### Paired command check (Garden, test binary only)
+
+The six synthetic keyboard, mouse and gamepad sequences pass through the input scheduler at 30, 60, 144 and 240 FPS. The test compares the commands and simulated players at every tick. It also checks two unobstructed trajectories against the air-acceleration and gravity equations in double precision. It needs the pinned `surf_garden.bsp`, not a display or a running game.
+
+```sh
+paired() {
+  cargo test --manifest-path tools/surf-trial/Cargo.toml --target-dir target --offline --locked \
+    --bin wosnext-surf-trial -- trial_native_commands --ignored --test-threads=1 --nocapture
+}
+# Export synthetic data only. Supply an absolute directory that does not exist yet.
+d=$(mktemp -d)
+SURF_TEST_OUT="$d/examples" paired
+# Re-simulate a pair. Replace this stem with a trusted independent trace.
+SURF_TEST_PAIR="$d/examples/landing" paired
+```
+
+Use one uninterrupted segment. The two ASCII files use tabs (shown below as spaces), decimal numbers and consecutive ticks. Use enough digits to round-trip each float. No column titles after the header. `HASH` is the lowercase SHA-256 of the pinned BSP.
+
+```text
+NAME.cmd.tsv:
+surf-cmd-v1 surf_garden HASH 0.015 800 150 5 4 75 260 3500
+1 pitch yaw forward side up jump duck walk
+...
+NAME.state.tsv:
+surf-state-v1 surf_garden HASH
+0 x y z vx vy vz grounded ducked
+1 x y z vx vy vz grounded ducked
+...
+```
+
+The command header lists tick seconds, gravity, air acceleration, ground acceleration, friction, stop speed, maximum wish speed and axis velocity cap. Supply the actual **pre-movement** view in degrees and user-command axes before speed limiting, including analog fractions. Yaw 0 faces +X; positive yaw turns toward +Y, positive side moves toward −Y at yaw 0. Buttons and ground/duck flags are 0 or 1. The initial state uses feet coordinates, full grip, settled posture, no prior buttons or pending trigger effects. State `i` is after command `i`, including map events.
+
+Only state 0 seeds the simulation. The test finishes the entire segment before comparing subsequent states. It reports peak 3D errors and fails on a position difference above 0.03 units, velocity difference above 0.02 units/s or a ground/duck mismatch. These are diagnostic tolerances, not competitive rules. Replaying the exported example checks plumbing, not an independent engine. A replay with quantized camera angles or inferred movement direction is not an exact command trace. Keep private traces outside the repository.

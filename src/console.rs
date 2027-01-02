@@ -327,6 +327,9 @@ pub struct Console {
     pub dx: f32,
     pub dy: f32,
     pub wheel: bool,
+    // Short physical presses survive release until the next practice command.
+    // Keep them separate from held owners: HUD queries never consume input.
+    pub(crate) taps: [bool; 3], // jump, duck, speed
     pub dirty: bool,
 }
 fn key(name: &str) -> String {
@@ -1167,6 +1170,15 @@ impl Console {
                     } else if pressed {
                         let entry = (button.clone(), action);
                         if !self.held.contains(&entry) {
+                            if wosnext::SURF_TRIAL
+                                && *button != Button::Console
+                                && let Some(i) = ["+jump", "+duck", "+speed"]
+                                    .iter()
+                                    .position(|&key| key == action)
+                                && !self.down(action)
+                            {
+                                self.taps[i] = true;
+                            }
                             self.held.push(entry);
                             if action == "+sl_hold" {
                                 self.actions.push_back("sl_load".into());
@@ -1185,6 +1197,7 @@ impl Console {
     }
     pub(crate) fn release(&mut self) {
         self.held.clear();
+        self.taps = [false; 3];
         self.wheel = false;
         self.dx = 0.;
         self.dy = 0.;

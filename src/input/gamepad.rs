@@ -39,7 +39,8 @@ impl Stick {
 pub struct Gamepad {
     sticks: [Stick; 2],
     buttons: [bool; 2],
-    unfocused: bool,
+    pub(crate) taps: [bool; 2],
+    pub(super) unfocused: bool,
 }
 
 impl Gamepad {
@@ -65,6 +66,7 @@ impl Gamepad {
             stick.release();
         }
         self.buttons = [false; 2];
+        self.taps = [false; 2];
     }
 
     pub(crate) fn loading_event(&mut self, e: &Event) {
@@ -83,10 +85,16 @@ impl Gamepad {
             11 if key < 4 && (-32768.0..=32767.0).contains(&e.dx) => {
                 self.sticks[key / 2].axis(key % 2, e.dx, blocked);
             }
-            12 | 13 if key < 2 => self.buttons[key] = e.kind == 12 && !blocked,
+            12 | 13 if key < 2 => {
+                let pressed = e.kind == 12 && !blocked;
+                if wosnext::SURF_TRIAL && pressed && !self.buttons[key] {
+                    self.taps[key] = true;
+                }
+                self.buttons[key] = pressed;
+            }
             14 => {
                 self.sticks = Default::default();
-                self.buttons = [false; 2];
+                self.release();
             }
             _ => {}
         }

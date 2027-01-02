@@ -456,6 +456,7 @@ impl Game {
             c.board_note(&e.to_string());
         }
         while let Some(action) = c.actions.pop_front() {
+            let revision = self.hud_revision;
             let (cmd, args) = action.split_once(' ').unwrap_or((&action, ""));
             let mut p = self.player;
             let xyz = args
@@ -786,8 +787,26 @@ impl Game {
                 }
                 _ => c.log("Expected finite coordinates: setpos x y z / setang pitch yaw"),
             }
+            if wosnext::SURF_TRIAL && self.hud_revision != revision {
+                // A placement must not inherit taps from the previous pose.
+                self.discard_taps(c);
+            }
         }
     }
+
+    fn discard_taps(&mut self, c: &mut Console) {
+        c.taps = [false; 3];
+        self.gamepad.taps = [false; 2];
+    }
+
+    // A save hold may begin and end entirely between simulation ticks. Keep
+    // genuinely held owners, but don't fire a completed tap on resume.
+    pub(crate) fn discard_parked_taps(&mut self, c: &mut Console) {
+        if self.saves.held() && c.down("+sl_hold") {
+            self.discard_taps(c);
+        }
+    }
+
     /// On the screen for a moment, and in the console.
     fn answer(&mut self, c: &mut Console, result: Result<String>) {
         match result {
@@ -845,6 +864,9 @@ impl Game {
     /// Sample the actual movement view. `prev` is render history and may
     /// already have been replaced by the landing pose on a teleport tick.
     pub fn tick_with_view(&mut self, c: &mut Console) -> Option<[f32; 2]> {
+        // Sample once, even if this interval is parked or belongs to a camera.
+        let [jump_tap, duck_tap, walk_tap] = std::mem::take(&mut c.taps);
+        let [pad_jump, pad_duck] = std::mem::take(&mut self.gamepad.taps);
         self.local_consent(c);
         if self.watching() || self.parked(c) {
             return None;
@@ -885,9 +907,11 @@ impl Game {
                 .clamp(-back_speed, forward_speed),
             side: (side + strafe).clamp(-1., 1.) * c.num("cl_sidespeed"),
             up: (held("+moveup") - held("+movedown")) as f32 * 450.,
-            jump: held("+jump").max((!observing && (c.wheel || jump)) as i32),
-            duck: held("+duck").max(duck as i32),
-            walk: held("+speed"),
+            jump: i32::from(
+                !observing && (c.down("+jump") || c.wheel || jump || jump_tap || pad_jump),
+            ),
+            duck: i32::from(!observing && (c.down("+duck") || duck || duck_tap || pad_duck)),
+            walk: i32::from(!observing && (c.down("+speed") || walk_tap)),
             noclip: self.noclip as i32,
             version: if wosnext::SURF_TRIAL { 25 } else { 24 },
             gravity: c.num("sv_gravity"),

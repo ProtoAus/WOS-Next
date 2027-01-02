@@ -23,6 +23,7 @@ struct Tick {
     side: f32,
     jump: i32,
     duck: i32,
+    walk: i32,
     pos: [f32; 3],
     yaw: f32,
     pitch: f32,
@@ -64,6 +65,7 @@ fn timeline(fps: u64, hitch: bool, events: impl IntoIterator<Item = Event>) -> V
                 side: g.cmd.side,
                 jump: g.cmd.jump,
                 duck: g.cmd.duck,
+                walk: g.cmd.walk,
                 pos: g.player.pos,
                 yaw: g.player.yaw,
                 pitch: g.player.pitch,
@@ -383,6 +385,108 @@ fn pad(ms: u64, kind: i32, key: i32, raw: i16) -> Event {
     let mut e = sample(ms, kind, "", raw as f32, 0.);
     e.key = key;
     e
+}
+
+#[test]
+fn trial_short_taps_are_sampled_once_per_interval() {
+    let events = || {
+        [
+            sample(1, 2, "Space", 0., 0.),
+            sample(6, 3, "Space", 0., 0.),
+            sample(9, 2, "Ctrl", 0., 0.),
+            sample(10, 3, "Ctrl", 0., 0.),
+            sample(15, 2, "Shift", 0., 0.),
+            sample(29, 3, "Shift", 0., 0.),
+            pad(30, 12, 0, 0), // exactly at the deadline: belongs to tick 3
+            pad(31, 13, 0, 0),
+            sample(61, 2, "Space", 0., 0.),
+            sample(70, 3, "Space", 0., 0.),
+            pad(71, 9, 0, 0), // cancel before sampling
+            pad(76, 10, 0, 0),
+        ]
+    };
+    for fps in [30, 60, 144, 240] {
+        for hitch in [true, false] {
+            let ticks = timeline(fps, hitch, events());
+            let tap = i32::from(wosnext::SURF_TRIAL);
+            assert_eq!((ticks[0].jump, ticks[0].duck), (tap, tap));
+            assert_eq!((ticks[1].jump, ticks[1].duck), (0, 0));
+            assert_eq!((ticks[0].walk, ticks[1].walk, ticks[2].walk), (0, tap, 0));
+            assert_eq!(ticks[2].jump, tap);
+            assert!(ticks[3..].iter().all(|t| t.jump == 0 && t.duck == 0));
+        }
+    }
+}
+
+#[cfg(surf_trial)]
+#[test]
+fn trial_taps_survive_remapping_but_not_capture_or_restart() {
+    let (mut c, mut g) = preview();
+    c.run("bind z +speed;bind x +jump");
+    c.event(&sample(1, 2, "Z", 0., 0.));
+    c.run("bind z +duck");
+    c.event(&sample(2, 3, "Z", 0., 0.));
+    assert!(!c.down("+speed"));
+    g.tick(&mut c);
+    assert_eq!((g.cmd.walk, g.cmd.duck), (1, 0));
+    g.tick(&mut c);
+    assert_eq!(g.cmd.walk, 0);
+    for interrupted in [false, true] {
+        c.event(&sample(32, 2, "X", 0., 0.));
+        c.event(&sample(33, 3, "X", 0., 0.));
+        for _ in 0..3 {
+            assert!(!c.down("+jump")); // HUD reads should not consume the tap
+        }
+        if interrupted {
+            c.release();
+        }
+        g.tick(&mut c);
+        assert_eq!(g.cmd.jump, i32::from(!interrupted));
+    }
+    c.event(&sample(45, 2, "X", 0., 0.));
+    c.event(&sample(59, 3, "X", 0., 0.));
+    c.run("restart");
+    g.actions(&mut c);
+    g.tick(&mut c);
+    assert_eq!(g.cmd.jump, 0);
+}
+
+#[cfg(surf_trial)]
+#[test]
+fn trial_key_up_while_unfocused_allows_a_fresh_press() {
+    let (mut c, mut g) = preview();
+    let mut q = Input::new(0);
+    q.pending.extend([
+        sample(1, 2, "W", 0., 0.),
+        pad(2, 9, 0, 0),
+        sample(3, 3, "W", 0., 0.),
+        pad(4, 10, 0, 0),
+    ]);
+    q.frame(5 * MS, &mut c, &mut g, false, |_, _| unreachable!());
+    assert!(q.presses.fresh(&sample(6, 2, "W", 0., 0.)));
+}
+
+#[cfg(surf_trial)]
+#[test]
+fn trial_focus_loss_blocks_new_presses_and_mouse_look_until_regain() {
+    let ticks = timeline(
+        30,
+        true,
+        [
+            pad(1, 9, 0, 0),
+            sample(2, 2, "W", 0., 0.),
+            sample(3, 2, "Space", 0., 0.),
+            sample(4, 5, "", 32., 12.),
+            sample(6, 8, "", 0., 1.),
+            pad(16, 10, 0, 0),
+            sample(31, 3, "W", 0., 0.),
+            sample(32, 2, "W", 0., 0.),
+        ],
+    );
+    for t in &ticks[..2] {
+        assert_eq!((t.forward, t.jump, t.yaw, t.pitch), (0., 0, 0., 0.));
+    }
+    assert_eq!(ticks[2].forward, 450.);
 }
 
 #[test]
