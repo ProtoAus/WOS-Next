@@ -150,6 +150,21 @@ pub const ROWS: &[Row] = &[
         ],
     },
     Row {
+        name: "Hit boxes in matches",
+        switch: &[
+            ("hud_hitboxes", "1"),
+            ("hud_hurtboxes", "1"),
+            ("hud_collisionboxes", "1"),
+            ("hud_pickupboxes", "1"),
+        ],
+        options: &[
+            opt("Hit, red", "hud_hitboxes", Kind::Flag),
+            opt("Hurt, green", "hud_hurtboxes", Kind::Flag),
+            opt("Collision, white", "hud_collisionboxes", Kind::Flag),
+            opt("Pickup, yellow", "hud_pickupboxes", Kind::Flag),
+        ],
+    },
+    Row {
         name: "All parts",
         switch: &[("cl_drawhud", "1")],
         options: &[

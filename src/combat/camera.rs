@@ -356,13 +356,15 @@ mod tests {
         // No cut when it leaves for the body.
         let body = fall::Fall::new(
             &|_, _, _| None,
+            |_| vec![],
             Rider {
                 launch: [280., 0., 430.],
                 ..victim()
             },
             false,
+            0,
         )
-        .at(9100);
+        .at(9100, true);
         let out = r.outside(None, 9100, Some(&body));
         assert!(length(sub(out.eye, shot.eye)) < 0.001);
         let out = r.outside(None, 9600, Some(&body));

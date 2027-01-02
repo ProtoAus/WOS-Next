@@ -9,6 +9,8 @@ mod geometry;
 use geometry::*;
 #[path = "sim/battle.rs"]
 mod battle;
+#[path = "sim/blow.rs"]
+mod blow;
 #[path = "sim/line.rs"]
 mod line;
 #[path = "sim/melee.rs"]
@@ -16,8 +18,10 @@ mod melee;
 use battle::Ball;
 #[path = "sim/bomb.rs"]
 mod bomb;
+pub use battle::pace;
 use bomb::Bomb;
 pub use bomb::bomb_window;
+pub use geometry::{BALL, NEAR, chest, height, pickup, reach, shaft};
 #[cfg(test)]
 #[path = "sim/tests.rs"]
 mod tests;
@@ -196,6 +200,8 @@ impl Match {
             ack: r.ack,
             kos: r.kos,
             deaths: r.deaths,
+            hits: r.hits,
+            wins: r.wins,
             ping: r.ping,
             vote_ffa: r.vote_ffa,
             weapon,
@@ -297,6 +303,10 @@ impl Match {
                 && !survivors.any(|r| r.id != top.id && r.round_kos == top.round_kos)
             {
                 self.s.champion = top.id;
+            }
+            let champion = self.s.champion;
+            for r in self.s.riders.iter_mut().filter(|r| r.id == champion) {
+                r.wins = r.wins.saturating_add(1);
             }
             self.bomb = Bomb::default();
             return;

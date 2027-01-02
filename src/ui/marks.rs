@@ -23,6 +23,37 @@ pub(super) enum Mark {
     Left,
     Right,
     Layers,
+    // A match (combat.rs).
+    Skull,
+    Bomb,
+    Bat,
+    Stick,
+    Lance,
+    Flame,
+    Star,
+    Aim,
+    Ball,
+    Seam,
+}
+/// Distance to a rod from `a` to `b` that is `r` thick at either end.
+fn rod([x, y]: [f32; 2], a: [f32; 2], b: [f32; 2], r: [f32; 2]) -> f32 {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let p = [x - a[0], y - a[1]];
+    let t = ((p[0] * d[0] + p[1] * d[1]) / (d[0] * d[0] + d[1] * d[1])).clamp(0., 1.);
+    (p[0] - t * d[0]).hypot(p[1] - t * d[1]) - (r[0] + (r[1] - r[0]) * t)
+}
+fn star(x: f32, y: f32) -> f32 {
+    const K: [f32; 2] = [0.809_017, -0.587_785_25];
+    let (r, inner) = (11., 0.45);
+    let mut p = [(x - 12.).abs(), 12.8 - y];
+    for k in [K, [-K[0], K[1]]] {
+        let over = 2. * (k[0] * p[0] + k[1] * p[1]).max(0.);
+        p = [p[0] - over * k[0], p[1] - over * k[1]];
+    }
+    p = [p[0].abs(), p[1] - r];
+    let b = [-inner * K[1], inner * K[0] - 1.];
+    let h = ((p[0] * b[0] + p[1] * b[1]) / (b[0] * b[0] + b[1] * b[1])).clamp(0., r);
+    (p[0] - b[0] * h).hypot(p[1] - b[1] * h) * (p[1] * b[0] - p[0] * b[1]).signum()
 }
 
 impl Mark {
@@ -136,6 +167,12 @@ impl Mark {
             Self::Clock => &[&[(12, 6), (12, 12), (16, 14)]],
             Self::Left => &[&[(15, 5), (8, 12), (15, 19)]],
             Self::Right => &[&[(9, 5), (16, 12), (9, 19)]],
+            Self::Aim => &[
+                &[(12, 1), (12, 7)],
+                &[(12, 17), (12, 23)],
+                &[(1, 12), (7, 12)],
+                &[(17, 12), (23, 12)],
+            ],
             Self::Layers => &[
                 &[(2, 8), (12, 3), (22, 8), (12, 13), (2, 8)],
                 &[(2, 12), (12, 17), (22, 12)],
@@ -144,12 +181,70 @@ impl Mark {
             _ => &[],
         }
     }
+    /// The filled ones: how far outside them this is.
+    fn solid(self, x: f32, y: f32) -> Option<f32> {
+        let p = [x, y];
+        let disc = |cx: f32, cy: f32, r: f32| (x - cx).hypot(y - cy) - r;
+        let ring = |cx, cy, r, w: f32| disc(cx, cy, r).abs() - w;
+        Some(match self {
+            Self::Skull => {
+                let jaw = (x - 12.).abs() - 4.9;
+                let jaw = jaw.max((y - 16.5).abs() - 5.3);
+                let holes = disc(8.3, 11., 2.6)
+                    .min(disc(15.7, 11., 2.6))
+                    .min(rod(p, [12., 13.8], [12., 15.2], [0.3, 1.1]))
+                    .min(rod(p, [10.4, 18.6], [10.4, 23.], [0.55; 2]))
+                    .min(rod(p, [13.6, 18.6], [13.6, 23.], [0.55; 2]));
+                disc(12., 10.2, 9.).min(jaw).max(-holes)
+            }
+            Self::Bomb => {
+                let shine = ring(9.5, 14.5, 5., 0.7).max(x + y - 20.5);
+                disc(9.8, 14.8, 8.2)
+                    .max(-shine)
+                    .min(rod(p, [14.6, 9.8], [16.2, 8.2], [2.3; 2]))
+                    .min(rod(p, [16.4, 8.], [18.8, 4.6], [0.8; 2]))
+                    .min(rod(p, [18.8, 4.6], [22., 3.2], [0.8, 1.5]))
+            }
+            Self::Bat => rod(p, [2.9, 21.1], [3.1, 20.9], [1.9; 2])
+                .min(rod(p, [3., 21.], [11., 13.], [1., 1.25]))
+                .min(rod(p, [11., 13.], [16., 8.], [1.25, 2.8]))
+                .min(rod(p, [16., 8.], [20.4, 3.6], [2.8, 2.9])),
+            Self::Stick => rod(p, [2.4, 21.6], [8.4, 15.6], [1.7; 2]).min(rod(
+                p,
+                [8., 16.],
+                [22., 2.],
+                [1., 0.9],
+            )),
+            Self::Lance => rod(p, [1.8, 22.2], [17., 7.], [1.2, 0.9])
+                .min(rod(p, [4.6, 14.6], [9.4, 19.4], [0.9; 2]))
+                .min(rod(p, [16.4, 7.6], [22.6, 1.4], [2.6, 0.1])),
+            Self::Flame => {
+                let body = rod(p, [12., 15.4], [14.4, 1.6], [7.4, 0.2]).min(rod(
+                    p,
+                    [9.4, 15.8],
+                    [6.6, 7.4],
+                    [5., 0.2],
+                ));
+                body.max(-rod(p, [12., 18.2], [13., 10.6], [3.2, 0.2]))
+            }
+            Self::Star => star(x, y),
+            Self::Ball => disc(12., 12., 11.),
+            Self::Seam => ring(-2.6, 12., 9.6, 0.85)
+                .min(ring(26.6, 12., 9.6, 0.85))
+                .max(disc(12., 12., 10.6)),
+            _ => return None,
+        })
+    }
     fn alpha(self, x: f32, y: f32) -> u8 {
+        if let Some(d) = self.solid(x, y) {
+            return (255. * (0.5 - 2. * d).clamp(0., 1.)) as u8;
+        }
         let ring = |cx: f32, cy: f32, r: f32| ((x - cx).hypot(y - cy) - r).abs();
         let mut d = match self {
             Self::Radio => ring(12., 12., 1.),
             Self::Search => ring(10.5, 10.5, 7.),
             Self::Clock => ring(12., 12., 9.5),
+            Self::Aim => ring(12., 12., 7.).min(ring(12., 12., 0.4)),
             Self::People => ring(9., 7.5, 4.),
             Self::Play => {
                 return (255.
@@ -205,10 +300,23 @@ const OTHER: [Mark; 8] = [
     Mark::Right,
     Mark::Layers,
 ];
-const _: () = assert!((TABS.len() + OTHER.len()) * HEIGHT as usize <= ATLAS_W as usize);
+const MATCH: [Mark; 10] = [
+    Mark::Skull,
+    Mark::Bomb,
+    Mark::Bat,
+    Mark::Stick,
+    Mark::Lance,
+    Mark::Flame,
+    Mark::Star,
+    Mark::Aim,
+    Mark::Ball,
+    Mark::Seam,
+];
+const _: () =
+    assert!((TABS.len() + OTHER.len() + MATCH.len()) * HEIGHT as usize <= ATLAS_W as usize);
 
 pub(crate) fn install(bitmap: &mut [u8]) {
-    for m in TABS.into_iter().chain(OTHER) {
+    for m in TABS.into_iter().chain(OTHER).chain(MATCH) {
         let (x, y) = m.origin();
         for j in 0..CELL as usize {
             let start = (y + j) * ATLAS_W as usize + x;
@@ -247,7 +355,7 @@ mod tests {
         bitmap[..border].fill(47);
         install(&mut bitmap);
         assert!(bitmap[..border].iter().all(|&a| a == 47));
-        for m in TABS.into_iter().chain(OTHER) {
+        for m in TABS.into_iter().chain(OTHER).chain(MATCH) {
             let (x, y) = m.origin();
             let mut lit = 0;
             for j in 0..CELL as usize {

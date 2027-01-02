@@ -99,9 +99,35 @@ pub fn demonstrate(p: &mut Pose, surface: usize, t: f32, carry: bool, ducked: bo
     }
 }
 
+/// How fast a posture is changing. It gathers pace and settles again: nobody
+/// snaps from one stance into the next.
+#[derive(Default)]
+struct Pace(f32);
+impl Pace {
+    /// `rate`: some four of its parts of a second until nearly there.
+    fn step(&mut self, value: &mut f32, goal: f32, rate: f32, dt: f32) {
+        if dt == 0. {
+            (*value, self.0) = (goal, 0.);
+            return;
+        }
+        let off = *value - goal;
+        let gain = (self.0 + rate * off) * dt;
+        let keep = (-rate * dt).exp();
+        self.0 = (self.0 - rate * gain) * keep;
+        let next = goal + (off + gain) * keep;
+        // Never past it, however short the change before.
+        *value = if (next - goal) * off < 0. { goal } else { next };
+        if (*value - goal).abs() < 0.02 {
+            (*value, self.0) = (goal, 0.);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Tracker {
     last: Option<f32>,
+    /// Of air, ramp and upright.
+    pace: [Pace; 3],
     next: f32,
     last_root: V,
     last_facing: (f32, f32),
@@ -263,11 +289,8 @@ impl Tracker {
         }
         self.state.carry = step.carry;
         let goal = if step.ducked { 0. } else { 1. };
-        self.state.upright +=
-            (goal - self.state.upright) * if first { 1. } else { 1. - (-21. * dt).exp() };
-        if (goal - self.state.upright).abs() < 0.01 {
-            self.state.upright = goal;
-        }
+        let since = if first { 0. } else { dt };
+        self.pace[2].step(&mut self.state.upright, goal, 14., since);
         let marks = self.update(
             pose,
             samples,
@@ -345,20 +368,16 @@ impl Tracker {
             } else {
                 0.
             };
-        state.air += (flight - state.air) * mix;
-        if state.air < 0.001 {
-            state.air = 0.;
-        }
-        state.ramp += ((if supported { ramp } else { 0. }) - state.ramp) * mix;
+        let bank = if supported { ramp } else { 0. };
         // Settle promptly even on short ramps instead of waiting for the
         // asymptotic tail. Entering from air must still respect its weight.
-        if supported && ramp == 1. && state.ramp > 0.975 {
+        self.pace[0].step(&mut state.air, flight, 20., dt);
+        self.pace[1].step(&mut state.ramp, bank, 20., dt);
+        if bank == 1. && state.ramp > 0.96 {
             state.ramp = 1.;
-            if state.air < 0.025 {
+            if state.air < 0.04 {
                 state.air = 0.;
             }
-        } else if state.ramp < 0.001 {
-            state.ramp = 0.;
         }
         state.ramp = state.ramp.min(1. - state.air);
         if state.ramp == 0. {
@@ -371,13 +390,13 @@ impl Tracker {
                 self.leading = if lateral < 0. { -1. } else { 1. };
             }
             let hand = state.brace.get_or_insert(self.leading);
-            *hand += (self.leading - *hand).clamp(-12. * dt, 12. * dt);
+            *hand += (self.leading - *hand).clamp(-8. * dt, 8. * dt);
         }
         state.ground = 1. - state.air - state.ramp;
         state.vertical += (vz - state.vertical) * mix;
         state.side += (side / 550. - state.side) * mix;
         state.side = state.side.clamp(-1., 1.);
-        if state.air > 0. {
+        if state.air + state.ramp > 0. {
             // Change angular speed, never phase, on A/D reversal. Ignore
             // stick noise at centre but keep a gentle orbit with no input.
             let input = strafe.clamp(-1., 1.);
@@ -442,7 +461,7 @@ mod tests {
         };
         assert!(tick(floor(0.), 0.).is_none());
         assert!(tick(bank, 1.).is_none());
-        for _ in 0..26 {
+        for _ in 0..32 {
             tick(bank, 1.);
         }
         assert!(tick(bank, 1.).unwrap().hand.is_some());
@@ -550,8 +569,10 @@ mod tests {
                 assert!((gap(pose[loaded].pos()) - 4.).abs() < 0.001);
                 let clearance = gap(pose[free].pos()) - 4.;
                 if !ducked {
-                    assert!(clearance > 1. && marks.second_boot.is_none());
-                } else if i >= 75 {
+                    // Standing up again begins gently.
+                    assert!(clearance > 1. || (100..112).contains(&i), "{i} {clearance}");
+                    assert!(marks.second_boot.is_none());
+                } else if i >= 92 {
                     assert!(clearance.abs() < 0.001);
                     assert!(gap(marks.second_boot.unwrap()).abs() < 0.001);
                 }

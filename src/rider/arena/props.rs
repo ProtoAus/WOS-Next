@@ -249,10 +249,20 @@ impl Art<'_> {
     /// A hand closed round a ball of radius `r` that lies in it: the palm
     /// under it, four fingers up its far side and over the middle, the thumb
     /// up the other. side: as in `fist`; grip: 1 tight, less to show more of
-    /// the ball.
-    pub(super) fn cup(&mut self, g: &rig::Glove, side: f32, size: f32, r: f32, grip: f32) {
+    /// the ball, and then how far the hand has let go of it.
+    pub(super) fn cup(
+        &mut self,
+        g: &rig::Glove,
+        side: f32,
+        size: f32,
+        r: f32,
+        [grip, open]: [f32; 2],
+    ) {
         let (thumb, back) = square(g);
         let out = scale(back, -1.);
+        // Straighter fingers, and as long as before.
+        let bend = 1. - 0.62 * open;
+        let (grip, r) = (grip * bend, r / bend);
         let (palm, middle) = (seat(g, side, size, 0.), seat(g, side, size, r));
         let up = facing_out(g, side);
         // On the ball: degrees up from the palm, on the side `turn` degrees
@@ -345,20 +355,22 @@ impl Art<'_> {
             _ => WHITE,
         };
         if matches!(o.kind, Kind::Stick | Kind::Lance) {
-            let axis = yaw([0.39, 0., 0.92], (phase * 0.44).sin_cos());
-            let weapon = if o.kind == Kind::Lance {
-                Weapon::Lance
+            // Upright and a little tilted, turning and bobbing over its light.
+            let (weapon, warm) = if o.kind == Kind::Lance {
+                (Weapon::Lance, 0xe2b8ff)
             } else {
-                Weapon::Stick
+                (Weapon::Stick, 0xffebb8)
             };
-            self.weapon(
-                weapon,
-                along(p, Z, 3.),
-                axis,
-                0.55,
-                [INK, color],
-                dist < 880. && self.batch.instances.len() < 1024,
-            );
+            let t = self.time + (o.id % 53) as f32;
+            let axis = yaw([0.34, 0., 0.94], (t * 0.9).sin_cos());
+            let half = 0.5 * (swing::reach(weapon) - 14. - 8.) * 0.8;
+            let bob = 7. + 2.5 * (t * 2.1).sin();
+            let middle = along(o.pos, Z, half * axis[2] + bob);
+            let grip = along(middle, axis, -half);
+            let close = dist < 880. && self.batch.instances.len() < 1024;
+            self.weapon(weapon, grip, axis, 0.8, [INK, color], close);
+            self.spotlight(along(o.pos, Z, -3.), warm, t, dist);
+            return;
         } else {
             self.ball(p, o.kind == Kind::Fire, phase * 0.38, 1.);
             self.lying(p, o.kind == Kind::Fire, phase, dist);
@@ -533,26 +545,31 @@ impl Art<'_> {
             }
         }
     }
+    /// Where somebody was hit: a bomb throws a ring, a bat a small flash and
+    /// a few splinters.
     pub(super) fn burst(&mut self, p: V, t: f32, bomb: bool) {
-        let radius = (1. - (1. - t).powi(3)) * if bomb { 61. } else { 34. };
+        let grown = 1. - (1. - t).powi(3);
+        let radius = grown * if bomb { 61. } else { 15. };
+        let size = if bomb { 0.7 } else { 0.42 };
         let point = |i| add(p, yaw([radius, 0., 0.], (i as f32 * TAU / 14.).sin_cos()));
         for i in 0..14 {
-            self.glow(
-                point(i),
-                point(i + 1),
-                1.8 * (1. - t),
-                if bomb { AMBER } else { ICE },
-            );
+            if bomb {
+                self.glow(point(i), point(i + 1), 1.1 * (1. - t), AMBER);
+            }
             if i % 2 == 0 {
-                let chip = along(point(i), Z, (20. + i as f32 * 4.) * 4. * t * (1. - t));
+                let rise = (20. + i as f32 * 4.) * 4. * t * (1. - t) * size;
+                let chip = along(point(i), Z, rise);
                 self.taper(
                     mix(p, chip, 0.85),
                     chip,
-                    [1.6 * (1. - t), 0.22],
+                    [1.6 * size * (1. - t), 0.22 * size],
                     [WHITE, FLAME],
                     Finish::Trail,
                 );
             }
+        }
+        if !bomb {
+            self.pop(p, 20. * (0.5 + 0.5 * grown), 0xbfe6ff, (1. - t) * (1. - t));
         }
     }
 }

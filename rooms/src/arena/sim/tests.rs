@@ -328,7 +328,7 @@ fn command_gap_not_arrival_drives_toss_and_fire_power() {
         let b = g.m.s.objects.iter().find(|o| o.kind == Kind::Fire).unwrap();
         assert_eq!(b.hot, hot, "gap={gap}");
         if hot {
-            assert!((1575.0..=2551.).contains(&len(b.vel)));
+            assert!((1365.0..=2211.).contains(&len(b.vel)));
         }
     }
 }
@@ -802,7 +802,10 @@ fn knockout_carries_the_launch_deaths_and_pickup_time() {
     let r = g.m.s.riders[1];
     assert!(!r.alive && r.ko_ms > 0);
     assert_eq!((r.deaths, r.ping, r.killer), (1, 120, 1));
-    assert!((r.launch[0] - 280.).abs() < 0.1 && r.launch[2] == 430.);
+    // Hit by the barrel: on, up, and to the left on a forehand.
+    assert!(r.launch[0] > 250. && r.launch[1] > 100. && r.launch[2] > 250.);
+    assert_eq!((r.blow.cause, r.blow.dizzy), (Cause::Bat, false));
+    assert!(r.blow.spot[0] < 0. && r.blow.spot[2] > 20. && r.blow.wait > 0);
     assert_eq!(g.m.s.riders[0].launch, [0.; 3]);
     // The count survives the next round; the body does not.
     g.advance(600);
@@ -814,4 +817,98 @@ fn knockout_carries_the_launch_deaths_and_pickup_time() {
     g.advance(40);
     assert_eq!(g.m.s.riders[0].fires, 1);
     assert!(g.m.s.riders[0].pickup_ms > 0);
+}
+
+/// Throw a ball up and hit it `off` degrees beside somebody who runs across
+/// at `run` units/s with their back to you. Its speed, and whether it hit.
+fn pitched(kind: Kind, distance: f32, off: f32, run: f32) -> (f32, bool) {
+    let mut g = Game::live(Mode::Battle, distance);
+    g.m.s.riders[0].fires = u8::from(kind == Kind::Fire);
+    g.m.s.riders[1].yaw = 0.;
+    g.m.s.riders[1].vel = [0., run, 0.];
+    // At where a runner is once the bat meets the ball, and ahead of them.
+    let lead = (run * 0.585).atan2(distance).to_degrees() + (run / 1700.).asin().to_degrees();
+    g.m.s.riders[0].yaw = lead + off;
+    g.press(0, 2);
+    g.advance(27);
+    g.press(0, 1);
+    let mut speed = 0f32;
+    for _ in 0..160 {
+        g.advance(1);
+        g.m.s.riders[1].yaw = 0.;
+        if let Some(o) = g.m.s.objects.iter().find(|o| o.hot) {
+            speed = speed.max(o.vel[0].hypot(o.vel[1]));
+            assert_eq!(o.kind, kind);
+        }
+        if g.m.s.riders[1].dizzy_until > 0 {
+            return (speed, true);
+        }
+    }
+    (speed, false)
+}
+#[test]
+fn a_hit_ball_curves_onto_them_and_a_fireball_faster_and_harder() {
+    for run in [0., 400.] {
+        for side in [-1., 1.] {
+            assert!(pitched(Kind::Ball, 1000., 14. * side, run).1);
+            // Too far off for a baseball, not for a fireball; neither turns round.
+            assert!(!pitched(Kind::Ball, 1000., 20. * side, run).1);
+            assert!(pitched(Kind::Fire, 1000., 20. * side, run).1);
+            assert!(!pitched(Kind::Fire, 1000., 40. * side, run).1);
+        }
+    }
+    let speed = |kind| pitched(kind, 2000., 90., 0.).0;
+    let times = speed(Kind::Fire) / speed(Kind::Ball);
+    assert!((1.28..1.32).contains(&times), "{times}");
+}
+#[test]
+fn a_ball_is_yours_once_you_touch_a_box_of_32_by_32_by_64() {
+    for kind in [Kind::Ball, Kind::Fire] {
+        let [lo, hi] = pickup(kind);
+        assert_eq!(sub(hi, lo), [32., 32., 64.]);
+    }
+    let taken = |at: V| {
+        let mut g = Game::new(Mode::Battle, 1, 0.);
+        g.w.stock = vec![(Kind::Ball, [500., 0., 0.])];
+        g.advance(1);
+        g.m.s.riders[0].balls = 0;
+        let ball = g.m.s.objects[0].pos;
+        g.m.s.riders[0].pos = add(ball, at);
+        g.advance(60);
+        g.m.s.riders[0].balls == 1
+    };
+    // 16 of the ball's and 16 of yours.
+    for (at, yours) in [
+        ([31., 0., 0.], true),
+        ([-31., 31., 0.], true),
+        ([33., 0., 0.], false),
+        ([0., -33., 0.], false),
+        ([0., 0., 60.], true),
+        ([0., 0., 61.], false),
+    ] {
+        assert_eq!(taken(at), yours, "{at:?}");
+    }
+}
+#[test]
+#[ignore = "prints how far off an aim may be"]
+fn aim_table() {
+    for kind in [Kind::Ball, Kind::Fire] {
+        for distance in [300., 600., 1000., 1600.] {
+            for run in [0., 400.] {
+                let reach = |sign: f32| {
+                    (0..80)
+                        .map(|n| n as f32 * 0.5)
+                        .take_while(|a| pitched(kind, distance, sign * a, run).1)
+                        .count() as f32
+                        * 0.5
+                };
+                let (speed, _) = pitched(kind, distance, 0., run);
+                println!(
+                    "{kind:?} {distance} run {run}: -{} +{} at {speed}",
+                    reach(-1.),
+                    reach(1.)
+                );
+            }
+        }
+    }
 }

@@ -43,7 +43,7 @@ void prop(){
             // End on: nothing to hang it on, so it faces the eye after all.
             x=normalize(side+x*.02*length(motion.xyz)*length(sight));
             local.y=.5+.5*local.y;
-            p+=motion.xyz*(1.18*local.y-.18);
+            p+=motion.xyz*(finish==30.?local.y:1.18*local.y-.18);
             p+=x*local.x*feetYaw.w;
         }else p+=(x*local.x+y*local.y)*feetYaw.w;
         normal=vec3(0,0,1);

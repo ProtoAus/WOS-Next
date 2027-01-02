@@ -4,7 +4,7 @@
 use super::{RecvStream, Result, SendStream};
 use crate::arena::{BUILD, Mode};
 
-const VERSION: &[u8; 4] = b"WSA2";
+const VERSION: &[u8; 4] = b"WSA3";
 #[cfg(feature = "relay")]
 pub const INPUT: usize = 64;
 pub const UPDATE: usize = 32768;

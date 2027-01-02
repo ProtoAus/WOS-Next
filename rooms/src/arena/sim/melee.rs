@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::*;
 
-pub(super) fn reach(w: Weapon) -> f32 {
-    match w {
-        Weapon::Bat => 58.,
-        Weapon::Stick => 96.,
-        Weapon::Lance => 160.,
-    }
-}
-
 fn in_front(world: &impl World, attacker: Rider, target: Rider, weapon: Weapon) -> Option<f32> {
     let c = chest(attacker);
     let d = sub(c, target.pos);
@@ -37,10 +29,11 @@ fn in_front(world: &impl World, attacker: Rider, target: Rider, weapon: Weapon) 
 }
 
 impl Match {
-    pub(super) fn dizzy(&mut self, i: usize, direction: V) {
+    /// False if they are out or dizzy already.
+    pub(super) fn dizzy(&mut self, i: usize, direction: V) -> bool {
         let r = &mut self.s.riders[i];
         if !r.alive || r.dizzy_until > self.s.now_ms {
-            return;
+            return false;
         }
         r.dizzy_until = self.s.now_ms + 3000;
         if self.s.mode == Mode::Bomb {
@@ -54,9 +47,11 @@ impl Match {
         } else {
             add(r.vel, add(mul(unit(flat(direction)), 300.), up(75.)))
         };
+        true
     }
 
-    pub(super) fn knockout(&mut self, world: &impl World, i: usize, killer: u32, impulse: V) {
+    pub(super) fn knockout(&mut self, world: &impl World, i: usize, killer: u32, hit: blow::Hit) {
+        let impulse = hit.launch;
         let now = self.s.now_ms;
         let r = self.s.riders[i];
         if !r.alive {
@@ -85,6 +80,10 @@ impl Match {
         let victim = &mut self.s.riders[i];
         victim.alive = false;
         victim.launch = impulse;
+        victim.blow = Blow {
+            dizzy: victim.dizzy_until > now,
+            ..hit.blow
+        };
         victim.deaths = victim.deaths.saturating_add(live.into());
         victim.ko_ms = now;
         victim.killer = by.map_or(0, |_| killer);
@@ -93,7 +92,8 @@ impl Match {
         victim.dizzy_until = 0;
     }
 
-    fn victim(&self, world: &impl World, i: usize) -> Option<usize> {
+    /// Who the swing of `i` reaches first, and both as they stood then.
+    fn victim(&self, world: &impl World, i: usize) -> Option<(usize, Rider, Rider)> {
         let now = self.s.now_ms;
         let r = self.s.riders[i];
         let age = now - r.swing_ms;
@@ -140,10 +140,11 @@ impl Match {
                 if let Some(dist) = in_front(world, a, target, s.weapon)
                     && (dist < nearest
                         || dist == nearest
-                            && best.is_some_and(|k: usize| b.id < self.s.riders[k].id))
+                            && best
+                                .is_some_and(|(k, ..): (usize, _, _)| b.id < self.s.riders[k].id))
                 {
                     nearest = dist;
-                    best = Some(j);
+                    best = Some((j, a, target));
                 }
             }
             if best.is_some() {
@@ -164,16 +165,20 @@ impl Match {
             {
                 continue;
             }
-            let Some(j) = self.victim(world, i) else {
+            let Some((j, from, target)) = self.victim(world, i) else {
                 continue;
             };
+            let weapon = self.players[i].swing.weapon;
+            let (vel, age) = (self.s.riders[j].vel, now - r.swing_ms);
+            let hit = blow::bat(from, target, vel, weapon, r.swing_side, age);
             self.players[i].swing.landed = true;
             self.players[i].last_word = 0;
             self.s.riders[i].hit_ms = now;
-            let direction = look(r.yaw, 0.);
             match self.s.mode {
-                Mode::Battle => self.knockout(world, j, r.id, add(mul(direction, 280.), up(430.))),
-                Mode::Bomb => self.dizzy(j, direction),
+                Mode::Battle => self.knockout(world, j, r.id, hit),
+                Mode::Bomb => {
+                    self.dizzy(j, hit.way);
+                }
             }
         }
     }

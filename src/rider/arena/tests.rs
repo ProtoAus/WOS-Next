@@ -490,6 +490,9 @@ fn a_knocked_out_rider_falls_in_one_piece_and_fades() {
         ground: [0., 0.6, 0.8],
         landed,
         age: 1.1,
+        struck: 1.1,
+        feet: [100., 10., 0.],
+        shape: None,
         fade,
         bat: Some(([160., 0., 20.], [1., 0., 0.])),
     };
@@ -541,4 +544,76 @@ fn scoop_reaches_the_floor_then_settles_exactly() {
     assert!(ball(&s)[2] < rest - 8.);
     s.now_ms = 1700;
     assert!((ball(&s)[2] - rest).abs() < 0.7);
+}
+
+#[test]
+fn hitboxes_are_drawn_only_when_asked_for_and_fit_the_budget() {
+    let mut s = shot((1..=12).map(rider).collect());
+    s.now_ms = 5000;
+    s.mode = Mode::Bomb;
+    for (i, r) in s.riders.iter_mut().enumerate() {
+        r.pos = [90. + 40. * i as f32, 30. * (i % 5) as f32 - 60., 0.];
+        r.swing_ms = 4820;
+        r.swing_side = 1 + (i % 2) as u8;
+    }
+    s.objects = (0..60)
+        .map(|id| Object {
+            id,
+            pos: [120. + 8. * id as f32, 0., 4.],
+            ..Default::default()
+        })
+        .collect();
+    let mut stage = stage(&s, 1);
+    let plain = paint(&stage, &camera());
+    stage.boxes = 15;
+    let boxed = paint(&stage, &camera());
+    check_batch(&boxed);
+    let lines = |b: &Batch, color: u32| {
+        let edge = |v: &&Instance| v.paint[2] == Finish::Light as u8 as f32;
+        let white = Instance::new([0.; 3], (0., 0.), Z, [color; 2], 1.).paint[0];
+        b.instances
+            .iter()
+            .filter(edge)
+            .filter(|v| v.paint[0] == white)
+            .count()
+    };
+    assert_eq!(lines(&plain, 0xdfe6f5), 0);
+    // Eleven others, twelve edges each; never the one you look out of.
+    assert!(lines(&boxed, 0x46f07c) > 11 * 12);
+    let loose = std::mem::take(&mut stage.snapshot.objects);
+    assert_eq!(lines(&paint(&stage, &camera()), 0x46f07c), 11 * 12);
+    stage.snapshot.objects = loose;
+    // Nor the ball you throw up: in the match it starts in your chest.
+    let mut tossed = stage.snapshot.clone();
+    tossed.objects = vec![Object {
+        owner: 1,
+        state: Flight::Toss,
+        pos: [0., 0., 40.],
+        ..Default::default()
+    }];
+    std::mem::swap(&mut stage.snapshot, &mut tossed);
+    assert_eq!(lines(&paint(&stage, &camera()), 0xdfe6f5), 11 * 12);
+    stage.snapshot.objects[0].owner = 2;
+    assert_eq!(lines(&paint(&stage, &camera()), 0xdfe6f5), 12 * 12);
+    std::mem::swap(&mut stage.snapshot, &mut tossed);
+    // One kind at a time.
+    for (bit, color) in [(1, 0xff3b2e), (2, 0x46f07c), (4, 0xdfe6f5), (8, 0xffc83a)] {
+        stage.boxes = bit;
+        let one = paint(&stage, &camera());
+        for (other, c) in [(1, 0xff3b2e), (2, 0x46f07c), (4, 0xdfe6f5), (8, 0xffc83a)] {
+            assert_eq!(lines(&one, c) > 0, other == bit, "{bit} {color:x} {c:x}");
+        }
+    }
+}
+#[test]
+fn a_toss_moves_hand_and_ball_without_a_jump() {
+    use super::view::toss_position;
+    let mut last = toss_position(0);
+    for ms in 1..=700 {
+        let next = toss_position(ms);
+        let d = sub(next, last);
+        // 900 units a second at most, on a ball an arm away.
+        assert!(dot(d, d).sqrt() < 0.9, "{ms}: {d:?}");
+        last = next;
+    }
 }

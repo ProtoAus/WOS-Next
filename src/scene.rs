@@ -335,7 +335,7 @@ struct Bake<'a> {
     sw: usize,
     sh: usize,
     bump: bool,
-    block: &'a [u8],
+    block: std::borrow::Cow<'a, [u8]>,
 }
 fn lightmap(f: &Files, workers: usize) -> Result<LightAtlas> {
     let faces = &f["7"];
@@ -384,6 +384,12 @@ fn lightmap(f: &Files, workers: usize) -> Result<LightAtlas> {
     let (mut x, mut y, mut row) = (1, 2, 0);
     // Layout and input bounds checks remain serial and deterministic.
     let mut work = Vec::with_capacity(plan.len());
+    // Lamps that a map can switch have a layer of their own in each face.
+    let layered = |id: usize| !matches!(faces[56 * id + 17], 0 | 255);
+    let styles = plan
+        .iter()
+        .any(|&(_, _, id, _)| layered(id))
+        .then(|| lightmap::layers::Styles::read(f));
     let mut samples = 0;
     let mut row_starts = vec![(0, 0)];
     for (sh, sw, id, addr) in plan.into_iter().rev() {
@@ -409,7 +415,17 @@ fn lightmap(f: &Files, workers: usize) -> Result<LightAtlas> {
         });
         let ti = faces.h(56 * id + 10)? * 72;
         let bump = f["6"].u(ti + 64)? & 0x800 != 0;
-        let block = light.span(addr, sw * sh * if bump { 16 } else { 4 })?;
+        let size = sw * sh * if bump { 16 } else { 4 };
+        let block = light.span(addr, size)?;
+        let block = match &styles {
+            Some(styles) if layered(id) => {
+                let own = [16, 17, 18, 19].map(|i| faces[56 * id + i]);
+                styles
+                    .sum(own, size, sw * sh * 4, &light[addr..])
+                    .unwrap_or(block.into())
+            }
+            _ => block.into(),
+        };
         work.push(Bake {
             x: x - 1,
             y: y - 1,

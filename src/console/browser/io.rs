@@ -263,9 +263,14 @@ struct Photo {
 }
 
 #[derive(Clone, Copy)]
-struct Playing<'a> {
-    board: &'a Board,
-    leg: (usize, usize),
+enum Playing<'a> {
+    Board {
+        board: &'a Board,
+        leg: (usize, usize),
+    },
+    /// A match: who is in it.
+    #[cfg(feature = "rooms")]
+    Riders,
 }
 
 pub(super) struct Assets {
@@ -509,10 +514,35 @@ impl Browser {
         if refresh {
             self.io.pages.retain(|(k, _, _)| !k.ranked(id, leg));
         }
-        self.service_inner(now, Some(Playing { board, leg }));
+        self.service_inner(now, Some(Playing::Board { board, leg }));
     }
 
-    fn play_job(&self, Playing { board, leg }: Playing) -> Option<Command> {
+    /// In a match: the pictures of everybody in it (ui/combat.rs).
+    #[cfg(feature = "rooms")]
+    pub(crate) fn service_riders<'a>(
+        &mut self,
+        now: Instant,
+        names: impl Iterator<Item = &'a str> + Clone,
+    ) {
+        if !self.web {
+            return;
+        }
+        if !names.clone().eq(self.riders.iter().map(String::as_str)) {
+            self.riders = names.map(str::to_owned).collect();
+        }
+        self.service_inner(now, Some(Playing::Riders));
+    }
+
+    fn play_job(&self, playing: Playing) -> Option<Command> {
+        let (board, leg) = match playing {
+            Playing::Board { board, leg } => (board, leg),
+            #[cfg(feature = "rooms")]
+            Playing::Riders => {
+                let mut faces = self.riders.iter().filter_map(|n| self.room_avatar(n));
+                let id = faces.find(|id| !self.io.has_portrait(id))?;
+                return Some(Command::Avatar(id.clone()));
+            }
+        };
         let map = self.ranked_map(&board.map_id)?;
         let request = |(track, stage): (usize, usize)| {
             Command::Board(Key {
@@ -692,7 +722,11 @@ impl Browser {
                         let pinned = self.io.pages.front().is_some_and(|(key, _, _)| {
                             playing.map_or_else(
                                 || self.key.as_ref() == Some(key),
-                                |p| key.ranked(&p.board.map_id, p.leg),
+                                |p| match p {
+                                    Playing::Board { board, leg } => key.ranked(&board.map_id, leg),
+                                    #[cfg(feature = "rooms")]
+                                    Playing::Riders => false,
+                                },
                             )
                         });
                         self.io.pages.remove(usize::from(pinned));
@@ -1485,5 +1519,41 @@ mod board_tests {
         c.board_event(&Event::sample(0, 2, "S"), "s");
         c.board_frame(&g);
         assert!(!c.board.ranked() && c.board.empty.contains("no local timer"));
+    }
+
+    #[cfg(feature = "rooms")]
+    #[test]
+    fn a_match_loads_the_portraits_of_who_is_in_it_and_nothing_else() {
+        let (disk, _scans, _scanned) = worker();
+        let (net, requests, answers) = worker();
+        let mut b = Browser::new(true);
+        b.io.disk = Some(disk);
+        b.io.net = Some(net);
+        b.io.loaded_catalogue = true;
+        for (name, id) in [("One", "1"), ("Two", "2"), ("Away", "3")] {
+            b.players.push(super::super::Player {
+                name: name.into(),
+                map: "arena_battlesurf".into(),
+                route: None,
+                avatar: Some(id.repeat(12)),
+                friend: false,
+                build: [1; 32],
+            });
+        }
+        let names = ["One", "Guest", "Two"];
+        for id in ["1", "2"] {
+            b.io.next_web = Instant::now();
+            b.service_riders(Instant::now(), names.into_iter());
+            let Ok(Command::Avatar(asked)) = requests.try_recv() else {
+                panic!("nothing asked for")
+            };
+            assert_eq!(asked, id.repeat(12));
+            answers
+                .send(Reply::Avatar(asked, Ok(vec![0; 2048])))
+                .unwrap();
+        }
+        b.io.next_web = Instant::now();
+        b.service_riders(Instant::now(), names.into_iter());
+        assert!(requests.try_recv().is_err());
     }
 }

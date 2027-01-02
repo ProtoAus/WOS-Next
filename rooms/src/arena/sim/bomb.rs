@@ -191,7 +191,11 @@ impl Match {
         self.bomb.free = if self.bomb.lock == 0 { now + 1000 } else { now };
         self.bomb.pick = now + 150;
         self.bomb.record(now);
-        self.s.riders[i].hit_ms = now;
+        let r = &mut self.s.riders[i];
+        r.hit_ms = now;
+        if !serve && self.s.phase == Phase::Live {
+            r.hits = r.hits.saturating_add(1);
+        }
         self.players[i].swing.flight = 0;
     }
 
@@ -318,12 +322,7 @@ impl Match {
         } else {
             b.vel
         };
-        let dir = if len(flat(v)) < 1. {
-            look(r.yaw + 180., 0.)
-        } else {
-            unit(flat(v))
-        };
-        self.knockout(world, i, by, add(mul(dir, 280.), up(430.)));
+        self.knockout(world, i, by, blow::blast(r, b.pos, v, b.hot));
         self.serve(3 - r.team, by);
     }
     fn latch(&mut self, i: usize) {

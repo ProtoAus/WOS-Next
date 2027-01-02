@@ -3,7 +3,36 @@ use super::*;
 
 const POOL: usize = 192;
 const G: f32 = 800. * 0.8;
-const RADIUS: f32 = 3.6;
+const RADIUS: f32 = BALL;
+
+/// How a hit ball goes after the one it was hit at.
+struct Flyer {
+    /// Times the speed of a baseball.
+    speed: f32,
+    /// How hard it curves towards them, units/s².
+    pull: f32,
+    /// How far off your aim may be: the tangent of the angle.
+    wide: f32,
+}
+/// How fast a ball of this kind leaves the bat, times a baseball.
+pub fn pace(kind: Kind) -> f32 {
+    flyer(kind).speed
+}
+fn flyer(kind: Kind) -> Flyer {
+    if kind == Kind::Fire {
+        Flyer {
+            speed: 1.3,
+            pull: 3200.,
+            wide: 0.5,
+        }
+    } else {
+        Flyer {
+            speed: 1.,
+            pull: 1400.,
+            wide: 0.4,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Ball {
@@ -166,7 +195,11 @@ impl Match {
                 continue;
             }
             let d = sub(r.pos, b.pos);
-            if d[0].abs() > 48. || d[1].abs() > 48. || d[2] > 90. || d[2] + height(r) < -4. {
+            let [lo, hi] = pickup(b.kind);
+            if (0..2).any(|n| d[n] + 16. < lo[n] || d[n] - 16. > hi[n])
+                || d[2] > hi[2]
+                || d[2] + height(r) < lo[2]
+            {
                 continue;
             }
             if !clear(world, b.pos, add(r.pos, up(20.))) {
@@ -213,8 +246,8 @@ impl Match {
         let r = self.s.riders[i];
         let returning = b.obj.hot && b.obj.owner != r.id;
         let low = speed.is_none() && (b.obj.state == Flight::Rest || at[2] < chest(r)[2] - 24.);
-        let boost = if b.obj.kind == Kind::Fire { 1.5 } else { 1. };
-        let mut power = speed.unwrap_or(if low { 1000. } else { 1300. }) * boost;
+        let flyer = flyer(b.obj.kind);
+        let mut power = speed.unwrap_or(if low { 1000. } else { 1300. }) * flyer.speed;
         if returning {
             power = power.max(1.2 * len(b.impact.map_or(b.obj.vel, |(_, _, v)| v)));
         }
@@ -247,7 +280,7 @@ impl Match {
         b.path.clear();
         b.path.reserve(HISTORY);
         b.record(now);
-        let mut best = 0.3;
+        let mut best = flyer.wide;
         for (j, t) in self.s.riders.iter().enumerate() {
             if !t.alive || t.id == r.id || !self.s.ffa && t.team == r.team {
                 continue;
@@ -344,22 +377,10 @@ impl Match {
                     at
                 };
                 let a = p.at(r.swing_ms + t).unwrap_or(r);
-                let phase = (t as f32 - 180.) / 70. * if r.swing_side == 2 { -1. } else { 1. };
-                let pitch = a.pitch.clamp(-58., 58.);
-                let lance = p.swing.weapon == Weapon::Lance;
-                let h = add(
-                    chest(a),
-                    add(
-                        mul(look(a.yaw, pitch), 14. - 2. * phase * phase),
-                        mul(look(a.yaw + 90., 0.), phase * 5.),
-                    ),
-                );
-                let dir = look(
-                    a.yaw + phase * if lance { 62. } else { 75. },
-                    pitch - if lance { 0. } else { 11. + 3. * phase * phase },
-                );
-                let k = dot(sub(at, h), dir).clamp(0., melee::reach(p.swing.weapon) - 14.);
-                if len(sub(at, add(h, mul(dir, k)))) <= 14. && clear(world, chest(a), at) {
+                let [hand, tip] = shaft(a, p.swing.weapon, r.swing_side, t);
+                let way = unit(sub(tip, hand));
+                let k = dot(sub(at, hand), way).clamp(0., len(sub(tip, hand)));
+                if len(sub(at, add(hand, mul(way, k)))) <= NEAR && clear(world, chest(a), at) {
                     let pos = if b.obj.state == Flight::Rest {
                         add(at, up(2.))
                     } else {
@@ -405,8 +426,13 @@ impl Match {
         first
     }
     fn impact(&mut self, b: &mut Ball, i: Option<usize>, v: V) {
-        if let Some(i) = i {
-            self.dizzy(i, v);
+        if let Some(i) = i
+            && self.dizzy(i, v)
+            && self.s.phase == Phase::Live
+            && let Some(by) = self.index(b.obj.owner)
+        {
+            let r = &mut self.s.riders[by];
+            r.hits = r.hits.saturating_add(1);
         }
         b.obj.vel = add(mul(v, -0.18), up(140.));
         b.obj.hot = false;
@@ -425,8 +451,8 @@ impl Match {
             && let Some(t) = self.target(b.obj, r, b.lag)
             && let Some((e, time, _)) = miss(b.obj, t)
         {
-            let limit = if b.obj.kind == Kind::Fire { 800. } else { 400. };
-            v = add(v, mul(cap(mul(e, 2. / (time * time)), limit), DT));
+            let pull = flyer(b.obj.kind).pull;
+            v = add(v, mul(cap(mul(e, 2. / (time * time)), pull), DT));
         }
         v[2] -= G * DT;
         let mut start = 0.;

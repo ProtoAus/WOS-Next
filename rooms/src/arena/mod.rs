@@ -84,6 +84,29 @@ pub enum Flight {
     Held,
     Latched,
 }
+#[derive(Default, Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Cause {
+    /// Nobody's doing.
+    #[default]
+    Fall,
+    Bat,
+    Stick,
+    Lance,
+    Bomb,
+}
+/// How somebody was knocked out: for the feed, and for how the body goes.
+#[derive(Default, Copy, Clone, Debug, PartialEq)]
+pub struct Blow {
+    pub cause: Cause,
+    /// A bomb that the sending side had struck twice.
+    pub hot: bool,
+    /// They were dizzy already.
+    pub dizzy: bool,
+    /// Where it met the body, from the feet, in the axes of the map.
+    pub spot: V,
+    /// The barrel arrives this many ms after the verdict (`ko_ms`).
+    pub wait: u8,
+}
 #[derive(Default, Copy, Clone, Debug, PartialEq)]
 pub struct Rider {
     pub id: u32,
@@ -106,6 +129,10 @@ pub struct Rider {
     pub kos: u16,
     pub round_kos: u16,
     pub deaths: u16,
+    /// Battle: others made dizzy with a ball. Bomb: times it was sent back.
+    pub hits: u16,
+    /// Rounds won in a free-for-all.
+    pub wins: u16,
     /// Relay-measured round trip, capped. For the board and replay only.
     pub ping: u16,
     pub vote_ffa: bool,
@@ -121,6 +148,7 @@ pub struct Rider {
     pub killer: u32,
     /// Velocity of the knocked-out body. Zero while standing.
     pub launch: V,
+    pub blow: Blow,
 }
 #[derive(Default, Copy, Clone, Debug, PartialEq)]
 pub struct Object {

@@ -11,14 +11,17 @@ use crate::{
 use std::f32::consts::{PI, TAU};
 use surf_rooms::arena::{Flight, Kind, Mode, Object, Rider, Snapshot, Weapon};
 
+mod boxes;
 mod crew;
 mod flare;
+mod limp;
 mod props;
 mod swing;
 #[cfg(test)]
 mod tests;
 mod view;
 pub use crew::Crew;
+pub use limp::{Limp, Shape, Strike};
 
 const Z: V = [0., 0., 1.];
 const INK: u32 = 0x202639;
@@ -43,7 +46,7 @@ const FFA: [[u32; 2]; 12] = [
     [0x4a72a8, 0xcfe4ff],
     [0xe58ad0, 0xffe6fa],
 ];
-fn colours(side: u8, id: u32, ffa: bool) -> [u32; 2] {
+pub(crate) fn colours(side: u8, id: u32, ffa: bool) -> [u32; 2] {
     if ffa {
         FFA[id as usize % FFA.len()]
     } else {
@@ -147,6 +150,7 @@ enum Finish {
     Pool,
     Gleam,
     Streak,
+    Beam,
 }
 struct Art<'a> {
     batch: &'a mut Batch,
@@ -268,6 +272,8 @@ pub struct Stage {
     pub own: Option<Own>,
     /// Seconds, for whatever only has to keep moving.
     pub time: f32,
+    /// The kinds of boxes to draw (boxes.rs).
+    pub boxes: u8,
 }
 
 /// Append to the ordinary rider batch, after its per-frame clear.
@@ -295,15 +301,21 @@ pub fn draw(batch: &mut Batch, stage: &Stage, crew: &mut Crew, view: &View, map:
     for r in snapshot.riders.iter().take(surf_rooms::arena::LIMIT) {
         art.local = false;
         if !r.alive {
-            let elapsed = age(snapshot.now_ms, r.ko_ms);
-            if elapsed < 360 && art.particles && camera.distance(r.pos, 96.).is_some() {
-                art.burst(
-                    along(r.pos, Z, 38.),
-                    elapsed as f32 / 360.,
-                    snapshot.mode == Mode::Bomb,
-                );
+            let body = stage.bodies.iter().find(|b| b.id == r.id && b.fade > 0.);
+            // Where the bat meets them, once it does.
+            let since = body.map_or(-1., |b| b.struck);
+            if (0. ..0.36).contains(&since)
+                && art.particles
+                && camera.distance(r.pos, 160.).is_some()
+            {
+                let bomb = snapshot.mode == Mode::Bomb;
+                let spot = match body {
+                    Some(b) if !bomb => add(b.feet, r.blow.spot),
+                    _ => along(r.pos, Z, 38.),
+                };
+                art.burst(spot, since / 0.36, bomb);
             }
-            if let Some(b) = stage.bodies.iter().find(|b| b.id == r.id && b.fade > 0.) {
+            if let Some(b) = body {
                 art.fallen(b, colours(r.team, r.id, snapshot.ffa), &camera);
             }
             continue;
@@ -354,6 +366,9 @@ pub fn draw(batch: &mut Batch, stage: &Stage, crew: &mut Crew, view: &View, map:
             };
             art.object(o, snapshot, distance);
         }
+    }
+    if stage.boxes != 0 {
+        art.boxes(stage);
     }
     // Batch::push has already grouped palette-driven riders. Partition the
     // rest in place, without sorting or allocating: far, tapers, orbs, light.

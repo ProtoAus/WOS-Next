@@ -81,6 +81,15 @@ pub(super) struct Member {
     /// Steps walked, for the bounce in first person.
     pub pace: f32,
     pub footing: f32,
+    /// How they were drawn last, and what they held.
+    pub shape: Option<Last>,
+}
+/// Joints in the map, the feet they stood on, and the weapon in hand.
+#[derive(Clone, Copy)]
+pub(super) struct Last {
+    pub pose: rig::Pose,
+    pub feet: V,
+    pub weapon: (Weapon, V, V),
 }
 impl Member {
     /// Seconds since the last picture; 0 after a cut.
@@ -156,18 +165,41 @@ pub(crate) struct Ribbon {
     pub quad: [V; 4],
     pub alpha: [f32; 2],
 }
+#[derive(Clone, Copy)]
+pub(super) struct Sweep {
+    pub at: u32,
+    pub id: u32,
+    pub line: [V; 2],
+}
 #[derive(Default)]
 pub struct Crew {
     members: Vec<(u32, u32, Member)>,
+    /// Those who were just knocked out, as they were at that moment.
+    out: Vec<(u32, u32, Last)>,
     pub(crate) ribbons: Vec<Ribbon>,
+    /// Where shafts were, for `hitboxes`.
+    pub(super) sweeps: Vec<Sweep>,
     pub(crate) skids: Vec<(f32, super::super::Skid)>,
 }
 impl Crew {
     pub(super) fn begin(&mut self, s: &Snapshot) {
         self.ribbons.clear();
         self.skids.clear();
+        let down = |id: u32| s.rider(id).filter(|r| !r.alive);
+        self.out
+            .retain(|&(id, ko, _)| down(id).is_some_and(|r| r.ko_ms == ko));
+        for (id, life, m) in &self.members {
+            if let Some(r) = down(*id).filter(|r| r.life == *life)
+                && let Some(shape) = m.shape
+            {
+                self.out.push((*id, r.ko_ms, shape));
+            }
+        }
         self.members
             .retain(|(id, life, _)| s.rider(*id).is_some_and(|r| r.alive && r.life == *life));
+    }
+    pub(super) fn last(&self, id: u32) -> Option<Last> {
+        self.out.iter().find(|o| o.0 == id).map(|o| o.2)
     }
     /// Lent out while the rider is drawn.
     pub(super) fn take(&mut self, r: &Rider) -> Member {

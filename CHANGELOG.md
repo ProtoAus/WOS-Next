@@ -1,5 +1,15 @@
 # World of Surf Next — patch notes
 
+## Unreleased
+
+- **BattleSurf and BombSurf**: a bat now really hits the body, and it flies from where it was met. Hit balls curve towards whoever you aimed at; fire balls fly 30% faster than baseballs and curve harder. New: both teams with portraits at the top of the screen, who the bomb is after and who hit it last, a score board for teams and one for free-for-all, your balls at the bottom left, and a light on sticks and lances to pick up. The bomb's distance is no longer shown.
+
+- **Hit boxes**: `hitboxes`, or *Hit boxes in matches* under F3, shows what hits, what can be hit, what stops at walls and what you touch to pick something up.
+
+- **Riders**: standing surf has the posture of the original game, and stances blend into each other more slowly.
+
+- **Light**: maps with several light layers, such as Courtyard, now have their sunlight and its shadows.
+
 ## v0.1.0-alpha.4 — Tournaments
 
 - **BattleSurf and BombSurf**: two arena modes on Courtyard, pinned at the top of **Lobbies** when the server offers them. Bats, fire balls and lances in one, a bomb that hunts whoever it was sent after in the other. Up to 12 riders each, teams or free-for-all. See [rooms/README.md](rooms/README.md#battlesurf-1-and-bombsurf-1-courtyard).

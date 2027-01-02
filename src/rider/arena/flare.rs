@@ -47,6 +47,10 @@ impl Art<'_> {
         let c = lit(color, k);
         self.flare(p, r * 2.2, [0.; 3], 1. / 2.2, [c, c], finish);
     }
+    /// A flash that is gone at once.
+    pub(super) fn pop(&mut self, p: V, r: f32, color: u32, k: f32) {
+        self.flare(p, r, [0.; 3], 0., [lit(color, 0.8 * k); 2], Finish::Gleam);
+    }
     /// Three tongues and a few sparks, streaming back from `vel` or standing.
     pub(super) fn flame(&mut self, p: V, vel: V, level: f32, size: f32) {
         let far = !self.local && self.camera.distance(p, 40.).is_none_or(|d| d > 700.);
@@ -132,6 +136,32 @@ impl Art<'_> {
         if fire && dist < 1500. {
             self.flame(p, [0.; 3], 1., 0.9);
         }
+    }
+    /// A stick or a lance to pick up, seen from afar: a spot of light on the
+    /// floor under it and a soft beam up from there.
+    pub(super) fn spotlight(&mut self, floor: V, color: u32, phase: f32, dist: f32) {
+        let far = 1. - ease((dist - 2600.) / 900.);
+        if far <= 0. {
+            return;
+        }
+        let k = far * (0.92 + 0.08 * (phase * 0.9).sin());
+        self.flare(
+            along(floor, Z, 0.6),
+            38.,
+            [0.; 3],
+            0.,
+            [lit(color, 0.5 * k); 2],
+            Finish::Pool,
+        );
+        let core = lit(mixed(color, WHITE, 0.35), 0.48 * k);
+        self.flare(
+            floor,
+            38.,
+            [0., 0., 130.],
+            0.26,
+            [lit(color, 0.36 * k), core],
+            Finish::Beam,
+        );
     }
     /// A tossed or hit ball. After somebody: their colour, blinking.
     pub(super) fn flying(&mut self, o: &Object, p: V, size: f32, snap: &Snapshot, dist: f32) {

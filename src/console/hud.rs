@@ -224,7 +224,7 @@ impl Console {
         self.picker.open = self.hud.from_picker;
         self.release();
     }
-    fn put(&mut self, var: &str, value: &str) {
+    pub(super) fn put(&mut self, var: &str, value: &str) {
         if let Err(e) = self.set(var, value, true) {
             self.log(&format!("error: {e}"));
         }

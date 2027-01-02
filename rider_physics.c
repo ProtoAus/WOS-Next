@@ -144,7 +144,10 @@ void rider_doll_drop(Doll *doll) {
 }
 
 Doll *rider_doll_new(const Joint pose[17], const float velocity[3], float floor_distance,
-                     const float *wall, const float *points, int triangles, unsigned broken) {
+                     const float *wall, const float *points, int triangles, unsigned broken,
+                     const float (*motion)[6]) {
+    // `motion`: every part has a velocity and a spin of its own, in the order
+    // of the enum. A body that was struck, not one that ran into something.
     // Doll holds the exclusive Rust guard across creation, stepping and teardown.
     static bool initialized;
     if (!initialized) {
@@ -156,7 +159,7 @@ Doll *rider_doll_new(const Joint pose[17], const float velocity[3], float floor_
     b3WorldDef world = b3DefaultWorldDef();
     world.workerCount = 1;
     world.gravity = (b3Vec3){0, 0, -800};
-    world.maximumLinearSpeed = 900;
+    world.maximumLinearSpeed = motion ? 4500 : 900;
     doll->world = b3CreateWorld(&world);
     if (B3_IS_NULL(doll->world)) goto fail;
     if (triangles) {
@@ -170,9 +173,10 @@ Doll *rider_doll_new(const Joint pose[17], const float velocity[3], float floor_
         body.type = b3_dynamicBody;
         body.position = vec(j->p);
         body.rotation = b3NormalizeQuat((b3Quat){vec(j->q), j->q[3]});
-        body.linearVelocity = vec(velocity);
-        body.linearDamping = 0.75f;
-        body.angularDamping = 3;
+        body.linearVelocity = vec(motion ? motion[i] : velocity);
+        if (motion) body.angularVelocity = vec(motion[i] + 3);
+        body.linearDamping = motion ? 0.02f : 0.75f;
+        body.angularDamping = motion ? 1.1f : 3;
         body.sleepThreshold = 8;
         doll->body[i] = b3CreateBody(doll->world, &body);
         if (B3_IS_NULL(doll->body[i]) || !shape_part(doll->body[i], i)) goto fail;
@@ -185,6 +189,7 @@ Doll *rider_doll_new(const Joint pose[17], const float velocity[3], float floor_
             b3Body_SetAngularVelocity(doll->body[i], (b3Vec3){side * 9, -8, 4});
         } else if (i != Pelvis && !connect(doll, i)) goto fail;
     }
+    if (motion) return doll;
     // One kick to break up rigid translation; velocity is already speed-limited.
     b3Vec3 impulse = b3MulSV(0.2f * parts[Chest].mass, vec(velocity));
     b3Body_ApplyLinearImpulseToCenter(doll->body[Chest], impulse, true);

@@ -33,11 +33,49 @@ pub(super) fn look(yaw: f32, pitch: f32) -> V {
     let (p, q) = pitch.to_radians().sin_cos();
     [c * q, s * q, -p]
 }
-pub(super) fn height(r: Rider) -> f32 {
+/// How tall the box of a rider is; 32 units wide either way.
+pub fn height(r: Rider) -> f32 {
     if r.duck { 45. } else { 62. }
 }
-pub(super) fn chest(r: Rider) -> V {
+/// Where a swing is measured from.
+pub fn chest(r: Rider) -> V {
     add(r.pos, up(height(r) - 17.))
+}
+pub fn reach(w: Weapon) -> f32 {
+    match w {
+        Weapon::Bat => 58.,
+        Weapon::Stick => 96.,
+        Weapon::Lance => 160.,
+    }
+}
+/// The shaft `t` ms into a swing (110 to 250), hands and tip: a ball this
+/// close to it is hit. `side`: 2 is a backhand.
+pub fn shaft(r: Rider, w: Weapon, side: u8, t: u32) -> [V; 2] {
+    let phase = (t as f32 - 180.) / 70. * if side == 2 { -1. } else { 1. };
+    let pitch = r.pitch.clamp(-58., 58.);
+    let lance = w == Weapon::Lance;
+    let hand = add(
+        chest(r),
+        add(
+            mul(look(r.yaw, pitch), 14. - 2. * phase * phase),
+            mul(look(r.yaw + 90., 0.), phase * 5.),
+        ),
+    );
+    let way = look(
+        r.yaw + phase * if lance { 62. } else { 75. },
+        pitch - if lance { 0. } else { 11. + 3. * phase * phase },
+    );
+    [hand, add(hand, mul(way, reach(w) - 14.))]
+}
+pub const NEAR: f32 = 14.;
+/// Half the width of a ball as it meets walls and bodies.
+pub const BALL: f32 = 3.6;
+/// What lies about is yours once your own box touches this one round it.
+pub fn pickup(kind: Kind) -> [V; 2] {
+    match kind {
+        Kind::Ball | Kind::Fire => [[-16., -16., -BALL], [16., 16., 64. - BALL]],
+        _ => [[-32., -32., -4.], [32., 32., 90.]],
+    }
 }
 pub(super) fn centre(r: Rider) -> V {
     add(r.pos, up(height(r) * 0.5))

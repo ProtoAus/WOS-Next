@@ -252,6 +252,9 @@ pub struct Browser {
     pub arena_join: Option<Arena>,
     #[cfg(feature = "rooms")]
     pub arena_current: Option<Arena>,
+    /// The names in the match that is being played.
+    #[cfg(feature = "rooms")]
+    pub(crate) riders: Vec<String>,
     #[cfg(feature = "rooms")]
     arena: Option<Arena>,
     pub source: usize,
@@ -325,6 +328,8 @@ impl Browser {
             arena_join: None,
             #[cfg(feature = "rooms")]
             arena_current: None,
+            #[cfg(feature = "rooms")]
+            riders: vec![],
             #[cfg(feature = "rooms")]
             arena: None,
             source: 0,

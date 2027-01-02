@@ -4,7 +4,7 @@
 //! close by is a crack; the further off, the more of it is bass.
 use super::{Shot, V, add, dot, length, scale, sub};
 use crate::audio::arena::{Heard, Take};
-use surf_rooms::arena::{Flight, Kind, Mode, Object, Phase, Snapshot, Weapon};
+use surf_rooms::arena::{Flight, Kind, Mode, Object, Phase, Rider, Snapshot, Weapon};
 
 /// Share of a hit that reaches the walls: enough to hear how large the place
 /// is, and always well under the hit itself. Only hits and what they do to
@@ -121,18 +121,33 @@ fn cracked(weapon: Weapon, ms: u32) -> Source {
     }
 }
 
-/// Everything that happened from one snapshot to the next. `heard` is set
-/// when your own hit already sounded on your prediction. True: the birds
-/// stop, because somebody did not stay dizzy to the end.
+/// What you already know of your own swing.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Own {
+    /// The hit already sounded on your prediction.
+    pub heard: bool,
+    /// How many milliseconds the swing was on your screen before the match
+    /// had it: the bat arrives that much sooner.
+    pub lead: u32,
+}
+/// Everything that happened from one snapshot to the next. `late` is for when
+/// the match gets to that moment: a hit sounds as the bat arrives, not when
+/// it is decided. True: the birds stop, because somebody did not stay dizzy
+/// to the end.
 pub(super) fn between(
     old: &Snapshot,
     new: &Snapshot,
     me: u32,
     ear: &Shot,
-    heard: bool,
+    swing: Own,
     out: &mut Vec<Heard>,
+    late: &mut Vec<(u32, Heard)>,
 ) -> bool {
     let now = new.now_ms;
+    let contact = |v: &Rider| {
+        let lead = if v.killer == me { swing.lead } else { 0 };
+        v.ko_ms + u32::from(v.blow.wait).saturating_sub(lead)
+    };
     let mut hush = false;
     let source = |take, volume, atten, pitch, echo| Source {
         take,
@@ -167,8 +182,10 @@ pub(super) fn between(
             continue;
         }
         if died {
+            let first = out.len();
             play(out, source(Take::Impact2, 0.7, 0.8, 0.8, HALL));
             far(ear, at, Far::Knockout, out);
+            late.extend(out.drain(first..).map(|h| (contact(r), h)));
             continue;
         }
         if !mine && r.swing_ms != 0 && r.swing_ms != was.swing_ms {
@@ -191,15 +208,22 @@ pub(super) fn between(
                 .iter()
                 .any(|v| v.killer == r.id && v.ko_ms == r.hit_ms);
         if r.hit_ms != was.hit_ms && r.hit_ms != 0 && !blast {
+            let down = new
+                .riders
+                .iter()
+                .find(|v| v.killer == r.id && v.ko_ms == r.hit_ms);
+            let first = out.len();
             if !mine {
                 play(out, cracked(r.weapon, now));
-                let down = new.riders.iter().any(|v| v.ko_ms == r.hit_ms);
-                if !down {
+                if down.is_none() {
                     let bomb = new.mode == Mode::Bomb;
                     far(ear, at, if bomb { Far::Bomb } else { Far::Ball }, out);
                 }
-            } else if !heard {
+            } else if !swing.heard {
                 out.push(crack(r.weapon, now));
+            }
+            if let Some(v) = down {
+                late.extend(out.drain(first..).map(|h| (contact(v), h)));
             }
         } else if r.pickup_ms != was.pickup_ms && r.pickup_ms != 0 {
             let grab = r.weapon != was.weapon && r.weapon != Weapon::Bat;
@@ -314,7 +338,6 @@ impl Beat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use surf_rooms::arena::Rider;
 
     fn pair(mode: Mode, away: f32) -> Snapshot {
         let rider = |id, x| Rider {
@@ -340,13 +363,25 @@ mod tests {
         new.riders[1].hit_ms = 1030;
         new.riders[2].alive = false;
         new.riders[2].ko_ms = 1030;
+        new.riders[2].killer = 2;
+        new.riders[2].blow.wait = 60;
         let ear = Shot {
             eye: [0., 0., 48.],
             ..Default::default()
         };
-        let mut out = vec![];
-        between(&old, &new, 1, &ear, false, &mut out);
-        out
+        let (mut out, mut late) = (vec![], vec![]);
+        between(&old, &new, 1, &ear, Own::default(), &mut out, &mut late);
+        // Nothing of it before the bat is there.
+        assert!(out.is_empty() && late.iter().all(|h| h.0 == 1090));
+        // On the screen of whoever swung it that is sooner.
+        let own = Own {
+            lead: 40,
+            heard: false,
+        };
+        let mut mine = vec![];
+        between(&old, &new, 2, &ear, own, &mut out, &mut mine);
+        assert!(out.is_empty() && mine.iter().all(|h| h.0 == 1050));
+        late.into_iter().map(|h| h.1).collect()
     }
     #[test]
     fn a_hit_turns_from_crack_to_bass_with_distance_and_never_fades_out() {
@@ -380,7 +415,8 @@ mod tests {
         new.riders[0].pickup_ms = 1020;
         new.riders[1].swing_ms = 1020;
         let mut out = vec![];
-        between(&old, &new, 1, &Shot::default(), false, &mut out);
+        let own = Own::default();
+        between(&old, &new, 1, &Shot::default(), own, &mut out, &mut vec![]);
         assert!(out.len() == 3 && out.iter().all(|h| h.echo == 0.));
         for away in [100., 400., 800., 3000.] {
             for h in hit(away) {
@@ -398,9 +434,10 @@ mod tests {
         new.riders[1].swing_ms = 1020;
         let ear = Shot::default();
         let count = |old: &Snapshot, new: &Snapshot, heard| {
-            let mut out = vec![];
-            between(old, new, 1, &ear, heard, &mut out);
-            out.len()
+            let (mut out, mut late) = (vec![], vec![]);
+            let own = Own { heard, lead: 0 };
+            between(old, new, 1, &ear, own, &mut out, &mut late);
+            out.len() + late.len()
         };
         assert_eq!(count(&old, &new, false), 2);
         assert_eq!(count(&old, &new, true), 1);

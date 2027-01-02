@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::*;
 
-pub(super) fn reach(w: Weapon) -> f32 {
-    match w {
-        Weapon::Bat => 58.,
-        Weapon::Stick => 96.,
-        Weapon::Lance => 160.,
-    }
-}
+pub(super) use surf_rooms::arena::sim::reach;
 
 // Grip relative to the shoulder midpoint, barrel yaw (unwrapped), elevation,
 // torso coil, and how much the swing plane follows the rider's look. The
@@ -203,6 +197,7 @@ impl Art<'_> {
             self.batch.instances.push(body);
             let axis = yaw(stroke.axis, rot);
             self.weapon(r.weapon, world(hand.palm), axis, 1., paint, false);
+            m.shape = None;
             return;
         }
 
@@ -365,15 +360,20 @@ impl Art<'_> {
                 }
                 drawn |= [super::super::LEFT, super::super::RIGHT][i];
                 if i == 0 && held > 0.5 {
-                    self.cup(&g, side, 1., BALL, 0.77);
+                    self.cup(&g, side, 1., BALL, [0.77, 0.]);
                 } else {
                     self.fist(&g, girth, side, 1.);
                 }
             }
         }
+        let hand = world(grip);
+        m.shape = Some(crew::Last {
+            pose: limp::placed(&pose, r.pos, r.yaw.to_radians()),
+            feet: r.pos,
+            weapon: (r.weapon, hand, axis),
+        });
         self.batch.push(body, pose, 0);
         self.batch.parts(drawn);
-        let hand = world(grip);
         self.weapon(r.weapon, hand, axis, 1., paint, near);
         let carrying = stock
             && !dizzy
@@ -454,6 +454,32 @@ impl Art<'_> {
         let Some(distance) = camera.distance(b.hips, 48.) else {
             return;
         };
+        let mut body = Instance::new(b.hips, (0., 1.), [0.; 3], paint, b.fade);
+        body.light(b.fade, 0.12);
+        // From how they stood into the fall, not from one pose to another.
+        let last = self.crew.last(b.id).filter(|_| b.struck < Body::GIVE);
+        if let Some(last) = last
+            && b.struck < 0.
+        {
+            let moved = sub(b.feet, last.feet);
+            let (weapon, hand, axis) = last.weapon;
+            self.weapon(weapon, add(hand, moved), axis, 1., paint, distance < 1250.);
+        }
+        if let Some(mut shape) = b.shape {
+            if let Some(last) = last {
+                let mut pose = last.pose;
+                limp::shift(&mut pose, sub(b.feet, last.feet));
+                let from = Shape::new(pose);
+                let k = ease(b.struck / Body::GIVE);
+                shape.pose = rig::mix(&from.pose, &shape.pose, k);
+                shape.hips = mix(from.hips, shape.hips, k);
+            }
+            body = Instance::new(shape.hips, (0., 1.), [0.; 3], paint, b.fade);
+            body.light(b.fade, 0.12);
+            self.batch.push(body, shape.pose, 0);
+            self.loose_bat(b, paint, distance);
+            return;
+        }
         let loose = 1. - b.landed;
         let t = b.age * 11. + b.id as f32;
         let mut pose = rig::blend(
@@ -478,10 +504,11 @@ impl Art<'_> {
         }
         let ground = mix(Z, b.ground, b.landed);
         rig::tumble(&mut pose, HIPS, b.yaw, (b.axis, b.angle), ground);
-        let mut body = Instance::new(b.hips, (0., 1.), [0.; 3], paint, b.fade);
-        body.light(b.fade, 0.12);
         self.batch.push(body, pose, 0);
-        if let Some((p, axis)) = b.bat {
+        self.loose_bat(b, paint, distance);
+    }
+    fn loose_bat(&mut self, b: &Body, paint: [u32; 2], distance: f32) {
+        if let Some((p, axis)) = b.bat.filter(|_| b.struck >= 0.) {
             self.alpha = b.fade;
             self.weapon(
                 Weapon::Bat,

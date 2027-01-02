@@ -406,6 +406,7 @@ impl Scene {
         me: u32,
         fallen: &[crate::combat::Body],
         flash: f32,
+        boxes: u8,
     ) {
         let (stage, _) = self.trails.arena.get_or_insert_with(Default::default);
         stage.snapshot.clone_from(snapshot);
@@ -413,6 +414,7 @@ impl Scene {
         stage.me = me;
         stage.own = None;
         stage.flash = flash;
+        stage.boxes = boxes;
         stage.bodies.clear();
         stage.bodies.extend_from_slice(fallen);
     }

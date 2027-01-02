@@ -148,6 +148,8 @@ impl Snapshot {
             v.extend(r.kos.to_le_bytes());
             v.extend(r.round_kos.to_le_bytes());
             v.extend(r.deaths.to_le_bytes());
+            v.extend(r.hits.to_le_bytes());
+            v.extend(r.wins.to_le_bytes());
             v.extend(r.ping.to_le_bytes());
             vector(&mut v, r.pos);
             vector(&mut v, r.vel);
@@ -172,6 +174,10 @@ impl Snapshot {
                 }
             } else {
                 vector(&mut v, r.launch);
+                let b = r.blow;
+                v.push(b.cause as u8 | (b.hot as u8) << 3 | (b.dizzy as u8) << 4);
+                v.push(b.wait);
+                vector(&mut v, b.spot);
             }
         }
         v.extend((self.objects.len() as u16).to_le_bytes());
@@ -225,6 +231,8 @@ impl Snapshot {
             let kos = d.short()?;
             let round_kos = d.short()?;
             let deaths = d.short()?;
+            let hits = d.short()?;
+            let wins = d.short()?;
             let ping = d.short()?;
             let pos = d.vec()?;
             let vel = d.vec()?;
@@ -246,6 +254,8 @@ impl Snapshot {
                 kos,
                 round_kos,
                 deaths,
+                hits,
+                wins,
                 ping,
                 vote_ffa: flags & 8 != 0,
                 pos,
@@ -263,6 +273,7 @@ impl Snapshot {
                 killer: d.word()?,
                 carry: [0.; 14],
                 launch: [0.; 3],
+                blow: Blow::default(),
             };
             if rider.alive {
                 for x in &mut rider.carry {
@@ -270,6 +281,24 @@ impl Snapshot {
                 }
             } else {
                 rider.launch = d.vec()?;
+                let f = d.byte()?;
+                if f >= 32 {
+                    return None;
+                }
+                rider.blow = Blow {
+                    cause: *[
+                        Cause::Fall,
+                        Cause::Bat,
+                        Cause::Stick,
+                        Cause::Lance,
+                        Cause::Bomb,
+                    ]
+                    .get(usize::from(f & 7))?,
+                    hot: f & 8 != 0,
+                    dizzy: f & 16 != 0,
+                    wait: d.byte()?,
+                    spot: d.vec()?,
+                };
             }
             riders.push(rider);
         }
@@ -377,6 +406,15 @@ mod tests {
                     ko_ms: 900,
                     pickup_ms: 30,
                     launch: [280., 0., 430.],
+                    hits: 7,
+                    wins: 2,
+                    blow: Blow {
+                        cause: Cause::Bomb,
+                        hot: true,
+                        dizzy: true,
+                        spot: [-10., 4., 50.],
+                        wait: 65,
+                    },
                     ..Default::default()
                 },
             ],

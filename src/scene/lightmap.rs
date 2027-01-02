@@ -5,6 +5,7 @@ use super::{
 };
 use std::sync::OnceLock;
 
+pub(super) mod layers;
 #[cfg(test)]
 mod tests;
 
@@ -199,17 +200,17 @@ pub(super) fn fill<const HDR: bool>(
         let row = row_starts.partition_point(|&(y, _)| y <= top) - 1;
         let mut src_x = [0u16; ATLAS];
         let mut cache = Directional::<HDR>::new();
-        for &Bake {
-            x,
-            y,
-            w,
-            h,
-            sw,
-            sh,
-            bump,
-            block,
-        } in &work[row_starts[row].1..]
-        {
+        for bake in &work[row_starts[row].1..] {
+            let &Bake {
+                x,
+                y,
+                w,
+                h,
+                sw,
+                sh,
+                bump,
+                ref block,
+            } = bake;
             if y >= top + stripe {
                 break;
             }

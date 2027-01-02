@@ -23,7 +23,7 @@ fn ball(r: Rider, o: Object, age: f32) -> Option<Object> {
     if age < 0.25 || error > 29. {
         return None;
     }
-    let speed = (1050. + 650. * (1. - error / 29.)) * if o.kind == Kind::Fire { 1.5 } else { 1. };
+    let speed = (1050. + 650. * (1. - error / 29.)) * surf_rooms::arena::sim::pace(o.kind);
     let dir = add(look(r.yaw, r.pitch.clamp(-45., 45.)), [0., 0., 0.06]);
     let pos = add(
         add(r.pos, [0., 0., r.eye]),

@@ -326,7 +326,7 @@ fn read_source(b: &[u8], local: bool, level: &str) -> Result<(Files, bool)> {
     // lightmaps, not in a second serial decompression pass.
     let mut ids = vec![
         0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 13, 14, 15, 16, 18, 26, 33, 35, 37, 38, 39, 40, 43, 44,
-        42, 45, 52, 56,
+        42, 45, 52, 56, 59,
     ];
     if local {
         ids.extend([17, 19]);

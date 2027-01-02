@@ -144,21 +144,38 @@ pub(super) fn shaft(w: Weapon, ms: u32, back: bool, pitch: f32, lens: f32) -> (V
     (grip, direction(turn, lift))
 }
 
-/// The ball in your left hand: where that hand holds it, throws it up and
-/// fetches the next one.
+/// Your left hand from the press of a toss on: ms, where the middle of a ball
+/// in it is from the eye (forward, left, up), degrees the fingers point up,
+/// and how far the hand is open. It dips, throws with a turn of the wrist,
+/// goes on up after the ball, then down to the hip and back with the next.
+const TOSS: Keys = [
+    [0., 18.5, 9.3, -7.4, 0., 0.],
+    [45., 18.2, 9.1, -9.1, -8., 0.],
+    [85., 19., 8.3, -8.3, -3., 0.05],
+    [115., 20., 7.5, -6.1, 8., 0.3],
+    [140., 20.6, 7.1, -4.5, 17., 0.7],
+    [180., 20.8, 6.9, -3.6, 21., 0.95],
+    [240., 20., 7.5, -5.2, 12., 0.85],
+    [335., 16., 9.8, -14., -8., 0.55],
+    [425., 12., 12., -23.6, -16., 0.3],
+    [500., 12., 12.3, -24., -12., 0.1],
+    [680., 16.6, 11., -11.4, -3., 0.],
+    [840., 18.5, 9.3, -7.4, 0., 0.],
+];
+/// The ball leaves it.
+const LEAVE: u32 = 125;
+/// A ball thrown up loses the speed of the hand in about this many ms.
+const SLOW: f32 = 55.;
+/// The next one is in it.
+const NEXT: u32 = 440;
+
+fn lob(toss: u32) -> Key {
+    spline(&TOSS, if toss >= 840 { 0. } else { toss as f32 })
+}
+/// The ball in that hand, or where it would be.
 fn offhand(toss: u32, took: u32) -> V {
-    const HOLD: V = [18.5, 9.5, -6.9];
-    const THROW: V = [20., 7.5, -0.7];
-    const HIP: V = [11.5, 12., -23.3];
-    let t = toss as f32;
-    let hand = if toss <= 130 {
-        let dip = ease(t / 65.) * ease((130. - t) / 65.);
-        along(mix(HOLD, THROW, ease(t / 130.)), Z, -3.2 * dip)
-    } else if toss <= 400 {
-        mix(THROW, HIP, ease((t - 130.) / 270.))
-    } else {
-        mix(HIP, HOLD, ease((t - 400.) / 440.))
-    };
+    let [_, x, y, z, ..] = lob(toss);
+    let hand = [x, y, z];
     // A scoop: down under the middle, out to the left, a little over and back.
     let t = took as f32;
     if took < 200 {
@@ -176,24 +193,30 @@ fn offhand(toss: u32, took: u32) -> V {
     let lift = 3. * (PI * ((u - 0.3) / 0.7).clamp(0., 1.)).sin();
     along(along(way, hand, k * k), Z, lift)
 }
-/// The ball in that hand, or on its way up from it.
+/// The ball in that hand, or on its way up from it: first as it was thrown,
+/// then on the path that the match has for it.
 pub(super) fn toss_position(toss: u32) -> V {
-    if toss <= 130 {
+    if toss <= LEAVE {
         return offhand(toss, u32::MAX);
     }
+    let [a, b] = [LEAVE - 12, LEAVE].map(|ms| offhand(ms, u32::MAX));
+    let since = (toss - LEAVE) as f32;
+    // It goes on as the hand sent it, and slows down.
+    let thrown = along(b, sub(b, a), SLOW / 12. * (1. - (-since / SLOW).exp()));
     let t = toss as f32 * 0.001;
     let height = 250. * t - 450. * t * t;
     let arc = [31., 1.8, (height * 0.47 - 1.5).clamp(-15., 15.)];
-    mix(offhand(130, u32::MAX), arc, ease((t - 0.13) / 0.09))
+    mix(thrown, arc, ease(since / 190.))
 }
-/// That hand lies open to you, a little on its side: you look into the palm
-/// and at the ball in it, with the fingers up behind it and not before it.
-const FACE: V = [-0.5, -0.25, 0.83];
-const FINGERS: V = [0.8, -0.55, 0.];
-/// The hand under a ball there.
-fn under(ball: V) -> rig::Glove {
-    let g = props::open(ball, FINGERS, FACE, 1.);
-    let down = sub(ball, props::seat(&g, 1., ARMS, 3.78 * ball_size(ball)));
+/// The hand under a ball there: the palm up and a little to you, the fingers
+/// away from you and in front of you. `up`: degrees they point up.
+fn under(ball: V, up: f32, size: f32) -> rig::Glove {
+    let (s, c) = (up + 4.).to_radians().sin_cos();
+    let tip = |[x, y, z]: V| [c * x - s * z, y, s * x + c * z];
+    let fingers = tip([0.84, -0.54, 0.]);
+    let face = tip([-0.35, -0.22, 0.93]);
+    let g = props::open(ball, fingers, face, 1.);
+    let down = sub(ball, props::seat(&g, 1., ARMS, 3.78 * size));
     rig::Glove {
         palm: add(ball, down),
         ..g
@@ -201,7 +224,7 @@ fn under(ball: V) -> rig::Glove {
 }
 /// As large on the screen in the hand as where you meet it.
 pub(super) fn ball_size([x, _, _]: V) -> f32 {
-    (x / 31.).clamp(0.62, 1.)
+    (x / 31.).clamp(0.55, 1.)
 }
 
 impl Art<'_> {
@@ -272,7 +295,8 @@ impl Art<'_> {
         // Once you swing the ball goes in the pocket and the bat gets both.
         let held = ease(m.ball) * (1. - swing::both(ms));
         if held > 0. {
-            let hand = under(add(add(offhand(toss, took), common), sway));
+            let at = add(add(offhand(toss, took), common), sway);
+            let hand = under(at, lob(toss)[4], ball_size(at));
             left = rig::Glove {
                 palm: mix(left.palm, hand.palm, held),
                 along: mix(left.along, hand.along, held),
@@ -286,12 +310,13 @@ impl Art<'_> {
         if held < 0.5 {
             self.fist(&left, girth, 1., ARMS);
         } else {
-            self.cup(&left, 1., ARMS, 3.78 * ball_size(left.palm), 1.);
+            let open = lob(toss)[5];
+            self.cup(&left, 1., ARMS, 3.78 * ball_size(left.palm), [0.84, open]);
         }
         self.weapon(r.weapon, grip, axis, scale_by, paint, true);
         let carrying = stock
             && low == 0.
-            && toss >= 400
+            && toss >= NEXT
             && !snap
                 .objects
                 .iter()

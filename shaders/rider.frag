@@ -35,6 +35,12 @@ vec3 light(int id){
         float k=exp(-3.5*r*r)*(1.-y)*(1.-y)*smoothstep(0.,.14,y);
         return mix(shell.rgb,trim.rgb,exp(-9.*r*r))*k;
     }
+    if(id==30){
+        // A lamp shining up: wider and weaker to nothing at the top.
+        float y=local.y, x=local.x/mix(aperture,1.,y);
+        float k=max(1.-x*x,0.), far=1.-y;
+        return mix(shell.rgb,trim.rgb,k*k*far)*k*k*far*sqrt(far)*smoothstep(0.,.03,y);
+    }
     float d=length(local.xy);
     if(d>=1.) return vec3(0.);
     if(id==24 || id==25){

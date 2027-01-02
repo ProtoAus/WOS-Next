@@ -19,6 +19,7 @@ unsafe extern "C" {
         points: *const f32,
         triangles: i32,
         broken: u32,
+        motion: *const [f32; 6],
     ) -> *mut c_void;
     fn rider_doll_step(world: *mut c_void, pose: *mut Joint) -> bool;
     fn rider_doll_drop(world: *mut c_void);
@@ -30,6 +31,22 @@ static ACTIVE: Mutex<()> = Mutex::new(());
 
 // Unsimulated joints keep their animated offsets: boots, spine, head, gloves.
 const CHILDREN: [(usize, usize); 6] = [(3, 2), (6, 5), (8, 7), (10, 9), (13, 12), (16, 15)];
+
+/// The solid parts in the order of rider_physics.c: joint, mass, and how far
+/// its middle is up the joint.
+pub const PARTS: [(usize, f32, f32); 11] = [
+    (0, 11., 0.),
+    (7, 16., 10.),
+    (9, 5., 7.),
+    (1, 6., -6.75),
+    (4, 6., -6.75),
+    (11, 3., -5.5),
+    (14, 3., -5.5),
+    (2, 4., -8.4),
+    (5, 4., -8.4),
+    (12, 2., -7.8),
+    (15, 2., -7.8),
+];
 
 pub struct Doll {
     world: NonNull<c_void>,
@@ -66,6 +83,30 @@ impl Doll {
         wall: Option<([f32; 3], [f32; 3])>,
         mesh: &mut [[[f32; 3]; 3]],
         broken: u32,
+    ) -> Option<Self> {
+        Self::start(pose, velocity, floor_z, wall, mesh, broken, None)
+    }
+    /// Struck: every part starts with its own velocity and spin.
+    #[cfg(feature = "rooms")]
+    pub fn struck(
+        pose: &Pose,
+        motion: &[[f32; 6]; PARTS.len()],
+        mesh: &mut [[[f32; 3]; 3]],
+    ) -> Option<Self> {
+        if !motion.iter().flatten().all(|v| v.abs() <= 8192.) || mesh.is_empty() {
+            return None;
+        }
+        let low = pose[0].pos()[2];
+        Self::start(pose, [0.; 3], low, None, mesh, 0, Some(motion))
+    }
+    fn start(
+        pose: &Pose,
+        velocity: [f32; 3],
+        floor_z: f32,
+        wall: Option<([f32; 3], [f32; 3])>,
+        mesh: &mut [[[f32; 3]; 3]],
+        broken: u32,
+        motion: Option<&[[f32; 6]; PARTS.len()]>,
     ) -> Option<Self> {
         let origin = pose[0].pos();
         if mesh.len() > 2048 {
@@ -115,7 +156,8 @@ impl Doll {
         let velocity = velocity.map(|v| v * (600. / speed.max(600.)));
         let slot = ACTIVE.try_lock().ok()?;
         // SAFETY: exclusive slot; C copies the 17 validated transforms, the
-        // velocity triple, optional plane, and 9 finite floats per triangle.
+        // velocity triple, optional plane, 9 finite floats per triangle and
+        // the optional six per part.
         let world = NonNull::new(unsafe {
             rider_doll_new(
                 local.as_ptr(),
@@ -125,6 +167,7 @@ impl Doll {
                 mesh.as_ptr().cast(),
                 mesh.len() as i32,
                 broken,
+                motion.map_or(ptr::null(), |m| m.as_ptr()),
             )
         })?;
         Some(Self {
@@ -137,6 +180,10 @@ impl Doll {
         })
     }
 
+    #[cfg(feature = "rooms")]
+    pub fn awake(&self) -> bool {
+        self.awake
+    }
     /// One 1/60 s tick. Sleep or a numerical failure freezes the last good pose.
     pub fn step(&mut self) -> Pose {
         if !self.awake {

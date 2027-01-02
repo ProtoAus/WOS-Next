@@ -72,7 +72,7 @@ impl Motion {
             6 => rig::stride::preview(&mut goal, t, 55., false, carry),
             _ => (),
         }
-        let u = (t - self.start) / 0.125;
+        let u = (t - self.start) / 0.26;
         self.pose = if u < 1. {
             rig::blend(&self.from, &goal, smooth(u))
         } else {

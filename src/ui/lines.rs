@@ -62,7 +62,7 @@ fn with([r, g, b]: V, a: f32) -> Colour {
 }
 
 /// From the world to the screen.
-struct Eye {
+pub(super) struct Eye {
     at: V,
     axes: [V; 3],
     /// Pixels for a slope of one.
@@ -70,7 +70,7 @@ struct Eye {
     mid: [f32; 2],
 }
 impl Eye {
-    fn new(v: &View, [w, h]: [f32; 2]) -> Self {
+    pub(super) fn new(v: &View, [w, h]: [f32; 2]) -> Self {
         let (sp, cp) = v.pitch.to_radians().sin_cos();
         let (sy, cy) = v.yaw.to_radians().sin_cos();
         // As in video.rs: the angle is meant at 4:3.
@@ -89,11 +89,11 @@ impl Eye {
         }
     }
     /// Right, up and forward of it.
-    fn of(&self, p: V) -> V {
+    pub(super) fn of(&self, p: V) -> V {
         let d = add(p, scale(self.at, -1.));
         self.axes.map(|a| dot(a, d))
     }
-    fn point(&self, [x, y, z]: V) -> [f32; 2] {
+    pub(super) fn point(&self, [x, y, z]: V) -> [f32; 2] {
         [
             self.mid[0] + x / z * self.size[0],
             self.mid[1] - y / z * self.size[1],

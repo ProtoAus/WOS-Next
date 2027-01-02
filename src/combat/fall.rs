@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Knocked-out bodies. Solve one short flight per knockout from the launch the
-//! server sent, then only sample it: live play, spectators and replays see the
-//! same fall, and no solver runs per frame. Never part of a verdict.
+//! Knocked-out bodies. The server says where the bat meets them, when, and how
+//! fast they leave; from there each fall is solved once and then only sampled,
+//! so that live play, spectators and replays see the same one. Never part of a
+//! verdict.
 use super::*;
+use crate::rider::arena::{Limp, Shape, Strike};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 const STEP: f32 = 1. / 60.;
@@ -24,8 +26,18 @@ pub(crate) struct Body {
     /// 0 in the air, 1 once it lies still.
     pub landed: f32,
     pub age: f32,
+    /// Seconds since the bat met them. Below 0 it is still on its way.
+    pub struck: f32,
+    /// Where they stand until then, and stood when it did.
+    pub feet: V,
+    /// The joints, if there is a solver for them.
+    pub shape: Option<Shape>,
     pub fade: f32,
     pub bat: Option<(V, V)>,
+}
+impl Body {
+    /// How long a body takes to give way.
+    pub const GIVE: f32 = 0.07;
 }
 
 /// Sweep a small cube: how far it gets, 0 to 1, and the normal it meets.
@@ -69,6 +81,27 @@ impl Path {
         }
         Self { at, land }
     }
+    /// Everything near the way, for a body that bends. Around the start first:
+    /// there is a limit to what the solver takes.
+    fn ground(&self, mesh: impl Fn(V) -> Vec<[V; 3]>) -> Vec<[V; 3]> {
+        const MOST: usize = 2048;
+        let start = self.at[0];
+        let (mut out, mut last) = (vec![], None);
+        for &p in &self.at {
+            if last.is_some_and(|l| length(sub(p, l)) < 560.) {
+                continue;
+            }
+            last = Some(p);
+            for t in mesh(p) {
+                let t = t.map(|v| add(v, p));
+                let near = |v: &V| sub(*v, start).iter().all(|x| x.abs() < 4000.);
+                if out.len() < MOST && t.iter().all(near) {
+                    out.push(t);
+                }
+            }
+        }
+        out
+    }
     fn sample(&self, t: f32) -> V {
         let t = (t.max(0.) / STEP).min((self.at.len() - 1) as f32);
         let i = t as usize;
@@ -86,11 +119,47 @@ pub(super) struct Fall {
     turn: f32,
     body: Path,
     bat: Option<Path>,
+    limp: Limp,
+    /// Seconds from the verdict until the bat is there, and how much sooner
+    /// it was on the screen of whoever swung it.
+    wait: f32,
+    early: f32,
+    feet: V,
+    vel: V,
 }
 impl Fall {
-    pub fn new(sweep: &impl Sweep, r: Rider, bat: bool) -> Self {
-        let hips = add(r.pos, [0., 0., if r.duck { 22. } else { HIPS }]);
+    /// `mesh` returns what there is to fall on around a point, relative to it.
+    pub fn new(
+        sweep: &impl Sweep,
+        mesh: impl Fn(V) -> Vec<[V; 3]>,
+        r: Rider,
+        bat: bool,
+        early: u32,
+    ) -> Self {
+        let up = [0., 0., if r.duck { 22. } else { HIPS }];
+        let wait = f32::from(r.blow.wait) * 0.001;
+        let hips = add(r.pos, up);
+        let on = add(hips, scale(r.vel, wait));
+        let part = sweep(hips, on, 8.).map_or(1., |(part, _)| part);
+        let hips = add(hips, scale(sub(on, hips), part));
+        let feet = sub(hips, up);
         let body = Path::solve(sweep, hips, r.launch, 8.);
+        let spot = match r.blow.cause {
+            Cause::Fall => [0., 0., 38.],
+            _ => r.blow.spot,
+        };
+        let limp = Limp::struck(
+            &Strike {
+                feet,
+                yaw: r.yaw,
+                pitch: r.pitch,
+                duck: r.duck,
+                before: r.vel,
+                after: r.launch,
+                spot: add(feet, spot),
+            },
+            body.ground(mesh),
+        );
         let [x, y, _] = r.launch;
         let flat = x.hypot(y).max(0.001);
         // Over the top towards where it flies; land flat, never on the feet.
@@ -111,12 +180,37 @@ impl Fall {
             turn,
             body,
             bat,
+            limp,
+            wait,
+            early: early as f32 * 0.001,
+            feet,
+            vel: r.vel,
         }
     }
-    pub fn at(&self, now: u32) -> Body {
-        let age = now.saturating_sub(self.ko_ms) as f32 * 0.001;
+    /// Only one body at a time can be solved.
+    pub fn finish(&mut self) {
+        self.limp.finish();
+    }
+    /// `live` is the picture of right now, not of a replay.
+    pub fn at(&mut self, now: u32, live: bool) -> Body {
+        let total = now.saturating_sub(self.ko_ms) as f32 * 0.001;
+        let wait = (self.wait - if live { self.early } else { 0. }).max(0.);
+        let struck = total - wait;
+        let age = struck.max(0.);
+        // Until then they go on as before. Met sooner, they are not quite
+        // where the fall starts: catch up with it in the air.
+        let behind = if struck < 0. {
+            total - self.wait
+        } else {
+            (wait - self.wait) * (-9. * age).exp()
+        };
+        let behind = scale(self.vel, behind);
         let (land, ground) = self.body.land.unwrap_or((f32::INFINITY, [0., 0., 1.]));
         let rest = (age - land).max(0.);
+        let shape = self.limp.at(age).map(|mut s| {
+            s.hips = add(s.hips, behind);
+            s
+        });
         let rock = if rest > 0. {
             0.2 * (-6. * rest).exp() * (rest * 17.).sin()
         } else {
@@ -124,7 +218,7 @@ impl Fall {
         };
         Body {
             id: self.id,
-            hips: self.body.sample(age),
+            hips: shape.map_or_else(|| add(self.body.sample(age), behind), |s| s.hips),
             rest: self.body.sample(3.),
             yaw: self.yaw,
             axis: self.axis,
@@ -132,7 +226,10 @@ impl Fall {
             ground,
             landed: (rest / 0.22).min(1.),
             age,
-            fade: ((7. - age) * 2.).clamp(0., 1.),
+            struck,
+            feet: add(self.feet, behind),
+            shape,
+            fade: ((7. - total) * 2.).clamp(0., 1.),
             bat: self.bat.as_ref().map(|path| {
                 let (land, _) = path.land.unwrap_or((age, [0.; 3]));
                 let (s, c) = (age.min(land) * 15. + self.yaw).sin_cos();
@@ -156,16 +253,16 @@ mod tests {
             ko_ms: 500,
             ..Default::default()
         };
-        let fall = Fall::new(&|_, _, _| None, r, true);
-        let top = fall.at(500 + 537);
+        let mut fall = Fall::new(&|_, _, _| None, |_| vec![], r, true, 0);
+        let top = fall.at(500 + 537, true);
         // 430^2 / (2 * 800) = 115 units over the hips, 150 along.
         assert!((top.hips[2] - HIPS - 115.).abs() < 5., "{top:?}");
         assert!((top.hips[1] - 150.).abs() < 1. && top.hips[0] == 100.);
         assert_eq!(top.landed, 0.);
-        assert_eq!(fall.at(500).hips, [100., 0., HIPS]);
+        assert_eq!(fall.at(500, true).hips, [100., 0., HIPS]);
         // Tips the head along the launch, not back towards the hitter.
         assert_eq!(fall.axis, [-1., 0., 0.]);
-        let end = fall.at(60_000);
+        let end = fall.at(60_000, true);
         assert!(end.fade == 0. && end.hips.into_iter().all(f32::is_finite));
         let (_, axis) = end.bat.unwrap();
         assert!((length(axis) - 1.).abs() < 0.001);
@@ -192,15 +289,43 @@ mod tests {
             ko_ms: 1,
             ..Default::default()
         };
-        let fall = Fall::new(&sweep, r, true);
+        let mut fall = Fall::new(&sweep, |_| vec![], r, true, 0);
         for age in (0..7000).step_by(7) {
-            let b = fall.at(1 + age);
+            let b = fall.at(1 + age, true);
             assert!(b.hips[2] > 7.9 && b.hips[1] < 212.1, "{b:?}");
         }
-        let end = fall.at(4000);
+        let end = fall.at(4000, true);
         assert_eq!(end.landed, 1.);
         assert!(length(sub(end.hips, end.rest)) < 0.001 && end.hips[2] < 9.);
         // On its back or front: a quarter turn and whole ones.
         assert!((end.angle.cos()).abs() < 0.001 && end.angle.sin() > 0.99);
+    }
+    #[test]
+    fn nobody_flies_before_the_bat_is_there() {
+        let mut r = Rider {
+            id: 4,
+            vel: [500., 0., 0.],
+            launch: [500., 280., 430.],
+            ko_ms: 1000,
+            ..Default::default()
+        };
+        r.blow.wait = 60;
+        let fall = |early| Fall::new(&|_, _, _| None, |_| vec![], r, false, early);
+        let mut f = fall(0);
+        for (ms, x) in [(1000, 0.), (1030, 15.), (1060, 30.)] {
+            let b = f.at(ms, true);
+            assert!((b.feet[0] - x).abs() < 0.01 && b.feet[1] == 0., "{b:?}");
+            assert!((b.hips[2] - HIPS).abs() < 0.01 && b.struck <= 0.001);
+        }
+        let b = f.at(1160, true);
+        assert!(b.hips[1] > 20. && b.hips[2] > HIPS + 30.);
+        // Your own swing was there 40 ms sooner: so is the hit, without a jump,
+        // and the replay shows it as everybody else saw it.
+        let mut f = fall(40);
+        let (a, b) = (f.at(1019, true), f.at(1021, true));
+        assert!(a.struck < 0. && b.struck > 0. && length(sub(a.hips, b.hips)) < 3.);
+        assert!(f.at(1021, false).struck < 0.);
+        let late = length(sub(f.at(1900, true).hips, f.at(1940, false).hips));
+        assert!(late < 1., "{late}");
     }
 }

@@ -13,7 +13,7 @@ mod browser;
 #[cfg(feature = "rooms")]
 mod chat;
 #[cfg(feature = "rooms")]
-mod combat;
+pub(crate) mod combat;
 #[cfg(feature = "rooms")]
 mod cup;
 mod editor;
