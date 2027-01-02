@@ -1,6 +1,6 @@
 # World of Surf Next — patch notes
 
-## Unreleased
+## v0.1.0-alpha.4 — Tournaments
 
 - **BattleSurf and BombSurf**: two arena modes on Courtyard, pinned at the top of **Lobbies** when the server offers them. Bats, fire balls and lances in one, a bomb that hunts whoever it was sent after in the other. Up to 12 riders each, teams or free-for-all. See [rooms/README.md](rooms/README.md#battlesurf-1-and-bombsurf-1-courtyard).
 
