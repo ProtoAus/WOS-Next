@@ -1,11 +1,11 @@
-# World of Surf Next · v0.1.0-alpha.5
+# World of Surf Next · v0.1.0-alpha.6
 
-Download the Windows x64 ZIP or Linux x86-64 tarball on the [release page](https://github.com/ProtoAus/WOS-Next/releases/tag/v0.1.0-alpha.5), not GitHub's automatic source archive. Extract **everything** into a new writable folder. Do not unpack over an existing installation. Use a current Vulkan graphics driver. The Windows binary is unsigned.
+Download the Windows x64 ZIP or Linux x86-64 tarball on the [release page](https://github.com/ProtoAus/WOS-Next/releases/tag/v0.1.0-alpha.6), not GitHub's automatic source archive. Extract **everything** into a new writable folder. Do not unpack over an existing installation. Use a current Vulkan graphics driver. The Windows binary is unsigned.
 
 - **Windows 10/11 x64:** open `WOS-Next.exe`. Keep both DLLs beside the EXE. Use a local NTFS directory. A console window is normal. For offline play, open a terminal there and run `.\WOS-Next.exe --offline`.
 - **Linux x86-64:** run `./wosnext` from the extracted directory. Requires a modern glibc desktop (target: Ubuntu 24.04+), Vulkan and the runtime packages in `LINUX.txt`. Run `./wosnext --offline` to play without the network.
 
-Choose **Maps**, select a map and press **Enter** to download and play. No maps, game data from Valve, or private user data are bundled. Use only content you have the right to play. If the catalogue or a map is unavailable, put a trusted `.bsp` in `maps/` and press **F5**. Press **Tab** for records, **F6** for SurfLab or **Esc** for the browser. See `MENU.md` and `SURF-FINDER.md` for more. These are developer guides and describe optional features and helpers that may not be present in a portable package.
+Choose **Maps**, select a map and press **Enter** to download and play. No maps, game data from Valve, or private user data are bundled. Use only content you have the right to play. If the catalogue or a map is unavailable, put a trusted `.bsp` in `maps/` and press **F5**. Press **Tab** for records, **F6** for SurfLab or **Esc** for the browser. A controller or a Steam Deck works as it is, see `CONTROLLER.md`. See `MENU.md` and `SURF-FINDER.md` for more. These are developer guides and describe optional features and helpers that may not be present in a portable package.
 
 ## Tournaments
 
@@ -23,7 +23,7 @@ Many maps use textures, models and sounds from **Counter-Strike: Source**. The g
 
 ## Updates
 
-From this version on the game keeps itself current. It looks for a new release when it starts. If there is one, it downloads it, restarts and you are back in the menu a moment later. If a release comes out while you play, it is downloaded in the background and a small note appears in the corner: press **F8** to restart into it on the same map, or just play on. Then it is installed when you close the game.
+Since v0.1.0-alpha.5 the game keeps itself current. It looks for a new release when it starts. If there is one, it downloads it, restarts and you are back in the menu a moment later. If a release comes out while you play, it is downloaded in the background and a small note appears in the corner: press **F8** to restart into it on the same map, or just play on. Then it is installed when you close the game.
 
 Only the program files change. Maps, settings, saves, runs and screenshots stay as they are. Updates are signed, and a version that does not start on your computer is taken back by itself. Enter `cl_autoupdate 0` in the console to turn this off. `--offline` does not look for updates either. Coming from v0.1.0-alpha.4 or earlier, download this version by hand once: extract it into a new folder and move your `maps`, `cfg`, `saves`, `runs` and `screenshots` folders over.
 
