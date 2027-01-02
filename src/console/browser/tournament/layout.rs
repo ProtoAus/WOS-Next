@@ -19,6 +19,9 @@ pub enum Button {
     Tier(u16),
     Map(usize),
     Primary,
+    /// The rankings instead of the running tournaments.
+    Ranks(bool),
+    Name,
 }
 
 pub struct Panel {
@@ -126,6 +129,9 @@ impl Panel {
             .map(|(i, r)| (row(self.list, i, self.rows), r))
     }
     pub fn count(&self, b: &Browser) -> usize {
+        if let Some(r) = b.cup_ranks() {
+            return r.top.len();
+        }
         b.cup.snapshot.as_ref().map_or(0, |s| {
             s.room.as_ref().map_or(s.list.len(), |m| m.riders.len())
         })
@@ -143,6 +149,22 @@ impl Panel {
             ],
         }
     }
+    /// Over the list, right: what else this page can show.
+    pub fn corner(&self) -> Rect {
+        let [x, y, w, _] = self.roster;
+        let s = self.s;
+        [x + w - 128. * s, y + 8. * s, 120. * s, 30. * s]
+    }
+    /// The player's own line above the rankings, then the others.
+    pub fn standing(&self, i: usize) -> Rect {
+        let [x, y, w, h] = self.list;
+        let own = 58. * self.s;
+        if i == 0 {
+            [x, y, w, own - 8. * self.s]
+        } else {
+            row([x, y + own, w, h - own], i - 1, self.rows)
+        }
+    }
     pub fn side_button(&self, [x, y, w, h]: Rect) -> Rect {
         [
             x + w - 78. * self.s,
@@ -155,7 +177,12 @@ impl Panel {
 
 impl Browser {
     pub fn cup_panel(&self) -> Panel {
-        Panel::new(&self.layout, self.cup.room().map(|m| m.phase))
+        let mut p = Panel::new(&self.layout, self.cup.room().map(|m| m.phase));
+        if self.cup_ranks().is_some() {
+            let s = self.layout.scale;
+            p.rows = ((p.list[3] - 58. * s) / (34. * s)).floor().max(1.) as usize;
+        }
+        p
     }
     pub(in crate::console::browser) fn cup_relayout(&mut self) {
         let panel = self.cup_panel();
@@ -233,7 +260,21 @@ impl Browser {
                 }
             }
             buttons.push((Button::Leave, panel.panel_button(0)));
+        } else if let Some(r) = self.cup_ranks() {
+            buttons.push((Button::Ranks(false), panel.panel_button(0)));
+            if r.me.as_ref().is_some_and(|me| me.guest) && self.cup.ranks.naming.is_none() {
+                let [x, y, w, h] = panel.standing(0);
+                let s = self.layout.scale;
+                let wide = 112. * s;
+                buttons.push((
+                    Button::Name,
+                    [x + w - wide - 6. * s, y + h * 0.5 - 15. * s, wide, 30. * s],
+                ));
+            }
         } else {
+            if self.cup.ranks.standings.is_some() {
+                buttons.push((Button::Ranks(true), panel.corner()));
+            }
             buttons.push((Button::Create, panel.panel_button(0)));
             for (i, item) in s
                 .list

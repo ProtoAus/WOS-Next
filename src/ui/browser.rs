@@ -25,6 +25,8 @@ mod style;
 #[cfg(feature = "rooms")]
 mod tournament;
 use style::SEA;
+#[cfg(feature = "rooms")]
+pub(super) use tournament::medal_ink;
 
 pub(super) struct SearchCaret {
     rect: Rect,

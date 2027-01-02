@@ -23,6 +23,7 @@ pub(super) enum Mark {
     Left,
     Right,
     Layers,
+    Medal,
     // A match (combat.rs).
     Skull,
     Bomb,
@@ -116,6 +117,11 @@ impl Mark {
                 &[(16, 3), (16, 7)],
                 &[(3, 10), (21, 10)],
                 &[(9, 15), (11, 17), (15, 13)],
+            ],
+            // The ribbon. The disc is filled below.
+            Self::Medal => &[
+                &[(6, 2), (18, 2), (14, 9), (10, 9), (6, 2)],
+                &[(12, 2), (12, 9)],
             ],
             Self::Cup => &[
                 &[
@@ -246,6 +252,11 @@ impl Mark {
             Self::Clock => ring(12., 12., 9.5),
             Self::Aim => ring(12., 12., 7.).min(ring(12., 12., 0.4)),
             Self::People => ring(9., 7.5, 4.),
+            // A solid disc with a darker rim inside, so that it reads at 14 px.
+            Self::Medal => {
+                let r = (x - 12.).hypot(y - 16.);
+                (r - 5.6).max(0.45 - (r - 3.6).abs()).max(0.)
+            }
             Self::Play => {
                 return (255.
                     * (0.25 + ((x - 5.).min((20. - x) * 0.58 - (y - 12.).abs())) * 2.)
@@ -290,7 +301,7 @@ pub(super) const TABS: [Mark; 7] = [
     Mark::Rider,
     Mark::People,
 ];
-const OTHER: [Mark; 8] = [
+const OTHER: [Mark; 9] = [
     Mark::Wave,
     Mark::Close,
     Mark::Search,
@@ -299,6 +310,7 @@ const OTHER: [Mark; 8] = [
     Mark::Left,
     Mark::Right,
     Mark::Layers,
+    Mark::Medal,
 ];
 const MATCH: [Mark; 10] = [
     Mark::Skull,

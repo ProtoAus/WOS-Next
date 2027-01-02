@@ -1,8 +1,12 @@
 # World of Surf Next — patch notes
 
-## Unreleased
+## v0.1.0-alpha.5 — Rankings, updates and livelier matches
 
-- **BattleSurf and BombSurf**: a bat now really hits the body, and it flies from where it was met. Hit balls curve towards whoever you aimed at; fire balls fly 30% faster than baseballs and curve harder. New: both teams with portraits at the top of the screen, who the bomb is after and who hit it last, a score board for teams and one for free-for-all, your balls at the bottom left, and a light on sticks and lances to pick up. The bomb's distance is no longer shown.
+- **[Rankings, medals and ratings](TOURNAMENTS.md#rankings-medals-and-ratings)**: tournaments on a server that checks the times now count. The winner gets gold, in larger fields there is silver and bronze, and everybody gets a rating that moves with each tournament. Open **Tournaments → Rankings**. Guests keep their results too and can choose a name.
+
+- **[Updates by itself](RELEASE.md#updates)**: a downloaded game looks for a new release when it starts, installs it and comes straight back. While you play, a small note in the corner offers it: **F8** restarts into it on the same map. Maps, settings, saves and runs are not touched, and a version that does not start is taken back.
+
+- **BattleSurf and BombSurf**: a bat now really hits the body, and it flies from where it was met. Hit balls curve towards whoever you aimed at; fire balls fly 30% faster than baseballs and curve harder. New: both teams with portraits at the top of the screen, who the bomb is after and who hit it last, a score board for teams and one for free-for-all, your balls at the bottom left, and a light on sticks and lances to pick up. The bomb's distance is no longer shown. Both modes need this version; older ones show them as unavailable.
 
 - **Hit boxes**: `hitboxes`, or *Hit boxes in matches* under F3, shows what hits, what can be hit, what stops at walls and what you touch to pick something up.
 

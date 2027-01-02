@@ -28,6 +28,16 @@ Your place belongs to you, not to your connection. Close the game, crash, reboot
 
 Watchers and eliminated riders follow the active racers. **Jump** (your `+jump` binding) cycles first person → third person → freecam. **Mouse1 / Mouse2** select next / previous racer. Freecam uses movement keys, mouse look, duck to descend and speed to boost. Switching subjects leaves freecam. The camera uses the full-rate rider stream with 68 ms nominal interpolation buffering (ordinary ghosts use 100 ms). First person adds no second yaw or position filter. Third person eases rotation and pulls in immediately near walls. Spectating does not publish a local player or camera pose.
 
+### Rankings, medals and ratings
+
+On a server that keeps results, the Tournaments page has a **Rankings** button: everybody's place, rating, medals and number of tournaments, with your own line on top. The rating also stands beside every racer in a tournament. At the end the page and the HUD show who came where, the medals and how much each rating moved.
+
+- **Medals**: gold for the winner, silver with three or more racers, bronze with four or more. The last one never gets a medal.
+- **Rating**: everybody starts at 1000. Each tournament is compared as a duel with every other racer: finishing ahead of somebody strong gives more than finishing ahead of somebody weak. The first five tournaments count more, so that a rating settles quickly.
+- **The same opponents again and again** pay less and less within a day. The first three meetings count in full.
+- **What counts**: only times the server simulated itself, with at least two different people, and a winner who finished a map. Leaving counts from the moment you leave, a crash does not: you have your seat back as usual. Somebody the host kicks counts for nobody.
+- **Who you are**: with a linked account your results belong to it. Guests are recognised by a secret file in their own game folder, `cfg/racer.key`, which is different for every server and never shown to other players. Guests choose a name under **Rankings**. Deleting the file starts over. Copy it with the game folder to keep your place on another computer.
+
 ### Scoring and relay setup
 
 The tournament page shows the directory’s scoring policy. The host cannot change it. **Casual** is the compatibility mode when no server simulation is configured: the relay validates race windows and membership but trusts client times. **Verified** refuses all client timing and progress claims. A seated player streams ordered in-game movement commands and view angles during the race, not chat, menu text or player coordinates. This is independent of personal record uploads. A trusted per-racer headless simulation runs the course clock, start, reset, checkpoints, finish and overtime eligibility. Server receipt time defines the deadline; inputs already received are drained before sealing results. Nothing ever falls back to client timing. A checker that fails is started again for that one racer; the run is lost, the seat and the times are not.
@@ -41,9 +51,11 @@ export WOS_CUP_CHECKER=/absolute/path/to/target/release/wos-local-check
 export WOS_CUP_MAPS=/absolute/path/to/trusted/maps
 ```
 
+To keep results, also set `WOS_CUP_RESULTS=/absolute/path/to/results.txt`. This needs verified scoring. The relay only ever adds lines to this text file, one per racer and tournament, and works out the ratings from it when it starts. It holds names, times of day, places, and account handles or the fingerprint of a guest's key for this server: keep it private and back it up. If the file cannot be used, the relay says so in its log and runs without rankings. To take somebody out, stop the relay and add a line `remove WHO` with the word that stands for them in the file.
+
 Keep the checker on the same movement revision as the clients and directory. `wos-local-check --local-job-info` reports the revision. Use the operator's own read-only supported BSPs and timer definitions, including `zones/local/` where applicable. The folder may hold links to maps kept elsewhere. Surface textures are not needed. Never use client-provided paths or host uploads. The first racer and the server must agree on the BSP; the server's zone definitions and default movement rules win. Native pinned maps and supported local timer courses use their respective movement paths. The pool preview still comes from the host's catalogue, so install as many of the usual maps on the server as you can. The server loads each map of the pool once during setup and the menu draws others for those it cannot run. Budget one headless world per racer, at most eight at once per relay: **Begin veto** reserves them, so a second large tournament has to wait for the first. The live input path uses standard 15 ms ticks. Inputs are numbered from GO, kept by the game until the server confirms them, and sent again after a reconnect. Old tournament builds must update to the WSC3 stream. Ordinary WSR6 map rooms are unchanged.
 
-Verified means server-simulated tournament results, **not** global rating, account eligibility, proof of human play or record uploads. The relay holds competitions in memory. Normal personal recording settings remain independent. Lobby places are held for racers who are away, up to half of the directory.
+Verified means server-simulated tournament results, **not** account eligibility, proof of human play or record uploads. Ratings belong to one server. The relay holds running competitions in memory. Normal personal recording settings remain independent. Lobby places are held for racers who are away, up to half of the directory.
 
 ### Development
 

@@ -132,6 +132,7 @@ For manual loopback games use `--lobby` instead of `--lan-lobby`. Use a separate
 - **Lobbies**: no filters. Pick an occupied map for its roster, or switch to its leaderboard. Players opens the right rail or, at narrow widths, a drawer. Search by name or map, select a player to inspect their lobby, then explicitly join. Inspecting a stage doesn't move you there.
 - The fixed row uses **M** for Main, **1, 2, …** for individual stages, **B1, B2, …** for bonuses and **B2.3** for a staged bonus. Use Left/Right or wheel over a long strip. The separate live line lists current activity, not record holders. Click the source button to rotate WOS, CS:S and Momentum Clean. Scroll the board independently; `<` and `>` page through longer results.
 - F2 bindings, F3 HUD, F4 Rider, F10 quit. **Tournaments** hosts, watches and rejoins a cup on a server that supports it, see [TOURNAMENTS.md](TOURNAMENTS.md).
+- **F8** installs an update when the corner of the screen offers one, see [Updates](RELEASE.md#updates).
 
 ## Key bindings
 

@@ -307,6 +307,10 @@ impl Browser {
             self.disarm();
         }
     }
+    #[cfg(feature = "rooms")]
+    pub fn downloading(&self) -> bool {
+        self.download.is_some()
+    }
     pub(super) fn cancel_download(&mut self) -> bool {
         let Some(t) = self.download.as_ref() else {
             return false;

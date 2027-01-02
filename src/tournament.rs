@@ -139,6 +139,10 @@ impl Session {
         let was_lost = self.lost.take().is_some();
         if let Some(b) = c.browser.as_mut() {
             b.cup_update(snap);
+            b.cup_standings(
+                client.and_then(Client::standings),
+                client.and_then(Client::name_refused),
+            );
             if let (Some(client), Some(s)) = (client, snap) {
                 while let Some(cmd) = b.cup.pending.front() {
                     let current = s.room.as_ref().map_or((0, 0), |m| (m.id, m.round));

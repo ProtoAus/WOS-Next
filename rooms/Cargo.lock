@@ -362,6 +362,7 @@ dependencies = [
  "bytes",
  "getrandom 0.4.4",
  "quinn",
+ "ring",
  "subtle",
  "tokio",
 ]

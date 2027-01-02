@@ -20,6 +20,7 @@ use tokio::{
 };
 
 mod arenas;
+mod ranks;
 
 const SEND: Duration = Duration::from_millis(50);
 const TICK: Duration = Duration::from_millis(15);
@@ -233,6 +234,7 @@ struct Mail {
     control: VecDeque<Event>,
     cup: Option<Cup>,
     arena: Option<arenas::Feed>,
+    ranks: Option<ranks::Feed>,
     latency: Option<Duration>,
     local: Option<(Pose, u32)>,
     epochs: [(u32, u32); CAPACITY],
@@ -277,12 +279,17 @@ const STILL_HERE: &str = "Waiting for your last session to close";
 /// One anonymous session per selected directory. Reuse only for reconnects.
 /// The handle is generated on the worker; it never goes in a shared profile.
 #[derive(Default, Clone)]
-pub struct GuestSession(Arc<std::sync::OnceLock<[u8; 32]>>);
+pub struct GuestSession(Arc<std::sync::OnceLock<[u8; 32]>>, ranks::Racer);
 impl GuestSession {
+    /// Lets servers with rankings recognise this player again. Each gets
+    /// another key, so that no server can pass one off at the next.
+    pub fn race_as(&self, secret: [u8; 32], name: &str) {
+        self.1.set(secret, name);
+    }
     /// The same guest after the game was restarted. The caller decides how
     /// long that may be remembered.
     pub fn restored(key: [u8; 32]) -> Self {
-        Self(Arc::new(key.into()))
+        Self(Arc::new(key.into()), Default::default())
     }
     /// None before the first connection attempt.
     pub fn secret(&self) -> Option<[u8; 32]> {
@@ -309,6 +316,7 @@ pub struct Client {
     chat: mpsc::Sender<Message>,
     cup: Option<Cup>,
     arena: Option<arenas::Feed>,
+    ranks: Option<ranks::Feed>,
     id: u32,
     directory: bool,
     activity: Activity,
@@ -374,6 +382,7 @@ impl Client {
             chat,
             cup: None,
             arena: None,
+            ranks: None,
             id: 0,
             cancel: Some(cancel),
             thread: Some(handle),
@@ -668,6 +677,7 @@ impl Client {
             self.status = Status::Offline;
             self.cup = None;
             self.arena = None;
+            self.ranks = None;
             self.id = 0;
             self.members.clear();
             self.me = None;
@@ -687,6 +697,12 @@ impl Client {
         }
         if self.cup.as_ref().is_some_and(|c| c.commands.is_closed()) {
             self.cup = None;
+        }
+        if let Some(latest) = mail.ranks.take() {
+            self.ranks = Some(latest);
+        }
+        if self.ranks.as_ref().is_some_and(ranks::Feed::closed) {
+            self.ranks = None;
         }
         if let Some(mut feed) = mail.arena.take() {
             // A status-only update (e.g. failure of the other driver) must
@@ -797,6 +813,9 @@ async fn network(
     session: Option<GuestSession>,
 ) -> Result<()> {
     let directory = session.is_some();
+    let racer = session
+        .as_ref()
+        .and_then(|s| s.1.hello(&dir.join("server.der")));
     let Ok((ep, addr, key, protocol)) = invitation(dir, scope, session.as_ref()) else {
         Mail::post(&mail, Err("Check invitation, scope and ticket permissions")).await;
         return Ok(());
@@ -842,13 +861,15 @@ async fn network(
         },
     };
     let (echo, epochs) = watch::channel(0);
+    let (arena_open, opened) = tokio::sync::oneshot::channel();
     let result = tokio::select! {
         _ = stop => Ok(()),
         result = notices(rx, &mail, echo) => result,
         result = chat(tx,out) => result,
         result = poses(&conn, &mail,directory) => result,
         never = optional_stream(cup_stream(&conn, &mail, id, epochs.clone())), if directory => never,
-        never = optional_stream(arenas::stream(&conn, &mail, epochs)), if directory => never,
+        never = optional_stream(arenas::stream(&conn, &mail, epochs, arena_open)), if directory => never,
+        never = optional_stream(ranks::stream(&conn, &mail, racer, opened)), if directory => never,
     };
     if closed_with(&conn, 1) {
         Mail::post(&mail, Err("Removed from room")).await;

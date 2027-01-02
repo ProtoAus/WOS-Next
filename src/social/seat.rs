@@ -68,7 +68,11 @@ impl Place {
 
 fn save(file: &Path, invitation: &Path, key: [u8; 32]) -> std::io::Result<()> {
     let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
-    let temp = file.with_extension("seat.tmp");
+    private(file, format!("{hex}\n{}", invitation.display()).as_bytes())
+}
+/// Whole or not at all, and for this user only.
+pub(super) fn private(file: &Path, text: &[u8]) -> std::io::Result<()> {
+    let temp = file.with_extension("tmp");
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -77,7 +81,7 @@ fn save(file: &Path, invitation: &Path, key: [u8; 32]) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut out = options.write(true).create_new(true).open(&temp)?;
-    out.write_all(format!("{hex}\n{}", invitation.display()).as_bytes())?;
+    out.write_all(text)?;
     drop(out);
     fs::rename(&temp, file)
 }

@@ -4,7 +4,7 @@
 use super::{RecvStream, Result, SendStream};
 use crate::arena::{BUILD, Mode};
 
-const VERSION: &[u8; 4] = b"WSA3";
+pub const VERSION: &[u8; 4] = b"WSA3";
 #[cfg(feature = "relay")]
 pub const INPUT: usize = 64;
 pub const UPDATE: usize = 32768;
@@ -22,6 +22,19 @@ pub async fn negotiate(tx: &mut SendStream, rx: &mut RecvStream) -> Result<()> {
     rx.read_exact(&mut version).await?;
     rx.read_exact(&mut build).await?;
     if &version != VERSION || build != BUILD {
+        return Err("unknown arena stream".into());
+    }
+    Ok(())
+}
+
+/// The relay has already read the version to tell its streams apart.
+#[cfg(feature = "relay")]
+pub async fn answer(tx: &mut SendStream, rx: &mut RecvStream) -> Result<()> {
+    tx.write_all(VERSION).await?;
+    tx.write_all(&BUILD).await?;
+    let mut build = [0; BUILD.len()];
+    rx.read_exact(&mut build).await?;
+    if build != BUILD {
         return Err("unknown arena stream".into());
     }
     Ok(())

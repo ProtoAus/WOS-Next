@@ -27,6 +27,8 @@ required-features = ["shadow"]
 getrandom = "0.4"
 bytes = { version = "1", optional = true }
 subtle = { version = "2.6", optional = true }
+# Already part of quinn's TLS. Used for signed updates and hashed keys.
+ring = "0.17"
 quinn = { version = "=0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 tokio = { version = "=1.55.1", features = ["rt", "time", "sync", "macros", "net"] }
 

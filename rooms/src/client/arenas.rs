@@ -67,8 +67,10 @@ pub(super) async fn stream(
     conn: &Connection,
     mail: &Mutex<Mail>,
     mut epochs: watch::Receiver<u32>,
+    opened: tokio::sync::oneshot::Sender<()>,
 ) -> Result<()> {
     let (mut tx, mut rx) = conn.open_bi().await?;
+    let _ = opened.send(());
     timeout(Duration::from_secs(5), wire::negotiate(&mut tx, &mut rx)).await??;
     conn.set_receive_window((wire::UPDATE as u32).into());
     let (commands, mut queue) = mpsc::channel::<(u32, Input)>(wire::PENDING);

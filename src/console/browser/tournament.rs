@@ -2,6 +2,7 @@
 //! Native unranked cup. Only the host's proposed settings and the local
 //! selection are editable here; turns, seats and rounds belong to the relay.
 mod layout;
+pub mod ranks;
 #[cfg(test)]
 mod tests;
 use super::{Browser, Event, Hit, Mode, catalogue};
@@ -28,6 +29,7 @@ pub struct Menu {
     pub focus: Option<Button>,
     pub first: usize,
     pub sending: bool,
+    pub ranks: ranks::Ranks,
 }
 
 struct Draft {
@@ -103,6 +105,7 @@ impl Menu {
             focus: None,
             first: 0,
             sending: false,
+            ranks: Default::default(),
         }
     }
     pub fn room(&self) -> Option<&Match> {
@@ -306,6 +309,12 @@ impl Browser {
             Button::Create => cup.send(Action::Create),
             Button::Watch(id) => cup.send(Action::Watch(id)),
             Button::Return => self.go(PAGE),
+            Button::Ranks(open) => {
+                cup.ranks.open = open;
+                cup.ranks.naming = None;
+                cup.first = 0;
+            }
+            Button::Name => cup.ranks.begin(),
             Button::Leave => cup.send(Action::Leave),
             Button::Seat(id, seat) => cup.send(Action::Seat(id, seat)),
             Button::Primary => {
@@ -353,11 +362,18 @@ impl Browser {
         }
     }
     pub(super) fn cup_key(&mut self, key: &str, e: &Event) {
+        if self.cup.ranks.naming.is_some() {
+            if self.cup.ranks.typed(key, e) {
+                self.changed();
+            }
+            return;
+        }
         if e.kind != 2 {
             return;
         }
         match key {
             "escape" if self.cup.selected.is_some() => self.cup.selected = None,
+            "escape" if self.cup_ranks().is_some() => self.cup_act(Button::Ranks(false)),
             "escape" => self.go(0),
             "pageup" | "pagedown" => self.cup_scroll(if key == "pageup" { -1 } else { 1 }),
             "tab" | "left" | "right" | "up" | "down" => {

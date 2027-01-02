@@ -38,6 +38,8 @@ mod telemetry;
 mod tournament;
 mod transition;
 mod ui;
+#[cfg(all(feature = "rooms", feature = "menu-web"))]
+mod update;
 mod video;
 mod zstd;
 use crate::{console::Console, pack::*, replay::Replay, scene::Scene, video::Video};
@@ -126,6 +128,11 @@ fn trial_only_accepts_pinned_maps() {
 
 fn run() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    if args == ["--release"] {
+        println!("{}", update::report());
+        return Ok(());
+    }
     if wosnext::SURF_TRIAL {
         args = trial_args(&args)?;
     } else if args.iter().any(|s| s == "--surf-trial") {
@@ -157,6 +164,13 @@ fn run() -> Result<()> {
     paths::init(&mut args)?;
     if args.first().is_some_and(|s| s == "--surf-local-worker") {
         return play::finder::local_worker(&args);
+    }
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    let launched = args.clone();
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    if matches!(update::boot(&args), update::Boot::Again) {
+        update::plan(args);
+        return Ok(());
     }
     #[cfg(feature = "rooms")]
     let remember = social::auto::configure(&mut args)?;
@@ -689,10 +703,17 @@ fn run() -> Result<()> {
     }
     if !has("--factory") {
         c.startup();
-        if has("--switched") || directory || wosnext::SURF_TRIAL {
+        if has("--switched") || has("--updated") || directory || wosnext::SURF_TRIAL {
             c.actions.retain(|s| !s.starts_with("map "));
         }
     }
+    // Looks while the rest of the game loads. Nothing below waits for it.
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    let mut updater = if c.on("cl_autoupdate") {
+        update::Updater::start(&args, menu, Instant::now())
+    } else {
+        None
+    };
     if let Some(commands) = opt(&args, "--exec") {
         c.run(commands);
         g.actions(&mut c);
@@ -1046,6 +1067,17 @@ fn run() -> Result<()> {
             }
         } else {
             c.room_actions.clear();
+        }
+        #[cfg(all(feature = "rooms", feature = "menu-web"))]
+        if let Some(u) = &mut updater {
+            let scene = update_scene(&g, &c, &level, arena.is_some());
+            let key = std::mem::take(&mut c.update_key);
+            if u.frame(scene, key, now) && !g.quit {
+                update::plan(update::again(&launched, &level));
+                g.change = None;
+                g.quit = true;
+            }
+            c.update_hint = u.hint(scene, now);
         }
         g.finder_frame(&mut c, t);
         if c.lab.open {
@@ -1436,6 +1468,10 @@ fn run() -> Result<()> {
         if wosnext::SURF_TRIAL {
             ui.status_banner("Enhanced practice  /  Offline  /  No recording");
         }
+        #[cfg(all(feature = "rooms", feature = "menu-web"))]
+        if let Some((text, ready)) = &c.update_hint {
+            ui.update_hint(text, *ready, c.front_browser().is_some());
+        }
         if let Some(preview) = gpu.fitting.as_mut() {
             ui.inspect(preview, c.mouse);
         }
@@ -1660,6 +1696,10 @@ fn run() -> Result<()> {
     if c.dirty && !has("--factory") {
         c.save("config")?;
     }
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    if let Some(u) = updater {
+        u.finish();
+    }
     println!(
         "{} | {ri} playback ticks | pos {:?} velocity {:?}",
         stats(&stamps),
@@ -1752,8 +1792,26 @@ fn switch(level: &str, args: &[String]) -> Result<()> {
         check(cmd.status()?.success(), "map switch failed")
     }
 }
+/// What an update may interrupt, and what it may not.
+#[cfg(all(feature = "rooms", feature = "menu-web"))]
+fn update_scene(g: &play::Game, c: &console::Console, level: &str, arena: bool) -> update::Scene {
+    let b = c.browser.as_deref();
+    let cup = b.is_some_and(|b| b.cup.room().is_some());
+    update::Scene {
+        idle: level.is_empty()
+            && g.change.is_none()
+            && c.room_draft.is_none()
+            && !c.visible
+            && b.is_some_and(|b| !b.occupied()),
+        running: g.course.as_ref().is_some_and(|c| c.attempt().running()),
+        match_on: arena || cup,
+    }
+}
 fn main() {
-    if let Err(e) = run() {
+    let result = run();
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    let result = result.and_then(|()| Ok(update::follow()?));
+    if let Err(e) = result {
         eprintln!("wosnext: {e}");
         std::process::exit(1)
     }

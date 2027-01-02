@@ -803,6 +803,16 @@ impl Browser {
         )
     }
 
+    /// The player is in the middle of something in the menu.
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    pub fn occupied(&self) -> bool {
+        self.looking
+            || !self.query.is_empty()
+            || self.downloading()
+            || self.account.open
+            || self.cup.ranks.naming.is_some()
+            || self.start_map.is_some()
+    }
     fn selected_player(&self, p: &Player) -> bool {
         #[cfg(feature = "rooms")]
         if let Some(mode) = self.arena_selection() {

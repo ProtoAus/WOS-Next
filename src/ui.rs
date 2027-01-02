@@ -179,6 +179,28 @@ impl Ui {
         self.card(x - w / 2., y - 7., w, size + 16.);
         self.text(x, y + size * 0.9, size, INK, text, false, true);
     }
+    /// Small, in a corner nothing else uses.
+    #[cfg(all(feature = "rooms", feature = "menu-web"))]
+    pub fn update_hint(&mut self, text: &str, ready: bool, menu: bool) {
+        let scale = (self.screen[1] / 1080.).clamp(0.8, 2.);
+        let size = 15. * scale;
+        let (w, h) = (self.width(size, text) + 34. * scale, 28. * scale);
+        let gap = if menu { 10. } else { 18. } * scale;
+        let x = self.screen[0] - w - gap;
+        let y = self.screen[1] - h - if menu { 5. * scale } else { gap };
+        self.card(x, y, w, h);
+        let dot = 7. * scale;
+        let (ink, light) = if ready { (INK, GOLD) } else { (DIM, ICE) };
+        self.rect(
+            x + 12. * scale,
+            y + (h - dot) / 2.,
+            dot,
+            dot,
+            dot / 2.,
+            light,
+        );
+        self.label(x + 25. * scale, y + h / 2. + size * 0.36, size, ink, text);
+    }
     fn label(&mut self, x: f32, y: f32, size: f32, col: Colour, text: &str) {
         self.text(x, y, size, col, text, false, false)
     }

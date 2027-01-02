@@ -63,6 +63,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         (None, None) => relay,
         _ => return Err("Verified tournaments need both WOS_CUP_CHECKER and WOS_CUP_MAPS".into()),
     };
+    // Only times this server checked itself are worth keeping.
+    if let Some(file) = std::env::var_os("WOS_CUP_RESULTS").filter(|f| !f.is_empty()) {
+        if std::env::var_os("WOS_CUP_CHECKER").is_none() {
+            return Err("WOS_CUP_RESULTS needs verified tournaments".into());
+        }
+        // A full or broken disk takes the rankings away, never the lobby.
+        if let Err(e) = relay.rank_cups(Path::new(&file)) {
+            eprintln!("Running without tournament rankings: {e}");
+        }
+    }
     let relay = if public { relay.allow_guests()? } else { relay };
     let relay = if scope == Scope::Internet
         && let Some(socket) = std::env::var_os("WOS_LINKED_SOCKET").filter(|s| !s.is_empty())

@@ -23,6 +23,8 @@ use tokio::{
 mod arenas;
 mod cups;
 mod linked;
+mod ranks;
+mod streams;
 
 // Static invitations and guest sessions have fixed, reserved names. A linked
 // ticket and its display name may both change between connections.
@@ -64,6 +66,7 @@ struct Peer {
     control: mpsc::Sender<Message>,
     cup: Option<cups::Feed>,
     arena: Option<arenas::Feed>,
+    ranks: Option<ranks::Feed>,
     activity: Activity,
     pose: Option<(Instant, Sample)>,
     pending: bool,
@@ -228,6 +231,7 @@ impl Room {
             control,
             cup: None,
             arena: None,
+            ranks: None,
             activity: Activity::default(),
             pose: None,
             pending: false,
@@ -489,12 +493,11 @@ async fn session(
         id
     };
     drop(handshake);
-    let (directory, arenas) = {
+    let (directory, streams) = {
         let room = room.lock().unwrap();
-        (
-            room.directory,
-            room.directory && room.arenas.iter().any(Option::is_some),
-        )
+        let arenas = room.arenas.iter().any(Option::is_some);
+        let streams = u32::from(arenas) + u32::from(room.referee.ranked());
+        (room.directory, streams)
     };
     tokio::select! {
         _ = conn.closed() => (),
@@ -502,7 +505,7 @@ async fn session(
         _ = write(tx,queue) => (),
         _ = forward(&room,id,&conn) => (),
         never = optional_stream(cups::offer(&room, id, &conn)), if directory => never,
-        never = optional_stream(arenas::accept(&room, id, &conn)), if arenas => never,
+        never = optional_stream(streams::accept(&room, id, &conn, streams)), if directory && streams != 0 => never,
     }
     room.lock().unwrap().leave(id);
     conn.close(0u32.into(), b"left");
@@ -622,6 +625,14 @@ impl Relay {
         room.referee.verify(checker, maps, self.revision)?;
         drop(room);
         Ok(self)
+    }
+    /// Keep ratings and medals of verified cups in this file.
+    pub fn rank_cups(&self, results: &Path) -> Result<()> {
+        let mut room = self.room.lock().unwrap();
+        if !room.directory {
+            return Err("Rankings require a directory".into());
+        }
+        room.referee.rank(results)
     }
     pub fn directory(self) -> Self {
         self.room.lock().unwrap().directory = true;

@@ -3,6 +3,8 @@
 use super::*;
 use crate::console::browser::tournament::{Button, Menu, PAGE, Panel};
 use surf_rooms::cup::{Action, Map, Match, Phase, Presence, Rider};
+mod ranks;
+pub(in crate::ui) use ranks::medal_ink;
 
 fn phase(p: Phase) -> &'static str {
     match p {
@@ -99,19 +101,25 @@ impl Ui {
                         [tx, cy - 2. * s],
                         15. * s,
                         if mine { SEA } else { INK },
-                        b.display_name(&r.name),
+                        b.cup_name(r),
                         space,
                     );
+                    let mut note = role(r, m);
+                    if let Some(e) = b.cup_racer(r.id).and_then(|r| r.entry.as_ref()) {
+                        note += &format!("  /  {}", e.rating);
+                    }
                     self.clipped(
                         [tx, cy + 15. * s],
                         13. * s,
                         if r.ready && r.seated { MINT } else { DIM },
-                        &role(r, m),
+                        &note,
                         space,
                     );
                 }
                 self.menu_panel(p.stage, header, look);
                 self.cup_stage(b, m, &p);
+            } else if let Some(ranks) = b.cup_ranks() {
+                self.cup_ranking(b, ranks, &p);
             } else {
                 self.section(
                     p.roster,
@@ -191,6 +199,8 @@ impl Ui {
                     let label = format!("T{}", mask.trailing_zeros() + 1);
                     (label, tiers & mask == mask)
                 }
+                Button::Ranks(open) => (if open { "Rankings" } else { "Back" }.into(), open),
+                Button::Name => ("Change name".into(), true),
                 Button::Primary | Button::Map(_) => continue,
             };
             self.menu_chip(b, Hit::Cup(button), rect, &label, active);
@@ -239,7 +249,9 @@ impl Ui {
                 },
             );
         }
-        if matches!(m.phase, Phase::Lobby | Phase::Veto) {
+        if m.phase == Phase::Winner && self.cup_podium(b, m, p.grid) {
+            // The maps are history. Who won is what people want to see now.
+        } else if matches!(m.phase, Phase::Lobby | Phase::Veto) {
             if pool.is_empty() {
                 self.empty(
                     p.grid,
@@ -280,7 +292,7 @@ impl Ui {
                 let who = m
                     .turn()
                     .and_then(|id| m.rider(id))
-                    .map_or("Next racer", |r| b.display_name(&r.name));
+                    .map_or("Next racer", |r| b.cup_name(r));
                 format!(
                     "{who} to {}  /  Auto-choice at zero",
                     verb(m).to_ascii_lowercase()

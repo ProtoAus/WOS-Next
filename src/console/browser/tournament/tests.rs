@@ -359,3 +359,115 @@ fn maps_the_server_lacks_are_drawn_again_without_asking_twice() {
     assert!(m.bad == 0 && m.pool.len() == 6 && m.pool.iter().all(|p| has(&p.id)));
     assert!(b.cup.primary(m).is_none(), "one racer");
 }
+
+fn entry(rank: u32, name: &str, guest: bool) -> surf_rooms::cup::ladder::Entry {
+    surf_rooms::cup::ladder::Entry {
+        rank,
+        name: name.into(),
+        guest,
+        rating: 1000,
+        medals: [1, 0, 2],
+        cups: 3,
+    }
+}
+fn standings(guest: bool) -> std::sync::Arc<surf_rooms::cup::ladder::Standings> {
+    let top: Vec<_> = (1..=50)
+        .map(|i| entry(i, &format!("Rider{i}-{i:05}"), i % 2 == 0))
+        .collect();
+    std::sync::Arc::new(surf_rooms::cup::ladder::Standings {
+        me: Some(entry(3, "Guest-12345", guest)),
+        players: 120,
+        top: top.into(),
+        racers: vec![],
+    })
+}
+#[test]
+fn rankings_open_scroll_and_close_without_leaving_the_page() {
+    let none = Snapshot::default();
+    let mut b = Browser::new(false);
+    b.cup_update(Some(&none));
+    b.go(PAGE);
+    let open = |b: &Browser| b.cup_buttons().iter().any(|x| x.0 == Button::Ranks(true));
+    // A server without rankings has no such button.
+    assert!(!open(&b));
+    let s = standings(true);
+    b.cup_standings(Some(&s), None);
+    assert!(open(&b));
+    for screen in [[720., 480.], [1280., 720.], [1920., 1080.], [3840., 2160.]] {
+        b.resize(screen);
+        assert!(b.cup_ranks().is_none());
+        hit(&mut b, Button::Ranks(true));
+        assert!(b.cup_ranks().is_some());
+        let p = b.cup_panel();
+        let mut last = p.standing(0);
+        for i in 1..=p.rows {
+            let r = p.standing(i);
+            assert!(r[1] >= last[1] + last[3] - 0.01, "row {i} overlaps");
+            last = r;
+        }
+        assert!(last[1] + last[3] <= p.list[1] + p.list[3] + 0.01);
+        press(&mut b, "pagedown");
+        assert!(b.cup.first > 0);
+        for (button, [x, y, w, h]) in b.cup_buttons() {
+            assert_eq!(b.hit([x + w / 2., y + h / 2.]), Hit::Cup(button));
+            assert!(inside(b.layout.welcome(), [x + w - 1., y + h - 1.]));
+        }
+        press(&mut b, "escape");
+        assert!(b.cup_ranks().is_none() && b.page == PAGE && b.cup.first == 0);
+    }
+    hit(&mut b, Button::Ranks(true));
+    b.cup_standings(None, None);
+    assert!(b.cup_ranks().is_none() && !open(&b));
+}
+#[test]
+fn a_guest_types_a_name_and_somebody_with_an_account_has_one() {
+    let none = Snapshot::default();
+    let mut b = Browser::new(false);
+    b.cup_update(Some(&none));
+    b.go(PAGE);
+    b.cup_standings(Some(&standings(true)), None);
+    hit(&mut b, Button::Ranks(true));
+    let kind = |b: &mut Browser, text: &str| {
+        b.input(&Event::sample(0, 4, text), "", [0.; 2]);
+    };
+    hit(&mut b, Button::Name);
+    assert_eq!(b.cup.ranks.naming.as_deref(), Some(""));
+    for letter in ["S", "k", "!", " ", "y", "e", "\u{e9}", "_"] {
+        kind(&mut b, letter);
+    }
+    kind(&mut b, "123456789");
+    assert_eq!(b.cup.ranks.naming.as_deref(), Some("Skye_12345"));
+    for _ in 0..6 {
+        press(&mut b, "backspace");
+    }
+    press(&mut b, "return");
+    assert_eq!(b.cup.ranks.rename.take().as_deref(), Some("Skye"));
+    assert!(b.cup.ranks.naming.is_none());
+    hit(&mut b, Button::Name);
+    kind(&mut b, "Guest");
+    press(&mut b, "return");
+    assert!(b.cup.ranks.rename.is_none() && !b.cup.ranks.problem.is_empty());
+    press(&mut b, "escape");
+    assert!(b.cup.ranks.naming.is_none() && b.cup_ranks().is_some());
+    b.cup_standings(Some(&standings(false)), None);
+    assert!(b.cup_buttons().iter().all(|x| x.0 != Button::Name));
+}
+#[test]
+fn names_keep_their_digits_only_when_they_are_needed() {
+    let mut b = Browser::new(false);
+    let named = [
+        ("Skye-12345", true, "Skye"),
+        ("Lex-11111", false, "Lex-11111"),
+        ("Lex-22222", true, "Lex-22222"),
+        ("Guest-54321", true, "Guest-54321"),
+    ];
+    let top: Vec<_> = named.iter().map(|n| entry(1, n.0, n.1)).collect();
+    let s = surf_rooms::cup::ladder::Standings {
+        top: top.into(),
+        ..Default::default()
+    };
+    b.cup_standings(Some(&std::sync::Arc::new(s)), None);
+    for (name, guest, shown) in named {
+        assert_eq!(b.ranked_name(&entry(1, name, guest)), shown);
+    }
+}

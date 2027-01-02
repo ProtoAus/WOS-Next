@@ -2,12 +2,18 @@
 //! Tournament overlay. Only phase deadlines tick locally; scores, attempts and
 //! milestone positions are observations from the room, never frame estimates.
 use super::{
-    CARD, Colour, DIM, GOLD, HUD_MARGIN, ICE, INK, PANEL, Ui, WELL, alpha, marks::Mark,
-    window::MINT,
+    CARD, Colour, DIM, GOLD, HUD_MARGIN, ICE, INK, PANEL, Ui, WELL, alpha, browser::medal_ink,
+    marks::Mark, window::MINT,
 };
-use crate::console::{browser::Browser, picker::Rect};
+use crate::console::{
+    browser::{
+        Browser,
+        tournament::ranks::{change, ordinal},
+    },
+    picker::Rect,
+};
 use std::time::Duration;
-use surf_rooms::cup::{Match, Phase, Presence, Rider, Snapshot};
+use surf_rooms::cup::{Match, Phase, Presence, Rider, Snapshot, ladder::medal};
 
 const GREEN: Colour = [0.47, 1., 0.62, 1.];
 // Below the stock timer, stage and split cards.
@@ -187,7 +193,7 @@ impl Ui {
             Phase::Results | Phase::Winner => {
                 let headline = if m.phase == Phase::Winner {
                     match racers.as_slice() {
-                        [r] => format!("Champion  /  {}", b.display_name(&r.name)),
+                        [r] => format!("Champion  /  {}", b.cup_name(r)),
                         [] => "Final standings".into(),
                         _ => "Shared champions".into(),
                     }
@@ -196,11 +202,7 @@ impl Ui {
                     if racers.iter().filter(|p| p.best == r.best).count() > 1 {
                         format!("Tied round best  /  {}", time(r.best))
                     } else {
-                        format!(
-                            "Round best  /  {}  /  {}",
-                            b.display_name(&r.name),
-                            time(r.best)
-                        )
+                        format!("Round best  /  {}  /  {}", b.cup_name(r), time(r.best))
                     }
                 } else {
                     "Round results".into()
@@ -246,6 +248,16 @@ impl Ui {
         if results {
             rows.sort_by_key(|r| (r.best == 0, r.best));
         }
+        // At the very end the places matter, not the times of the last map.
+        let place = |r: &Rider| {
+            b.cup_racer(r.id)
+                .filter(|p| m.phase == Phase::Winner && p.place > 0)
+        };
+        let over = rows.iter().any(|r| place(r).is_some());
+        if over {
+            rows.sort_by_key(|r| place(r).map_or(u8::MAX, |p| p.place));
+        }
+        let field = rows.len();
         let viewers = m.riders.len() - rows.len();
         rows.extend(m.riders.iter().filter(|r| !r.seated && !r.out).take(2));
         let extra = viewers.saturating_sub(2);
@@ -270,7 +282,8 @@ impl Ui {
             false,
         );
         let right = x + w - 10.;
-        self.align_right(right, y + 22., 13., DIM, "BEST");
+        let column = if over { "RATING" } else { "BEST" };
+        self.align_right(right, y + 22., 13., DIM, column);
         let status_x = right - self.width(px, "00:00.000") - self.width(px, "Watching") - 10.;
         let mut top = y + 32.;
         for r in rows {
@@ -287,11 +300,7 @@ impl Ui {
                 &r.name,
                 b.room_avatar(&r.name),
             );
-            let name = if local {
-                "You"
-            } else {
-                b.display_name(&r.name)
-            };
+            let name = if local { "You" } else { b.cup_name(r) };
             let start = x + d + 15.;
             self.clipped(
                 [start, base],
@@ -300,6 +309,22 @@ impl Ui {
                 name,
                 status_x - start - 5.,
             );
+            if let Some(p) = place(r) {
+                let won = medal(p.place, field);
+                let ink = won.map_or(DIM, medal_ink);
+                self.label(status_x, base, px, ink, ordinal(p.place));
+                if won.is_some() {
+                    self.mark(Mark::Medal, [status_x + px * 2.9, cy], px + 4., ink);
+                }
+                let colour = match p.change {
+                    Some(1..) => MINT,
+                    None | Some(0) => DIM,
+                    Some(_) => GOLD,
+                };
+                self.align_right(right, base, px, colour, &change(p));
+                top += row;
+                continue;
+            }
             let (status, colour) = state(r, m.phase);
             self.label(status_x, base, px, colour, status);
             if r.seated || r.out {
@@ -369,11 +394,7 @@ impl Ui {
                 &r.name,
                 b.room_avatar(&r.name),
             );
-            let name = if local {
-                "YOU"
-            } else {
-                b.display_name(&r.name)
-            };
+            let name = if local { "YOU" } else { b.cup_name(r) };
             let half = (cell - 6.).min(self.width(12., name)) * 0.5;
             self.clipped([cx - half, TOP + 48.], 12., colour, name, cell - 6.);
             if r.attempt != 0 && since < STALE {

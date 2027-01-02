@@ -40,6 +40,12 @@ impl Room {
     fn subscribe(&mut self, id: u32) -> Result<watch::Receiver<Snapshot>> {
         let peer = self.peers.iter_mut().find(|p| p.id == id).ok_or("left")?;
         let member = &peer.member;
+        // A guest's name is only good until the relay restarts.
+        if matches!(member.identity, super::Identity::Linked(_))
+            || self.invites.iter().any(|(_, name)| *name == member.name)
+        {
+            self.referee.introduce(id, &member.identity, &member.name);
+        }
         self.referee
             .arrive(id, &member.identity, &member.name, Instant::now());
         let (latest, reader) = watch::channel(self.referee.snapshot(id, Instant::now()));
@@ -71,6 +77,9 @@ pub(super) async fn clock(room: &Shared) {
         for peer in &room.peers {
             if let Some(feed) = &peer.cup {
                 feed.publish(room.referee.snapshot(peer.id, now));
+            }
+            if let Some(ranks) = &peer.ranks {
+                ranks.publish(room.referee.standings(peer.id));
             }
         }
     }

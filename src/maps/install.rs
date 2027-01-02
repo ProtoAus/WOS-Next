@@ -22,7 +22,7 @@ const LIMIT: usize = 512 << 20;
 const ZONE_LIMIT: usize = 1 << 20;
 const SERVICE: &str = "https://play.proto.bar";
 
-enum Hop {
+pub enum Hop {
     Body,
     Redirect(String),
     Missing,
@@ -379,7 +379,7 @@ impl Drop for Stage {
     }
 }
 #[derive(Default)]
-struct Progress {
+pub struct Progress {
     stop: AtomicBool,
     percent: AtomicUsize,
 }
@@ -391,6 +391,20 @@ impl Progress {
             Ok(())
         }
     }
+    pub fn cancel(&self) {
+        self.stop.store(true, Relaxed);
+    }
+    pub fn percent(&self) -> usize {
+        self.percent.load(Relaxed).min(100)
+    }
+    pub fn restart(&self) {
+        self.percent.store(0, Relaxed);
+    }
+}
+/// One HTTPS request, for the updater. Never follows a redirect by itself.
+#[cfg(feature = "rooms")]
+pub fn fetch(url: &str, out: &mut File, limit: usize, progress: &Progress) -> Result<Hop> {
+    https::get(url, out, limit, progress)
 }
 pub struct Job {
     progress: Arc<Progress>,

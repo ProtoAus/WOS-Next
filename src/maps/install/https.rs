@@ -54,8 +54,8 @@ unsafe extern "C" fn write(buf: *mut c_char, size: usize, n: usize, ctx: *mut c_
 pub(super) fn get(url: &str, out: &mut File, limit: usize, state: &Progress) -> Result<Hop> {
     state.check()?;
     crate::menu_web::init()?;
-    let url = CString::new(url).map_err(|_| "Invalid map URL")?;
-    let mut location = [0 as c_char; 256];
+    let url = CString::new(url).map_err(|_| "Invalid URL")?;
+    let mut location = [0 as c_char; 4096];
     let mut ctx = Transfer {
         progress: state,
         out,
@@ -87,7 +87,7 @@ pub(super) fn get(url: &str, out: &mut File, limit: usize, state: &Progress) -> 
             .to_str()
             .map(|s| Hop::Redirect(s.to_owned()))
             .map_err(|_| "Invalid redirect".into()),
-        0 => Err("Map transfer interrupted or too large. Retry".into()),
-        n => Err(format!("Map service: HTTP {n}")),
+        0 => Err("Transfer interrupted or too large. Retry".into()),
+        n => Err(format!("Server: HTTP {n}")),
     }
 }

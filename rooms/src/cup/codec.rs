@@ -5,17 +5,17 @@ use std::{fmt::Write, str::FromStr};
 
 // Fields are space terminated. A text field is prefixed with its UTF-8 byte length.
 // Never allocate from an unchecked count, even on a trusted directory connection.
-struct Reader<'a>(&'a str);
+pub(super) struct Reader<'a>(pub(super) &'a str);
 impl<'a> Reader<'a> {
-    fn word(&mut self) -> Option<&'a str> {
+    pub(super) fn word(&mut self) -> Option<&'a str> {
         let (s, rest) = self.0.split_once(' ')?;
         self.0 = rest;
         Some(s)
     }
-    fn num<T: FromStr>(&mut self) -> Option<T> {
+    pub(super) fn num<T: FromStr>(&mut self) -> Option<T> {
         self.word()?.parse().ok()
     }
-    fn text(&mut self, limit: usize) -> Option<String> {
+    pub(super) fn text(&mut self, limit: usize) -> Option<String> {
         let n: usize = self.num()?;
         if n > limit {
             return None;
@@ -24,7 +24,11 @@ impl<'a> Reader<'a> {
         self.0 = rest.strip_prefix(' ')?;
         (!val.chars().any(char::is_control)).then(|| val.into())
     }
-    fn many<T>(&mut self, limit: usize, f: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+    pub(super) fn many<T>(
+        &mut self,
+        limit: usize,
+        f: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<Vec<T>> {
         let n: usize = self.num()?;
         if n > limit {
             return None;
@@ -36,7 +40,7 @@ impl<'a> Reader<'a> {
         .take(n)
         .collect()
     }
-    fn name(&mut self) -> Option<String> {
+    pub(super) fn name(&mut self) -> Option<String> {
         let name = self.text(16)?;
         crate::wire::valid_name(&name).then_some(name)
     }
@@ -71,7 +75,7 @@ fn map_id(id: String) -> Option<String> {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')))
     .then_some(id)
 }
-fn text(s: &mut String, v: &str) {
+pub(super) fn text(s: &mut String, v: &str) {
     write!(s, "{} {v} ", v.len()).unwrap()
 }
 fn put_pool(s: &mut String, pool: &[Map]) {

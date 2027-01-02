@@ -585,3 +585,63 @@ async fn a_judged_run_survives_stalls_and_lost_connections() {
     assert_eq!(c.room(2).phase, Phase::Race);
     c.end().await;
 }
+
+/// Rankings travel on a stream of their own. They must arrive, survive a
+/// restart of the relay, and never disturb anything when nobody offers them.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires the isolated loopback fixture used by rooms/tools/test.sh"]
+async fn rankings_reach_players_and_a_relay_without_them_is_no_problem() {
+    let rev = "0123456789abcdef";
+    let root = std::env::var_os("SURF_TEST_KEYS").unwrap();
+    let dir = Path::new(&root);
+    let book = std::env::temp_dir().join(format!("cup-ranks-{}", std::process::id()));
+    let gold = format!("g{}", "0".repeat(32));
+    std::fs::write(
+        &book,
+        format!("cup 5 {gold} Gold-00000 1 nrider1 rider1 2\n"),
+    )
+    .unwrap();
+    for ranked in [true, false, true] {
+        let ep = Relay::bind(&dir.join("relay"), "127.0.0.1:0".parse().unwrap(), rev)
+            .unwrap()
+            .directory();
+        if ranked {
+            ep.rank_cups(&book).unwrap();
+        }
+        let ep = Arc::new(ep);
+        let relay = ep.clone();
+        let job = tokio::spawn(async move { relay.serve().await });
+        let relay = ep.address().unwrap();
+        let wires = [Wire::new(relay).await, Wire::new(relay).await];
+        let mut ps = [0, 1].map(|i| connect(dir, i, &wires[i], rev));
+        wait(&mut ps, |ps| ps.iter().all(|p| p.cup().is_some())).await;
+        if ranked {
+            wait(&mut ps, |ps| ps.iter().all(|p| p.standings().is_some())).await;
+            let list = ps[1].standings().unwrap();
+            assert_eq!((list.players, list.top.len()), (2, 2));
+            assert_eq!(list.top[0].name, "Gold-00000");
+            let me = list.me.as_ref().unwrap();
+            assert_eq!((me.rank, me.name.as_str(), me.cups), (2, "rider1", 1));
+            assert_eq!(ps[0].standings().unwrap().me.as_ref().unwrap().cups, 0);
+        } else {
+            sleep(Duration::from_millis(600)).await;
+            wait(&mut ps, |_| true).await;
+            assert!(ps.iter().all(|p| p.standings().is_none()));
+        }
+        assert!(ps.iter().all(|p| p.status() == Status::Online));
+        send(&ps[0], Action::Create);
+        wait(&mut ps, |ps| {
+            ps.iter().all(|c| c.cup().unwrap().list.len() == 1)
+        })
+        .await;
+        if ranked {
+            wait(&mut ps, |ps| ps[0].standings().unwrap().racers.len() == 1).await;
+        }
+        for p in ps {
+            p.disconnect();
+        }
+        ep.shutdown().await;
+        job.abort();
+    }
+    std::fs::remove_file(book).unwrap();
+}

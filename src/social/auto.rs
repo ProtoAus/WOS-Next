@@ -13,7 +13,7 @@ fn interactive(args: &[String]) -> bool {
     while let Some((i, arg)) = it.next() {
         match arg.as_str() {
             "--menu-web" | "--gamepad" | "--sound" | "--no-sound" | "--history" | "--no-log"
-            | "--no-hud" => (),
+            | "--no-hud" | "--updated" => (),
             "--map" if !map => {
                 if it.next().is_none_or(|(_, m)| {
                     m.is_empty() || m.starts_with('-') || crate::paths::is_path(m)

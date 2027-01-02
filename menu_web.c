@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <zlib.h>
 
 int menu_web_init(void) {
   // Called once, before creating any easy handles. With signals disabled,
@@ -60,6 +61,22 @@ int menu_web_get(CURL *c, const char *url, uint8_t *data, size_t capacity,
   *used = buf.used;
   *retry_after = retry;
   return (int)status;
+}
+
+// A whole .gz in memory. 0 if damaged, or if it needs more room than given.
+size_t gunzip(const uint8_t *data, size_t size, uint8_t *dest, size_t room) {
+  if (size > UINT32_MAX || room > UINT32_MAX)
+    return 0;
+  z_stream z = {.next_in = (Bytef *)data,
+                .avail_in = (uInt)size,
+                .next_out = dest,
+                .avail_out = (uInt)room};
+  if (inflateInit2(&z, 16 + MAX_WBITS) != Z_OK)
+    return 0;
+  int ok = inflate(&z, Z_FINISH) == Z_STREAM_END && !z.avail_in;
+  size_t n = z.total_out;
+  inflateEnd(&z);
+  return ok ? n : 0;
 }
 
 // Stream one map-service hop. Never let curl follow a Location: Rust checks

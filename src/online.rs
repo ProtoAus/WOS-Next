@@ -18,7 +18,7 @@ fn enabled(args: &[String]) -> bool {
     while let Some(arg) = rest.next() {
         match arg {
             "--gamepad" | "--sound" | "--no-sound" | "--history" | "--no-log" | "--no-hud"
-            | "--cold-gpu" | "--practice" => (),
+            | "--cold-gpu" | "--practice" | "--updated" => (),
             "--load-threads"
             | "--light-cache-mib"
             | "--vtf-cache-mib"
@@ -51,6 +51,7 @@ mod tests {
             "surf_example",
             "--map bhop_example --no-sound",
             "--online profile",
+            "--map surf_example --updated",
             "surf_example --online profile",
             "--lobby local --menu-web",
         ] {

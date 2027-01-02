@@ -3,6 +3,9 @@
 mod codec;
 #[cfg(feature = "relay")]
 mod judge;
+pub mod ladder;
+#[cfg(feature = "relay")]
+pub(crate) mod record;
 #[cfg(feature = "relay")]
 mod rules;
 #[cfg(feature = "relay")]

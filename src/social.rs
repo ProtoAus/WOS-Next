@@ -6,6 +6,7 @@ pub mod auto;
 mod directory;
 mod linked;
 mod portrait;
+mod racer;
 mod seat;
 use crate::console::browser::Join;
 use crate::{console::Console, play::Game, scene::V};
@@ -183,6 +184,8 @@ pub struct Room {
     directory: Option<Directory>,
     /// A tournament keeps a place for this player.
     place: seat::Place,
+    /// Who this player is in the rankings, unless they have an account.
+    racer: Option<racer::Racer>,
 }
 impl Room {
     pub fn automatic(dir: &str) -> Self {
@@ -202,11 +205,17 @@ impl Room {
         room
     }
     fn new(dir: &str, scope: Scope, directory: bool) -> Self {
+        let guest = seat::restore(dir).unwrap_or_default();
+        let racer = directory.then(racer::Racer::load).flatten();
+        if let Some(r) = &racer {
+            guest.race_as(r.secret, &r.name);
+        }
         Self {
+            racer,
             login: None,
             directory: directory.then(|| Directory::new(dir)),
             invitation: dir.into(),
-            guest: seat::restore(dir).unwrap_or_default(),
+            guest,
             scope,
             client: None,
             closing: None,
@@ -476,6 +485,16 @@ impl Room {
         if self.directory.is_some() {
             if client.status() == Status::Online {
                 self.backoff = Backoff::default();
+                if let Some(r) = self.racer.as_mut().filter(|_| client.standings().is_some()) {
+                    r.keep();
+                    let new = c.browser.as_mut().and_then(|b| b.cup.ranks.rename.take());
+                    if let Some(name) = new
+                        && client.rename(&name)
+                    {
+                        r.rename(&name);
+                        self.guest.race_as(r.secret, &name);
+                    }
+                }
                 if let Some(cup) = client.cup() {
                     let guest = self.login.as_ref().is_none_or(|l| !l.private());
                     self.place

@@ -70,6 +70,19 @@ impl Scope {
     }
 }
 
+/// Whether the owner of this Ed25519 key signed exactly these bytes.
+pub fn signed(key: &[u8; 32], text: &[u8], signature: &[u8; 64]) -> bool {
+    use ring::signature::{ED25519, UnparsedPublicKey};
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(text, signature)
+        .is_ok()
+}
+
+/// For keys that only this player may know. False without a source of them.
+pub fn random(bytes: &mut [u8]) -> bool {
+    getrandom::fill(bytes).is_ok()
+}
+
 /// Close code: the same person's previous session has not timed out yet.
 pub(crate) const STILL_HERE: u32 = 2;
 fn transport(directory_client: bool) -> std::sync::Arc<quinn::TransportConfig> {

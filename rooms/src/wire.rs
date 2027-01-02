@@ -128,6 +128,12 @@ const CUP_VERSION: &[u8; 4] = b"WSC3";
 pub(crate) const CUP_COMMAND: usize = 4096;
 pub(crate) const CUP_SNAPSHOT: usize = 16384;
 
+// Rankings have a player-initiated stream of their own. An old relay never
+// takes it, and an old client never opens it.
+pub(crate) const RANKS_VERSION: &[u8; 4] = b"WSK1";
+pub(crate) const RANKS: usize = 8192;
+pub(crate) const HELLO: usize = 128;
+
 pub(crate) async fn negotiate_cup(tx: &mut SendStream, rx: &mut RecvStream) -> Result<()> {
     tx.write_all(CUP_VERSION).await?;
     let mut version = [0; CUP_VERSION.len()];

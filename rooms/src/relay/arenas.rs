@@ -81,6 +81,9 @@ impl Room {
     fn subscribe_arena(&mut self, id: u32) -> Result<watch::Receiver<Update>> {
         let (latest, reader) = watch::channel((0, Bytes::from(vec![self.modes()])));
         let p = self.peers.iter_mut().find(|p| p.id == id).ok_or("left")?;
+        if self.arenas.iter().all(Option::is_none) || p.arena.is_some() {
+            return Err("no second arena stream".into());
+        }
         p.arena = Some(Feed {
             latest,
             inputs: vec![],
@@ -226,10 +229,14 @@ async fn snapshots(mut tx: SendStream, mut reader: watch::Receiver<Update>) -> R
     }
 }
 
-pub(super) async fn accept(room: &Shared, id: u32, conn: &Connection) -> Result<()> {
-    conn.set_max_concurrent_bi_streams(2u32.into());
-    let (mut tx, mut rx) = conn.accept_bi().await?;
-    timeout(Duration::from_secs(5), wire::negotiate(&mut tx, &mut rx)).await??;
+pub(super) async fn serve(
+    room: &Shared,
+    id: u32,
+    conn: &Connection,
+    mut tx: SendStream,
+    mut rx: RecvStream,
+) -> Result<()> {
+    timeout(Duration::from_secs(5), wire::answer(&mut tx, &mut rx)).await??;
     conn.set_send_window(wire::UPDATE as u64);
     let reader = room.lock().unwrap().subscribe_arena(id)?;
     let result = tokio::select! {

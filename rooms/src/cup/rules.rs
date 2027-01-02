@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! In-memory referee for unranked cups. The relay timestamps commands; the
-//! desktop reports simulation times, not evidence for a ranked leaderboard.
+//! In-memory referee for cups. The relay timestamps commands. Only cups whose
+//! times this server simulated itself reach the lasting results.
 //!
 //! A place belongs to a person, not to a connection. Losing the connection
 //! marks the racer away; the same person connecting again takes the place up
 //! where it was. One racer's trouble never ends the tournament for the rest.
-use super::*;
+use super::{
+    ladder::{Racer, Standings},
+    record::{Finisher, Ladder, Who},
+    *,
+};
 use crate::{Activity, relay::Identity};
 use judge::{FRAME, LIMIT};
 use std::{
@@ -57,6 +61,9 @@ pub(crate) struct Referee {
     /// Failed once. A busy server deserves a second try before a verdict.
     doubted: Option<String>,
     probe: Option<(String, judge::Judge)>,
+    ladder: Option<Ladder>,
+    /// Who the lasting results know, and under which name.
+    racers: HashMap<u32, (Who, String)>,
 }
 
 #[derive(Default)]
@@ -77,6 +84,9 @@ struct Cup {
     swaps: u8,
     swap: Option<&'static str>,
     alone: Option<Instant>,
+    /// Racers go out in groups. Later is better.
+    exits: u16,
+    over: bool,
 }
 
 /// What belongs to the person rather than to one connection or map.
@@ -88,6 +98,13 @@ struct Seat {
     next: u32,
     other_copy: bool,
     note: &'static str,
+    /// Fixed at the first connection that said so, for the whole tournament.
+    racer: Option<(Who, String)>,
+    /// With which group they went out.
+    exit: u16,
+    finished: bool,
+    place: u8,
+    change: Option<i16>,
 }
 
 struct Clock {
@@ -143,6 +160,137 @@ impl Referee {
         }
         self.verification = Some(judge::Config::new(exe, root, contract)?);
         Ok(())
+    }
+    pub(crate) fn rank(&mut self, results: &std::path::Path) -> crate::Result<()> {
+        self.ladder = Some(Ladder::open(results)?);
+        Ok(())
+    }
+    pub(crate) fn ranked(&self) -> bool {
+        self.ladder.is_some()
+    }
+    /// Who this connection is in the lasting results. A guest proves it with
+    /// a key of their own, which says nothing about them to anybody else.
+    pub(crate) fn identify(
+        &mut self,
+        id: u32,
+        key: Option<&[u8; 32]>,
+        wanted: &str,
+    ) -> Result<(), &'static str> {
+        let Some(ladder) = &mut self.ladder else {
+            return Err("No rankings here");
+        };
+        let who = match (key, self.racers.get(&id)) {
+            (_, Some((who, _))) if !who.is_guest() => return Ok(()),
+            (_, Some((who, _))) => who.clone(),
+            (Some(key), None) => Who::guest(key),
+            (None, None) => return Ok(()),
+        };
+        let name = ladder
+            .alias(&who, wanted)
+            .ok_or("That name is taken or not allowed.")?;
+        ladder.rename(&who, &name);
+        self.note_racer(id, who, name);
+        Ok(())
+    }
+    /// Linked players and invited members are known without any key.
+    pub(crate) fn introduce(&mut self, id: u32, identity: &Identity, name: &str) {
+        if let Some(ladder) = &mut self.ladder {
+            let who = Who::member(identity);
+            ladder.rename(&who, name);
+            self.note_racer(id, who, name.into());
+        }
+    }
+    fn note_racer(&mut self, id: u32, who: Who, name: String) {
+        for seat in self.rooms.iter_mut().filter_map(|c| c.seats.get_mut(&id)) {
+            match &mut seat.racer {
+                Some((known, shown)) if *known == who => shown.clone_from(&name),
+                Some(_) => {}
+                empty => *empty = Some((who.clone(), name.clone())),
+            }
+        }
+        self.racers.insert(id, (who, name));
+    }
+
+    pub(crate) fn standings(&self, id: u32) -> Standings {
+        let Some(ladder) = &self.ladder else {
+            return Standings::default();
+        };
+        let find = |(who, name): &(Who, String)| ladder.find(who, name);
+        let racers = self.member(id).map_or_else(Vec::new, |i| {
+            let cup = &self.rooms[i];
+            let riders = cup.state.riders.iter();
+            riders
+                .map(|r| {
+                    let seat = &cup.seats[&r.id];
+                    Racer {
+                        id: r.id,
+                        entry: seat.racer.as_ref().map(find),
+                        place: seat.place,
+                        change: seat.change,
+                    }
+                })
+                .collect()
+        });
+        Standings {
+            me: self.racers.get(&id).map(find),
+            players: ladder.players(),
+            top: ladder.top(),
+            racers,
+        }
+    }
+
+    /// Enter a tournament that just ended into the lasting results.
+    fn collect(&mut self, i: usize) {
+        let cup = &mut self.rooms[i];
+        if !std::mem::take(&mut cup.over) {
+            return;
+        }
+        let racers: Vec<_> = cup.state.riders.iter().filter(|r| r.seated).collect();
+        // Still racing at the end is first. Everybody else by when they went.
+        let order = |r: &Rider| {
+            if r.out {
+                cup.seats[&r.id].exit
+            } else {
+                u16::MAX
+            }
+        };
+        let places: Vec<(u32, u8)> = racers
+            .iter()
+            .map(|r| {
+                let better = racers.iter().filter(|o| order(o) > order(r)).count();
+                (r.id, better as u8 + 1)
+            })
+            .collect();
+        // Nobody wins a rating without ever reaching the end of a map.
+        let won = places
+            .iter()
+            .any(|(id, place)| *place == 1 && cup.seats[id].finished);
+        let changes = match &mut self.ladder {
+            Some(ladder) if cup.judged && won => {
+                let field: Vec<_> = places
+                    .iter()
+                    .map(|(id, place)| {
+                        let racer = cup.seats[id].racer.clone();
+                        let (who, name) = racer.map_or_else(
+                            || (None, cup.state.rider(*id).unwrap().name.clone()),
+                            |(who, name)| (Some(who), name),
+                        );
+                        Finisher {
+                            who,
+                            name,
+                            place: *place,
+                        }
+                    })
+                    .collect();
+                ladder.record(&field)
+            }
+            _ => vec![None; places.len()],
+        };
+        for ((id, place), change) in places.into_iter().zip(changes) {
+            let seat = cup.seats.get_mut(&id).unwrap();
+            seat.place = place;
+            seat.change = change;
+        }
     }
     fn member(&self, id: u32) -> Option<usize> {
         // Someone who left still has a place, but sees the lobby.
@@ -221,8 +369,11 @@ impl Referee {
                     .is_some_and(|r| r.presence == Presence::Away)
             {
                 cup.resume(old, id, name, now);
-                return;
+                break;
             }
+        }
+        if let Some((who, name)) = self.racers.get(&id).cloned() {
+            self.note_racer(id, who, name);
         }
     }
 
@@ -230,6 +381,7 @@ impl Referee {
     pub(crate) fn depart(&mut self, id: u32, now: Instant) {
         self.tick(now);
         self.people.remove(&id);
+        self.racers.remove(&id);
         if let Some(i) = self.member(id) {
             let cup = &mut self.rooms[i];
             cup.set_presence(id, Presence::Away, now);
@@ -251,11 +403,16 @@ impl Referee {
                 continue;
             };
             let serial = self.rooms[i].state.id;
+            // Whoever had to be removed neither wins nor costs anybody points.
+            let seat = self.rooms[i].seats.get_mut(&id).unwrap();
+            (seat.racer, seat.finished) = (None, false);
             self.remove_member(i, id, now);
             if let Some(cup) = self.rooms.iter_mut().find(|c| c.state.id == serial)
                 && let Some(r) = cup.state.riders.iter_mut().find(|r| r.id == id)
             {
-                r.out = true;
+                if !std::mem::replace(&mut r.out, true) {
+                    cup.exit(&[id]);
+                }
                 cup.seats.get_mut(&id).unwrap().owner = Identity::Named(String::new());
             }
         }
@@ -336,6 +493,9 @@ impl Referee {
                     }
                 }
                 _ => return Err("Join a tournament first"),
+            }
+            if let Some((who, name)) = self.racers.get(&id).cloned() {
+                self.note_racer(id, who, name);
             }
             return Ok(());
         };
@@ -446,6 +606,8 @@ impl Referee {
         seats.retain(|id, _| m.rider(*id).is_some());
         for seat in seats.values_mut() {
             seat.renew();
+            seat.exit = 0;
+            seat.finished = false;
         }
         for r in &mut m.riders {
             *r = Rider {
@@ -485,6 +647,21 @@ impl Referee {
     // round is decided; nobody waits for it.
     fn remove_member(&mut self, i: usize, id: u32, now: Instant) {
         let cup = &mut self.rooms[i];
+        let early = cup.state.round == 0
+            && matches!(
+                cup.state.phase,
+                Phase::Veto | Phase::Locked | Phase::Loading | Phase::Warmup | Phase::Countdown
+            );
+        // The others left for good. Leaving too is leaving as the winner.
+        if !early
+            && !matches!(cup.state.phase, Phase::Lobby | Phase::Winner)
+            && cup.racers() == 1
+            && cup.state.rider(id).unwrap().racing()
+        {
+            cup.winner();
+            self.collect(i);
+        }
+        let cup = &mut self.rooms[i];
         let racer = cup.state.rider(id).unwrap().racing();
         let setup = cup.state.phase == Phase::Lobby;
         if cup.founder.as_ref() == Some(&cup.seats[&id].owner) {
@@ -513,11 +690,6 @@ impl Referee {
         if !racer || setup || cup.state.phase == Phase::Winner {
             return;
         }
-        let early = cup.state.round == 0
-            && matches!(
-                cup.state.phase,
-                Phase::Veto | Phase::Locked | Phase::Loading | Phase::Warmup | Phase::Countdown
-            );
         match cup.racers() {
             0 => self.reset(i, "No racers left"),
             1 if early => self.reset(i, "Racer left before the start"),
@@ -544,6 +716,8 @@ impl Referee {
             cup.last_one(now);
             if let Some(reason) = cup.advance(now) {
                 self.reset(i, reason);
+            } else {
+                self.collect(i);
             }
         }
     }
@@ -580,6 +754,11 @@ impl Cup {
                 next: 0,
                 other_copy: false,
                 note: "",
+                racer: None,
+                exit: 0,
+                finished: false,
+                place: 0,
+                change: None,
             },
         );
     }
@@ -1355,6 +1534,7 @@ impl Cup {
                     if r.best == 0 || elapsed < r.best {
                         r.best = elapsed;
                     }
+                    self.seats.get_mut(&r.id).unwrap().finished = true;
                     Self::clear(r);
                 }
             }
@@ -1481,21 +1661,33 @@ impl Cup {
             .iter()
             .any(|r| r.racing() && r.best != losing_time)
         {
+            let mut lost = vec![];
             for r in &mut self.state.riders {
                 if r.racing() && r.best == losing_time {
                     r.out = true;
+                    lost.push(r.id);
                 }
             }
+            self.exit(&lost);
         }
         self.phase(Phase::Results, Some(now + RESULTS));
     }
 
     /// The round is decided. Whoever chose to leave can only watch now.
     fn close_places(&mut self) {
+        let mut gone = vec![];
         for r in &mut self.state.riders {
-            if r.seated && r.presence == Presence::Left {
+            if r.seated && !r.out && r.presence == Presence::Left {
                 r.out = true;
+                gone.push(r.id);
             }
+        }
+        self.exit(&gone);
+    }
+    fn exit(&mut self, group: &[u32]) {
+        self.exits += 1;
+        for id in group {
+            self.seats.get_mut(id).unwrap().exit = self.exits;
         }
     }
 
@@ -1503,13 +1695,17 @@ impl Cup {
         self.judges.clear();
         self.close_places();
         let here = self.anyone();
+        let mut absent = vec![];
         for r in &mut self.state.riders {
             Self::clear(r);
             // Nobody shares first place without being there or setting a time.
             if here && r.racing() && r.presence == Presence::Away && r.best == 0 {
                 r.out = true;
+                absent.push(r.id);
             }
         }
+        self.exit(&absent);
+        self.over = true;
         self.phase(Phase::Winner, None);
         if self.racers() > 1 {
             self.state.note = "Shared first place".into();
@@ -2840,5 +3036,170 @@ while len(f := rx.read(24)) == 24:
         assert_eq!(s.referee.snapshot(2, s.now).error, OTHER_COPY);
         s.wait(WARMUP + COUNTDOWN);
         assert!(s.run(1));
+    }
+
+    // Lasting results. Everybody here has a key, except where it says so.
+    fn ranked(tag: &str, ids: &[u32]) -> (Session, std::path::PathBuf) {
+        let mut s = verified(tag, &[]);
+        let book = s.referee.verification.as_ref().unwrap().maps.join("book");
+        s.referee.rank(&book).unwrap();
+        for &id in ids {
+            s.key(id);
+        }
+        (s, book)
+    }
+    impl Session {
+        fn key(&mut self, id: u32) {
+            let key = [(id % 50) as u8; 32];
+            self.referee.identify(id, Some(&key), "").unwrap();
+        }
+        fn places(&self, id: u32) -> Vec<(u32, u8, bool)> {
+            let list = self.referee.standings(id).racers;
+            list.iter()
+                .map(|r| (r.id, r.place, r.change.is_some()))
+                .collect()
+        }
+        /// Everybody in `finish` sets a time, then the round runs out.
+        fn round(&mut self, ids: &[u32], finish: &[u32]) {
+            to_race(self, ids);
+            for &id in finish {
+                assert!(self.run(id));
+            }
+            pump(self, ids[0], |_| true);
+            // Past the buzzer, but not past the results.
+            self.wait(Duration::from_secs(181));
+            pump(self, ids[0], |v| {
+                let phase = v.room.as_ref().unwrap().phase;
+                matches!(phase, Phase::Results | Phase::Winner)
+            });
+        }
+    }
+
+    #[test]
+    fn a_finished_tournament_is_remembered_by_place() {
+        let (mut s, book) = ranked("book", &[1, 2, 3]);
+        to_locked(&mut s, &[1, 2, 3], maps(6));
+        s.send(1, Launch);
+        // Three has no time and goes first. One outlives two.
+        s.round(&[1, 2, 3], &[1, 2]);
+        assert!(s.places(1).iter().all(|(_, place, _)| *place == 0));
+        // Both had the same time, so nobody else went out.
+        assert!(s.room_of(1).rider(3).unwrap().out);
+        s.wait(RESULTS);
+        s.round(&[1, 2], &[1]);
+        s.wait(RESULTS);
+        assert_eq!(s.room_of(1).phase, Phase::Winner);
+        assert_eq!(s.places(3), [(1, 1, true), (2, 2, true), (3, 3, true)]);
+        let view = s.referee.standings(2);
+        assert_eq!((view.players, view.top.len()), (3, 3));
+        let medals: Vec<_> = view.top.iter().map(|e| e.medals).collect();
+        assert_eq!(medals, [[1, 0, 0], [0, 1, 0], [0; 3]]);
+        let me = view.me.unwrap();
+        assert_eq!((me.rank, me.cups, me.rating), (2, 1, 1000));
+        // Once only, however long the page stays open or people come and go.
+        s.send(2, Leave);
+        s.wait(Duration::from_secs(20));
+        assert_eq!(s.referee.standings(1).top[0].cups, 1);
+        let top = s.referee.standings(1).top;
+        for _ in 0..500 {
+            if std::fs::read_to_string(&book).unwrap().ends_with('\n') {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        assert_eq!(Ladder::open(&book).unwrap().top(), top);
+    }
+
+    #[test]
+    fn walking_out_on_a_lost_race_counts_even_if_the_winner_walks_out_too() {
+        let (mut s, _) = ranked("walk", &[1, 2]);
+        to_locked(&mut s, &[1, 2], maps(4));
+        s.send(1, Launch);
+        to_race(&mut s, &[1, 2]);
+        assert!(s.run(1));
+        s.send(2, Leave);
+        assert_eq!(s.referee.standings(1).players, 0);
+        s.send(1, Leave);
+        assert!(s.referee.rooms.is_empty());
+        let top = s.referee.standings(1).top;
+        assert_eq!((top[0].medals[0], top[1].medals), (1, [0; 3]));
+        assert!(top[0].rating > 1000 && top[1].rating < 1000);
+    }
+
+    #[test]
+    fn what_does_not_count() {
+        // Nobody reached a finish: a place, but no rating.
+        let (mut s, _) = ranked("idle", &[1, 2]);
+        to_locked(&mut s, &[1, 2], maps(4));
+        s.send(1, Launch);
+        to_race(&mut s, &[1, 2]);
+        s.send(2, Leave);
+        s.wait(ALONE);
+        s.wait(ALONE);
+        assert_eq!(s.room_of(1).phase, Phase::Winner);
+        assert_eq!(s.places(1), [(1, 1, false), (2, 2, false)]);
+        assert_eq!(s.referee.standings(1).players, 0);
+
+        // Only one of them is known here, and a removed racer costs nobody.
+        for kick in [false, true] {
+            let (mut s, _) = ranked(&format!("one-{kick}"), &[1]);
+            if kick {
+                s.key(2);
+            }
+            s.referee.arrive(2, &Session::who(2), "r2", s.now);
+            to_locked(&mut s, &[1, 2], maps(4));
+            s.send(1, Launch);
+            to_race(&mut s, &[1, 2]);
+            assert!(s.run(1));
+            if kick {
+                s.referee.expel(&Session::who(2), s.now);
+            } else {
+                s.send(2, Leave);
+            }
+            s.wait(ALONE);
+            s.wait(ALONE);
+            assert_eq!(s.room_of(1).phase, Phase::Winner);
+            assert_eq!(s.referee.standings(1).players, 0);
+        }
+
+        // Times nobody checked.
+        let mut s = Session::racing(2);
+        let book = std::env::temp_dir().join(format!("cup-casual-{}", std::process::id()));
+        s.referee.rank(&book).unwrap();
+        s.key(1);
+        s.key(2);
+        s.send(1, Start(1));
+        s.ms(1_000);
+        s.send(1, finish(1, 1_000_000));
+        s.send(2, Leave);
+        s.wait(ALONE);
+        s.wait(ALONE);
+        assert_eq!(s.room().phase, Phase::Winner);
+        assert_eq!(s.referee.standings(1).players, 0);
+        std::fs::remove_file(book).unwrap();
+    }
+
+    #[test]
+    fn a_racer_stays_who_they_were_when_it_began() {
+        let (mut s, _) = ranked("same", &[1, 2]);
+        to_locked(&mut s, &[1, 2], maps(4));
+        // Dropping out and returning with somebody else's key changes nothing.
+        let before = s.referee.standings(2).racers[1].entry.clone();
+        s.drop(2);
+        s.back(2, 52);
+        s.referee.identify(52, Some(&[77; 32]), "Other").unwrap();
+        assert_eq!(s.referee.standings(52).racers[1].entry, before);
+        // A new name of the same person shows at once, a taken one never.
+        s.referee.identify(1, None, "Skye").unwrap();
+        let name = |s: &Session| s.referee.standings(1).racers[0].entry.clone().unwrap().name;
+        assert!(name(&s).starts_with("Skye-"));
+        assert!(s.referee.identify(1, None, "Guest1").is_err());
+        assert!(name(&s).starts_with("Skye-"));
+        // A linked player needs no key and cannot be renamed by one.
+        let linked = Identity::Linked(*b"abcde0123456");
+        s.referee.introduce(3, &linked, "Blue-abcde");
+        s.referee.identify(3, Some(&[9; 32]), "Red").unwrap();
+        let me = s.referee.standings(3).me.unwrap();
+        assert_eq!((me.name.as_str(), me.guest), ("Blue-abcde", false));
     }
 }
