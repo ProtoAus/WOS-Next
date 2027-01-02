@@ -20,6 +20,8 @@ use crate::rider;
 mod account;
 mod story;
 mod style;
+#[cfg(feature = "rooms")]
+mod tournament;
 use style::SEA;
 
 pub(super) struct SearchCaret {
@@ -175,7 +177,7 @@ impl Ui {
             if b.selected().is_some() {
                 self.menu_detail(b, c, look)
             }
-        } else {
+        } else if !b.tournament_page() {
             let [panel, browse] = l.placeholder();
             self.menu_panel(panel, l.header(), look);
             self.section(panel, l.header(), s, Mark::Cup, PAGES[b.page]);
@@ -184,9 +186,17 @@ impl Ui {
                 l.left[1] + l.header() + 30. * s,
                 16. * s,
                 DIM,
-                "Planned for a future update.",
+                if cfg!(feature = "rooms") {
+                    "Connect to a tournament directory to play."
+                } else {
+                    "Planned for a future update."
+                },
             );
             self.menu_chip(b, Hit::Back, browse, "Browse maps", true);
+        }
+        #[cfg(feature = "rooms")]
+        if b.page == 0 || b.tournament_page() {
+            self.cup_page(b, look);
         }
         if b.people_open() {
             if b.drawer() {
@@ -208,6 +218,12 @@ impl Ui {
             .as_deref()
             .filter(|_| !c.picker.launch || b.note.is_empty())
             .unwrap_or(&b.note);
+        #[cfg(feature = "rooms")]
+        let warn = if warn.is_empty() && (b.tournament_page() || b.page == 0) {
+            b.cup.snapshot.as_ref().map_or(warn, |s| s.error.as_str())
+        } else {
+            warn
+        };
         let download = b.download_hint(c.invited());
         let text = if !warn.is_empty() {
             warn
@@ -227,6 +243,8 @@ impl Ui {
             }
         } else if b.page == crate::console::browser::ACCOUNT {
             "Select a ladder to see goals     F5  Refresh     Esc  Lobbies"
+        } else if b.tournament_page() {
+            "Tab / Arrows  Select    Enter  Confirm    PgUp / PgDn  Scroll    Esc  Back    F7  Chat"
         } else if b.page > 1 {
             "Enter  Maps     Esc  Back"
         } else if b.page == 0 && b.status == Connection::Online && !b.visible.is_empty() {

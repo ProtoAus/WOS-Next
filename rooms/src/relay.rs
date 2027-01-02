@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! A directory groups players by BSP. Anonymous access requires explicit opt-in.
 use super::{
-    Activity,
+    Activity, cup,
     directory::{self, ACTIVITY, DIRECTORY},
 };
 use super::{CAPACITY, Result, Scope, transport, wire::*};
@@ -20,12 +20,13 @@ use tokio::{
     time::timeout,
 };
 
+mod cups;
 mod linked;
 
 // Static invitations and guest sessions have fixed, reserved names. A linked
 // ticket and its display name may both change between connections.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Identity {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Identity {
     Named(String),
     Linked([u8; 12]),
 }
@@ -60,6 +61,7 @@ struct Peer {
     member: Member,
     conn: Connection,
     control: mpsc::Sender<Message>,
+    cup: Option<cups::Feed>,
     activity: Activity,
     pose: Option<(Instant, Sample)>,
     pending: bool,
@@ -68,7 +70,8 @@ struct Peer {
 impl Peer {
     fn send(&self, msg: Message) {
         if self.control.try_send(msg).is_err() {
-            self.conn.close(1u32.into(), b"slow reader");
+            // Not 1: that means removed, and the game would stay away.
+            self.conn.close(0u32.into(), b"slow reader");
         }
     }
 }
@@ -84,6 +87,7 @@ struct Room {
     generation: u32,
     capacity: usize,
     directory: bool,
+    referee: cup::Referee,
     dirty: Arc<tokio::sync::Notify>,
 }
 type Shared = Arc<Mutex<Room>>;
@@ -183,6 +187,16 @@ impl Room {
         {
             return Err("no invitation".into());
         }
+        // A full lobby still has room for racers who are on their way back.
+        let others = self
+            .referee
+            .expected()
+            .filter(|who| **who != member.identity)
+            .count()
+            .min(self.capacity / 2);
+        if self.peers.len() + others >= self.capacity {
+            return Err("room full".into());
+        }
         let slot = (0..self.capacity)
             .find(|s| self.peers.iter().all(|p| p.id as usize % CAPACITY != *s))
             .ok_or("room full")?;
@@ -209,6 +223,7 @@ impl Room {
             member,
             conn,
             control,
+            cup: None,
             activity: Activity::default(),
             pose: None,
             pending: false,
@@ -232,6 +247,7 @@ impl Room {
         Ok(Some(id))
     }
     fn leave(&mut self, id: u32) {
+        self.leave_cup(id);
         self.peers.retain(|p| p.id != id);
         for p in &self.peers {
             p.send(Message(LEAVE, id, String::new()));
@@ -259,6 +275,7 @@ impl Room {
                 self.muted.remove(&identity);
             }
             "kick" | "ban" => {
+                self.referee.expel(&identity, Instant::now());
                 if let Some(p) = self.peers.iter().find(|p| p.member.identity == identity) {
                     p.conn.close(1u32.into(), b"removed");
                 }
@@ -451,17 +468,23 @@ async fn session(
             _ = conn.closed() => return Ok(()),
             _ = tokio::time::sleep(Duration::from_millis(450)) => (),
         }
-        room.lock()
-            .unwrap()
-            .join(member, conn.clone(), send)?
-            .ok_or("already present")?
+        let second = room.lock().unwrap().join(member, conn.clone(), send)?;
+        let Some(id) = second else {
+            // After a crash the old session lasts until its idle timeout. Say
+            // so: this one is worth another try, unlike a bad invitation.
+            conn.close(super::STILL_HERE.into(), b"already present");
+            return Err("already present".into());
+        };
+        id
     };
     drop(handshake);
+    let directory = room.lock().unwrap().directory;
     tokio::select! {
         _ = conn.closed() => (),
         _ = texts(&room,id,rx) => (),
         _ = write(tx,queue) => (),
         _ = forward(&room,id,&conn) => (),
+        never = optional_stream(cups::offer(&room, id, &conn)), if directory => never,
     }
     room.lock().unwrap().leave(id);
     conn.close(0u32.into(), b"left");
@@ -571,6 +594,17 @@ impl Relay {
         })
     }
     /// Explicitly select the incompatible directory protocol before serving.
+    /// All competitions on this directory use operator-supplied simulations.
+    /// Never accept a checker executable or an asset root from a room member.
+    pub fn verify_cups(self, checker: &Path, maps: &Path) -> Result<Self> {
+        let mut room = self.room.lock().unwrap();
+        if !room.directory {
+            return Err("Verified cups require a directory".into());
+        }
+        room.referee.verify(checker, maps, self.revision)?;
+        drop(room);
+        Ok(self)
+    }
     pub fn directory(self) -> Self {
         self.room.lock().unwrap().directory = true;
         self
@@ -624,7 +658,8 @@ impl Relay {
     }
     pub async fn serve(&self) {
         let internet = self.scope == Scope::Internet;
-        if internet && !self.room.lock().unwrap().directory {
+        let directory = self.room.lock().unwrap().directory;
+        if internet && !directory {
             return;
         }
         const EXTRA: usize = 8;
@@ -632,9 +667,11 @@ impl Relay {
         let limit = Arc::new(Semaphore::new(max));
         let handshakes = Arc::new(Semaphore::new(EXTRA));
         let mut pump = std::pin::pin!(fanout::run(&self.room));
+        let mut clock = std::pin::pin!(cups::clock(&self.room));
         while let Some(conn) = tokio::select! {
             c = self.ep.accept() => c,
             _ = &mut pump => None,
+            _ = &mut clock, if directory => None,
         } {
             if !self.scope.permits(conn.remote_address().ip()) {
                 conn.ignore();

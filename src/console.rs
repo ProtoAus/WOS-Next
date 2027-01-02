@@ -307,7 +307,11 @@ pub struct Console {
     #[cfg(feature = "rooms")]
     pub can_chat: bool,
     #[cfg(feature = "rooms")]
+    pub cup_ready: Option<picker::Rect>,
+    #[cfg(feature = "rooms")]
     pub room_draft: Option<chat::Draft>,
+    #[cfg(feature = "rooms")]
+    pub(crate) spectator: Option<crate::spectator::Controls>,
     pub visible: bool,
     pub photos: Option<crate::photos::Request>,
     pub picker: picker::Picker,
@@ -469,6 +473,7 @@ impl Console {
         #[cfg(feature = "rooms")]
         {
             c.room_draft = None;
+            c.spectator = None;
             c.can_chat = false;
             c.room_actions
                 .retain(|a| !matches!(a, crate::social::Action::Say(_)));
@@ -562,6 +567,15 @@ impl Console {
     /// Whether a setting of the movement is as every run has it.
     pub fn standard(&self, k: &str) -> bool {
         self.standard.get(k).is_none_or(|n| *n == self.num(k))
+    }
+    #[cfg(feature = "rooms")]
+    pub fn set_spectating(&mut self, active: bool) {
+        if active != self.spectator.is_some() {
+            // No held movement, pending wheel jump or look crosses the boundary.
+            self.release();
+            self.chase.dismiss();
+            self.spectator = active.then(Default::default);
+        }
     }
     pub fn captured(&self) -> bool {
         #[cfg(feature = "rooms")]
@@ -1155,8 +1169,17 @@ impl Console {
                 k if let Some(action) = held_action(k) => {
                     let pressed = k.starts_with('+');
                     let scores = action == "+showscores";
-                    if *button != Button::Console && self.captured() && !(scores && self.watch.open)
+                    let captured = self.captured();
+                    if *button != Button::Console && captured && !(scores && self.watch.open) {
+                        continue;
+                    }
+                    #[cfg(feature = "rooms")]
+                    if action == "+jump"
+                        && let Some(controls) = &mut self.spectator
                     {
+                        if pressed && !captured {
+                            controls.jump();
+                        }
                         continue;
                     }
                     if scores && *button == Button::Console {
@@ -1196,6 +1219,10 @@ impl Console {
         Ok(())
     }
     pub(crate) fn release(&mut self) {
+        #[cfg(feature = "rooms")]
+        if let Some(controls) = &mut self.spectator {
+            controls.release();
+        }
         self.held.clear();
         self.taps = [false; 3];
         self.wheel = false;
@@ -1474,11 +1501,28 @@ impl Console {
             return false;
         }
         let screen = self.screen();
+        if self.room_draft.is_some()
+            && !self.windowed()
+            && e.kind == 6
+            && e.key == 1
+            && let Some([x, y, w, h]) = self.cup_ready
+            && (x..x + w).contains(&e.x)
+            && (y..y + h).contains(&e.y)
+        {
+            if crate::tournament::ready(self) {
+                self.room_draft = None;
+            }
+            return true;
+        }
         if let Some(s) = self.room_draft.as_mut() {
             match s.input(e, name, screen) {
                 chat::Action::Close => self.room_draft = None,
                 chat::Action::Send => {
                     let text = self.room_draft.take().unwrap().text;
+                    if text.trim().eq_ignore_ascii_case("!ready") && crate::tournament::ready(self)
+                    {
+                        return true;
+                    }
                     if self.can_chat && surf_rooms::valid_chat(&text) {
                         self.room_actions
                             .push_back(crate::social::Action::message(text));
@@ -1487,6 +1531,20 @@ impl Console {
                 chat::Action::Edit => (),
             }
             return true;
+        }
+        if name == "f4"
+            && e.kind == 2
+            && e.clicks == 0
+            && e.ctrl == 0
+            && !self.captured()
+            && !self.binds.contains_key(name)
+            && self
+                .browser
+                .as_ref()
+                .and_then(|b| b.cup.room())
+                .is_some_and(|m| m.phase == surf_rooms::cup::Phase::Warmup)
+        {
+            return crate::tournament::ready(self);
         }
         if self.can_chat
             && e.kind == 2
@@ -1569,6 +1627,13 @@ impl Console {
             _ if self.lab.open => self.lab_event(e, &name),
             _ if self.board.pinned => self.board_event(e, &name),
             _ if self.watch.open => self.watch_event(e, &name),
+            // SDL buttons 1 and 3 are mouse1 and mouse2. Menus above own their clicks.
+            #[cfg(feature = "rooms")]
+            6 if matches!(e.key, 1 | 3)
+                && let Some(controls) = &mut self.spectator =>
+            {
+                controls.switch(e.key == 1);
+            }
             2 | 3 | 6..=8 if !self.visible => {
                 let button = match e.kind {
                     6 | 7 => Button::Mouse(e.key),

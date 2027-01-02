@@ -102,7 +102,11 @@ impl Input {
         mut step: impl FnMut(&mut Game, &mut Console) -> bool,
     ) -> Frame {
         let mut frame = Frame::default();
-        if c.captured() {
+        #[cfg(feature = "rooms")]
+        let spectating = c.spectator.is_some();
+        #[cfg(not(feature = "rooms"))]
+        let spectating = false;
+        if c.captured() || spectating {
             g.gamepad.release();
             g.release_turn(c);
         }
@@ -147,21 +151,32 @@ impl Input {
                 let fresh = self.presses.fresh(&e);
                 // The device's focus history survives scheduler replacement on
                 // a map load. Don't acquire binds or look from background input.
-                if wosnext::SURF_TRIAL && g.gamepad.unfocused && (2..=8).contains(&e.kind) {
+                if (wosnext::SURF_TRIAL || spectating)
+                    && g.gamepad.unfocused
+                    && (2..=8).contains(&e.kind)
+                {
                     continue;
                 }
                 // Sample after advancing to this event, not at poll time. The
                 // same press still reaches the recording and the normal bind.
                 let captured = c.captured();
                 let press = fresh && !captured;
-                if e.kind != 5 && !captured && !g.finder.observing() {
+                if e.kind != 5 && !captured && !spectating && !g.finder.observing() {
                     g.record_input(&e, c);
                 }
                 if (9..=14).contains(&e.kind) {
                     // The controller also tracks focus during level loads,
                     // when there is no frame scheduler to observe it.
                     let before = g.gamepad.buttons();
-                    g.gamepad.event(&e, captured);
+                    g.gamepad.event(&e, captured || spectating);
+                    #[cfg(feature = "rooms")]
+                    if press
+                        && e.kind == 12
+                        && e.key == 0
+                        && let Some(controls) = &mut c.spectator
+                    {
+                        controls.jump();
+                    }
                     if wosnext::SURF_TRIAL {
                         g.discard_parked_taps(c);
                     }
@@ -178,6 +193,11 @@ impl Input {
                     // Keep looking responsive even on frames without a tick.
                     // Apply each sample once, independently of frame grouping.
                     if e.dx.is_finite() && e.dy.is_finite() {
+                        #[cfg(feature = "rooms")]
+                        if let Some(controls) = &mut c.spectator {
+                            controls.look(e.dx, e.dy);
+                            continue;
+                        }
                         // An orbit is not player look: neither the mover nor
                         // its recorded mouse stream should receive this sample.
                         if !g.watching() && !g.finder.observing() && c.chase.orbiting() {
@@ -196,6 +216,20 @@ impl Input {
                     }
                 } else {
                     c.event(&e);
+                    #[cfg(feature = "rooms")]
+                    if spectating {
+                        // Pausing the tick alone would still allow restart, loads,
+                        // noclip or a second viewer to replace the parked player.
+                        c.actions.retain(|line| {
+                            let (cmd, args) = line.split_once(' ').unwrap_or((line, ""));
+                            match cmd {
+                                "map" => !args.eq_ignore_ascii_case(&c.level),
+                                "quit" | "screenshot" | "perf" | "getpos" | "viewpos" | "spots"
+                                | "course" => true,
+                                _ => false,
+                            }
+                        });
+                    }
                     g.actions(c);
                     if wosnext::SURF_TRIAL {
                         g.discard_parked_taps(c);

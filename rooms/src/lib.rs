@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! An opt-in social layer, independent of the player ABI, movement and recordings.
 mod client;
+pub mod cup;
 mod directory;
 pub use directory::Activity;
 #[cfg(feature = "relay")]
@@ -68,6 +69,8 @@ impl Scope {
     }
 }
 
+/// Close code: the same person's previous session has not timed out yet.
+pub(crate) const STILL_HERE: u32 = 2;
 fn transport() -> std::sync::Arc<quinn::TransportConfig> {
     let mut t = quinn::TransportConfig::default();
     t.max_concurrent_bidi_streams(1u32.into())

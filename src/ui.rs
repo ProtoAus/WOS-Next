@@ -12,6 +12,8 @@ mod board;
 mod browser;
 #[cfg(feature = "rooms")]
 mod chat;
+#[cfg(feature = "rooms")]
+mod cup;
 mod editor;
 mod inspector;
 mod keys;
@@ -584,6 +586,8 @@ impl Ui {
                 |ui| ui.browser(browser, c, look),
             );
             self.draw_search_caret(t);
+            #[cfg(feature = "rooms")]
+            self.cup_overlay(browser, t);
             return;
         }
         if stats.mode.active() {

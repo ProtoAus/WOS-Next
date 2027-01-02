@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **[Tournaments](TOURNAMENTS.md)**: host a knockout cup for 2 to 8 racers from **Tournaments**, pick the round length and tiers, ban and pick maps, and watch the others when you are out. A server can check every time by simulating the runs itself. Crashed, rebooted or lost the network? Start the game again and you are back in your seat with your times.
+
 - **Linked accounts**: F11 now has Records, Profile, Items and Friends. Browse more than 5,000 original times, see published progression and manage supported equipment on participating hosts. Optional linked lobby matching uses short-lived seat labels, not display names.
 
 ## v0.1.0-alpha.3 — Windows and Linux preview

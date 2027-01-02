@@ -119,6 +119,53 @@ impl Message {
     }
 }
 
+// The one relay-initiated bidirectional stream is independent of those
+// opened by the player. An old WSR6 client never accepts or answers the
+// four-byte offer; never send a directory snapshot until it does.
+const CUP_VERSION: &[u8; 4] = b"WSC3";
+pub(crate) const CUP_COMMAND: usize = 4096;
+pub(crate) const CUP_SNAPSHOT: usize = 16384;
+
+pub(crate) async fn negotiate_cup(tx: &mut SendStream, rx: &mut RecvStream) -> Result<()> {
+    tx.write_all(CUP_VERSION).await?;
+    let mut version = [0; CUP_VERSION.len()];
+    rx.read_exact(&mut version).await?;
+    if &version != CUP_VERSION {
+        return Err("unknown cup stream".into());
+    }
+    Ok(())
+}
+
+// Failure or refusal of the optional stream must not end a regular session.
+pub(crate) async fn optional_stream(task: impl Future<Output = Result<()>>) -> ! {
+    let _ = task.await;
+    std::future::pending().await
+}
+
+fn cup_length(n: usize, limit: usize) -> Result<u16> {
+    if n == 0 || n > limit {
+        return Err("bad cup frame length".into());
+    }
+    Ok(n.try_into()?)
+}
+
+pub(crate) async fn read_cup(rx: &mut RecvStream, limit: usize) -> Result<String> {
+    let mut size = [0; 2];
+    rx.read_exact(&mut size).await?;
+    let n = usize::from(u16::from_le_bytes(size));
+    cup_length(n, limit)?;
+    let mut text = vec![0; n];
+    rx.read_exact(&mut text).await?;
+    Ok(String::from_utf8(text)?)
+}
+
+pub(crate) async fn send_cup(tx: &mut SendStream, text: &str, limit: usize) -> Result<()> {
+    let size = cup_length(text.len(), limit)?;
+    tx.write_all(&size.to_le_bytes()).await?;
+    tx.write_all(text.as_bytes()).await?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pose {
     pub tick: u64,
@@ -202,6 +249,29 @@ impl Sample {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cup_frame_limits_are_directional_and_checked_before_allocation() {
+        for limit in [CUP_COMMAND, CUP_SNAPSHOT] {
+            assert!(cup_length(0, limit).is_err());
+            assert_eq!(cup_length(limit, limit).unwrap() as usize, limit);
+            assert!(cup_length(limit + 1, limit).is_err());
+            assert!(cup_length(usize::MAX, limit).is_err());
+        }
+        assert!(cup_length(CUP_SNAPSHOT, CUP_COMMAND).is_err());
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn rejected_cup_closes_its_queue_without_ending_the_session() {
+        let (commands, queue) = tokio::sync::mpsc::channel::<String>(1);
+        let rejected = async move {
+            let _queue = queue;
+            Err("not supported".into())
+        };
+        tokio::select! {
+            biased;
+            never = optional_stream(rejected) => never,
+            _ = std::future::ready(()) => assert!(commands.is_closed()),
+        }
+    }
     #[test]
     fn exact_and_finite() {
         let mut p = Sample {

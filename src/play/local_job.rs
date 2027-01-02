@@ -15,6 +15,9 @@ use crate::{
 use std::path::Path;
 use wosnext::commands::{LONGEST_TICKS, Route};
 
+#[cfg(any(local_replay_only, test))]
+#[allow(dead_code)]
+pub(crate) mod cup;
 #[cfg(test)]
 mod tests;
 
@@ -130,6 +133,10 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
     const ID: &str = env!("COURSE_ID");
     crate::loading::configure(1, false)?;
     match args {
+        #[cfg(local_replay_only)]
+        [flag, maps, name, contract] if flag == "--cup" && contract == ID => {
+            cup::serve(Path::new(maps), name)?
+        }
         [flag] if flag == "--local-job-info" => println!("WOSLOC01 {ID}"),
         [flag, maps, name] if flag == "--local-job-build" => {
             let (build, _) = open(Path::new(maps), name)?;

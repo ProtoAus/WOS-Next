@@ -29,7 +29,11 @@ mod sender;
 mod shadow;
 #[cfg(feature = "rooms")]
 mod social;
+#[cfg(feature = "rooms")]
+mod spectator;
 mod telemetry;
+#[cfg(feature = "rooms")]
+mod tournament;
 mod transition;
 mod ui;
 mod video;
@@ -128,6 +132,20 @@ fn run() -> Result<()> {
     // Inbox mode: no player config, auto-join, network or GPU initialization.
     if args.first().is_some_and(|s| s.starts_with("--local-job")) {
         return play::local_job::command(&args);
+    }
+    // Only the isolated solver yields CPU priority, never the renderer.
+    #[cfg(target_os = "linux")]
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--surf-worker" | "--surf-local-worker")
+    ) {
+        unsafe extern "C" {
+            fn nice(increment: i32) -> i32;
+        }
+        // Best effort: a sandbox can deny priority changes.
+        unsafe {
+            nice(10);
+        }
     }
     if let [option, name, stage] = args.as_slice()
         && option == "--surf-worker"
@@ -817,6 +835,8 @@ fn run() -> Result<()> {
     #[cfg(feature = "rooms")]
     let mut retiring = None;
     #[cfg(feature = "rooms")]
+    let mut cup = tournament::Session::default();
+    #[cfg(feature = "rooms")]
     let mut room = invitation.map(|(dir, scope)| {
         c.invited = true;
         c.log(if directory {
@@ -944,7 +964,9 @@ fn run() -> Result<()> {
         let measured = mode.frame_metrics() || profile || frame_profile.is_some();
         let frame = input.frame(video::ticks_ns(), &mut c, &mut g, measured, |g, c| {
             #[cfg(feature = "rooms")]
-            if directory && room.as_ref().is_none_or(|r| !r.connected()) {
+            if cup.frozen()
+                || directory && !cup.holding() && room.as_ref().is_none_or(|r| !r.connected())
+            {
                 return true;
             }
             let progress = g.course.as_ref().map(course::Course::progress);
@@ -957,6 +979,10 @@ fn run() -> Result<()> {
                 ri += 1;
             } else {
                 recording.tick(g, c);
+                #[cfg(feature = "rooms")]
+                if cup.hud() {
+                    cup.tick(g, c, now);
+                }
                 impact = crashes.observe(g, c, t);
                 if impact.is_some() {
                     crashes.impact_camera(c);
@@ -985,7 +1011,9 @@ fn run() -> Result<()> {
         );
         #[cfg(feature = "rooms")]
         if let Some(room) = &mut room {
-            room.frame(&g, &mut c, Instant::now());
+            let at = Instant::now();
+            room.frame(&g, &mut c, at);
+            cup.frame(room, &mut g, &mut c, at);
             if directory
                 && !g.quit
                 && room.connected()
@@ -996,7 +1024,7 @@ fn run() -> Result<()> {
                 g.change = Some(next);
                 g.quit = true;
             }
-            if directory && !room.connected() && !c.captured() && !g.quit {
+            if directory && !room.connected() && !cup.holding() && !c.captured() && !g.quit {
                 c.show_browser();
             }
         } else {
@@ -1060,7 +1088,11 @@ fn run() -> Result<()> {
                 #[cfg(feature = "rooms")]
                 |build| {
                     let room = room.as_mut().ok_or("Lobby disconnected")?;
-                    room.admit(&next, build, joining.as_ref())
+                    room.admit(&next, build, joining.as_ref())?;
+                    if let Some(client) = room.client() {
+                        cup.admission(&next, client, build)?;
+                    }
+                    Ok(())
                 },
             ) {
                 Ok(None) => break,
@@ -1189,6 +1221,10 @@ fn run() -> Result<()> {
             crashes.present(&g, &mut c, &mut view, &mut scene);
             if !g.watching() {
                 g.finder.apply(&mut view);
+                #[cfg(feature = "rooms")]
+                if let Some(room) = &room {
+                    cup.camera(room, &g, &mut c, &mut view, &mut scene, Instant::now());
+                }
             }
         }
         let browser_only = c.front_browser().is_some()
@@ -1230,7 +1266,10 @@ fn run() -> Result<()> {
         if hud && poses.is_empty() {
             ui.over_world(&c, &g, &view, t);
         }
-        ui.draw(&c, &g, &scene, fps, t, hud && !level.is_empty());
+        let local_hud = hud && !level.is_empty();
+        #[cfg(feature = "rooms")]
+        let local_hud = local_hud && !cup.hide_local();
+        ui.draw(&c, &g, &scene, fps, t, local_hud);
         #[cfg(feature = "rooms")]
         {
             let visible = room
@@ -1254,7 +1293,9 @@ fn run() -> Result<()> {
                 let instances = scene.room_ghosts(!c.on("rider_model"), probe, limit);
                 if let Some(room) = visible {
                     // Interpolate once; the HUD and mesh see the same transform.
-                    let ghosts = room.ghosts(Instant::now(), view.eye);
+                    let ghosts = room
+                        .ghosts(Instant::now(), view.eye)
+                        .filter(|(_, _, g)| Some(g.id) != cup.hidden());
                     if hud && c.on("cl_drawhud") {
                         ui.room(&view, c.browser.as_deref(), ghosts, |rgb, g| {
                             instances.push((rgb, g))
@@ -1266,6 +1307,20 @@ fn run() -> Result<()> {
                         instances.extend(ghosts.map(|(_, rgb, g)| (rgb, g)));
                     }
                 }
+            }
+        }
+        #[cfg(feature = "rooms")]
+        {
+            c.cup_ready = None;
+            if hud
+                && cup.hud()
+                && c.on("cl_drawhud")
+                && !c.windowed()
+                && let Some(b) = c.browser.as_deref()
+                && let Some(s) = &b.cup.snapshot
+            {
+                ui.cup_hud(b, s, b.cup.received.elapsed(), cup.caption(), t);
+                c.cup_ready = ui.cup_ready_rect(s);
             }
         }
         c.watch.pads = ui.pads;

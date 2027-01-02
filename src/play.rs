@@ -70,6 +70,14 @@ struct Anchor {
     replay: bool,
 }
 
+#[cfg(feature = "rooms")]
+type CupState = (
+    V,
+    V,
+    [i32; 2],
+    Option<((usize, usize), Option<u64>, bool, Kind)>,
+);
+
 pub struct Game {
     history: Option<history::History>,
     pub saves: saves::Saves,
@@ -105,6 +113,21 @@ pub struct Game {
     /// Only a real course restart, never a practice save or rewind, can
     /// re-arm an interrupted input capture. Record its exact boundary.
     pub(crate) course_reset: Option<u64>,
+    #[cfg(feature = "rooms")]
+    pub(crate) cup_view: Option<[f32; 2]>,
+    /// Restarts since the last judged tick: 1 this leg, 2 the main start.
+    #[cfg(feature = "rooms")]
+    pub(crate) cup_restart: u8,
+    /// Where the last tick left the rider and the run.
+    #[cfg(feature = "rooms")]
+    cup_last: Option<CupState>,
+    /// Something a tournament server cannot follow has happened: noclip, a
+    /// save, setpos, changed rules, or any other move between two ticks.
+    #[cfg(feature = "rooms")]
+    pub(crate) cup_moved: bool,
+    /// The server waits for a main start, so the next restart goes there.
+    #[cfg(feature = "rooms")]
+    pub(crate) cup_stray: bool,
     pub(crate) strafe_epoch: u64,
     pub(crate) render_alpha: f32,
     // Only a live input tick has a key-turn increment. Replays supply absolute angles.
@@ -234,6 +257,16 @@ impl Game {
             ticks: 0,
             hud_revision: 0,
             course_reset: None,
+            #[cfg(feature = "rooms")]
+            cup_view: None,
+            #[cfg(feature = "rooms")]
+            cup_restart: 0,
+            #[cfg(feature = "rooms")]
+            cup_last: None,
+            #[cfg(feature = "rooms")]
+            cup_moved: false,
+            #[cfg(feature = "rooms")]
+            cup_stray: false,
             strafe_epoch: 0,
             render_alpha: 0.,
             live_turn: Some(0.),
@@ -292,14 +325,53 @@ impl Game {
         } else {
             course.reset();
         }
+        #[cfg(feature = "rooms")]
+        let stray = std::mem::take(&mut self.cup_stray);
         self.restart();
+        #[cfg(feature = "rooms")]
+        if single {
+            // A stage or bonus of its own. The server only knows the main.
+            self.cup_restart = 0;
+            self.cup_moved = true;
+            self.cup_stray = stray;
+        } else {
+            self.cup_restart = 2;
+        }
         Ok(())
+    }
+    #[cfg(feature = "rooms")]
+    fn cup_state(&self) -> CupState {
+        let p = &self.player;
+        let run = self.course.as_ref().map(|course| {
+            let a = course.attempt();
+            (
+                a.leg(),
+                a.clock().map(|t| f64::from(t).to_bits()),
+                a.single(),
+                a.kinds()[0],
+            )
+        });
+        (p.pos, p.vel, [p.grounded, p.ducked], run)
+    }
+    /// Stand at the main start with nothing left over from practice.
+    #[cfg(feature = "rooms")]
+    pub(crate) fn cup_start(&mut self) -> Result<()> {
+        (self.cup_last, self.cup_view) = (None, None);
+        (self.cup_moved, self.cup_stray) = (false, false);
+        self.place(0, 1, false)
     }
     fn reset_strafe(&mut self) {
         self.strafe_epoch = self.strafe_epoch.wrapping_add(1);
         self.live_turn = self.live_turn.map(|_| 0.);
     }
     pub fn restart(&mut self) {
+        #[cfg(feature = "rooms")]
+        {
+            if std::mem::take(&mut self.cup_stray) && self.place(0, 1, false).is_ok() {
+                return;
+            }
+            self.cup_restart = self.cup_restart.max(1);
+        }
         self.free_jumped = false;
         self.reset_strafe();
         self.ramp = [0.; 3];
@@ -872,6 +944,12 @@ impl Game {
             return None;
         }
         self.record_boundary();
+        #[cfg(feature = "rooms")]
+        if self.noclip
+            || self.cup_restart == 0 && self.cup_last.is_some_and(|last| last != self.cup_state())
+        {
+            self.cup_moved = true;
+        }
         // Keep the real clock running. Camera input never drives the player.
         let observing = self.finder.observing();
         let held = |k: &str| (!observing && c.down(k)) as i32;
@@ -932,11 +1010,19 @@ impl Game {
             && RULES.iter().any(|k| !c.standard(k))
         {
             course.at_best(Kind::Practice);
+            #[cfg(feature = "rooms")]
+            {
+                self.cup_moved = true;
+            }
         }
         if !wosnext::SURF_TRIAL {
             self.record_tick(&cmd, c);
         }
         let view = [self.player.pitch, self.player.yaw];
+        #[cfg(feature = "rooms")]
+        {
+            self.cup_view = Some(view);
+        }
         let teleports = self.player.teleports;
         // Keep the launch command intact. Only the live digital input for
         // subsequent ticks changes; stick axes and replay commands do not.
@@ -946,6 +1032,10 @@ impl Game {
         self.trail();
         if !wosnext::SURF_TRIAL {
             self.record_result(c);
+        }
+        #[cfg(feature = "rooms")]
+        {
+            self.cup_last = Some(self.cup_state());
         }
         self.live_turn = Some(if self.player.teleports == teleports {
             key_turn

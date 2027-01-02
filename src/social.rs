@@ -6,6 +6,7 @@ pub mod auto;
 mod directory;
 mod linked;
 mod portrait;
+mod seat;
 use crate::console::browser::Join;
 use crate::{console::Console, play::Game, scene::V};
 use directory::Directory;
@@ -180,12 +181,17 @@ pub struct Room {
     epoch: u64,
     notice: Option<(Instant, &'static str)>,
     directory: Option<Directory>,
+    /// A tournament keeps a place for this player.
+    place: seat::Place,
 }
 impl Room {
     pub fn automatic(dir: &str) -> Self {
         let mut room = Self::new(dir, Scope::Internet, true);
         let mut login = linked::Login::default();
-        login.start(room.invitation.clone());
+        // Who had the place? A guest must come back as that same guest.
+        if room.guest.secret().is_none() {
+            login.start(room.invitation.clone());
+        }
         room.login = Some(login);
         room.join_requested = true;
         room
@@ -200,7 +206,7 @@ impl Room {
             login: None,
             directory: directory.then(|| Directory::new(dir)),
             invitation: dir.into(),
-            guest: Default::default(),
+            guest: seat::restore(dir).unwrap_or_default(),
             scope,
             client: None,
             closing: None,
@@ -211,6 +217,7 @@ impl Room {
             hidden: false,
             epoch: 0,
             notice: None,
+            place: Default::default(),
         }
     }
     fn leave(&mut self) {
@@ -332,9 +339,18 @@ impl Room {
         }
         if self.backoff.due.is_some_and(|deadline| now >= deadline) {
             let backoff = std::mem::take(&mut self.backoff);
+            let refused = self.client.as_ref().is_some_and(|c| !c.retryable());
             self.leave();
             self.backoff.failures = backoff.failures;
             self.join_requested = true;
+            // A linked ticket can have run out in the meantime. Get a new one.
+            if refused
+                && let Some(login) = &mut self.login
+                && login.private()
+                && !login.pending()
+            {
+                login.start(self.invitation.clone());
+            }
         }
         while let Some(action) = c.room_actions.pop_front() {
             let warning = match action {
@@ -421,7 +437,10 @@ impl Room {
             c.can_chat = false;
             return;
         };
-        let mut hidden = game.watching() || game.noclip || game.camera.is_some();
+        let mut hidden = game.watching()
+            || game.noclip
+            || game.camera.is_some()
+            || client.cup().is_some_and(crate::tournament::spectator);
         if let Some(dir) = &mut self.directory {
             hidden |= !dir.publish(game, c, client, now, hidden)
         }
@@ -447,7 +466,14 @@ impl Room {
         if self.directory.is_some() {
             if client.status() == Status::Online {
                 self.backoff = Backoff::default();
-            } else if client.retryable() && self.backoff.due.is_none() {
+                if let Some(cup) = client.cup() {
+                    let guest = self.login.as_ref().is_none_or(|l| !l.private());
+                    self.place
+                        .update(cup, &self.invitation, guest.then_some(&self.guest), now);
+                }
+            } else if self.backoff.due.is_none()
+                && (client.retryable() || self.place.worth_retrying(client.problem(), now))
+            {
                 self.backoff.failed(now);
                 if let Some(browser) = c.browser.as_mut() {
                     browser.note = "Connection lost. Retrying automatically.  F6  Retry now".into();
@@ -521,6 +547,14 @@ impl Room {
     pub fn retrying(&self) -> bool {
         self.backoff.due.is_some() || self.join_requested
     }
+    /// Online or on the way there, as opposed to told to stay away.
+    pub fn returning(&self) -> bool {
+        self.retrying()
+            || self
+                .client
+                .as_ref()
+                .is_some_and(|c| c.status() != Status::Offline)
+    }
     fn on_current_map(&self, client: &Client) -> bool {
         self.directory
             .as_ref()
@@ -555,6 +589,57 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tournament_ready_key_chat_and_pointer_share_one_action() {
+        use crate::{console::browser::Browser, video::Event};
+        use surf_rooms::cup::{Action as A, Match, Phase, Rider, Snapshot};
+        let mut c = Console::new("surf_demo", true);
+        c.can_chat = true;
+        let mut b = Browser::new(false);
+        let s = Snapshot {
+            me: 1,
+            room: Some(Match {
+                id: 5,
+                phase: Phase::Warmup,
+                riders: vec![Rider {
+                    id: 1,
+                    seated: true,
+                    loaded: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        b.cup_update(Some(&s));
+        c.browser = Some(Box::new(b));
+        let e = |kind, key| Event::sample(1, kind, key);
+        c.event(&e(2, "f4"));
+        assert_eq!(
+            c.browser.as_mut().unwrap().cup.pending.pop_front(),
+            Some(s.command(A::Ready))
+        );
+        c.event(&e(2, "y"));
+        c.event(&e(4, "!READY"));
+        c.event(&e(2, "return"));
+        assert!(c.room_actions.is_empty());
+        assert_eq!(
+            c.browser.as_mut().unwrap().cup.pending.pop_front(),
+            Some(s.command(A::Ready))
+        );
+        c.cup_ready = Some([100., 100., 80., 60.]);
+        c.event(&e(2, "y"));
+        let mut click = e(6, "");
+        click.key = 1;
+        click.x = 110.;
+        click.y = 123.;
+        c.event(&click);
+        assert!(!c.captured());
+        assert_eq!(
+            c.browser.as_mut().unwrap().cup.pending.pop_front(),
+            Some(s.command(A::Ready))
+        );
+    }
     #[test]
     fn quick_chat_is_literal_private_and_cleared_on_change() {
         let mut c = Console::new("surf_anubis", true);

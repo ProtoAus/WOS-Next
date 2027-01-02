@@ -100,6 +100,47 @@ pub struct Local {
     gear: u8,
 }
 impl Local {
+    /// Cosmetic tournament shot. Use the normal skinned batch without
+    /// introducing a second physics actor or changing the player's chase cvars.
+    #[cfg(feature = "rooms")]
+    pub(crate) fn podium(
+        feet: V,
+        yaw: f32,
+        colours: [u32; 2],
+        gear: u8,
+        age: f32,
+        broken: bool,
+    ) -> Self {
+        let mut pose = rig::animate([0.; 3], age, 0., 0., gear & 1 != 0);
+        let mut instance = Instance::new(feet, yaw.to_radians().sin_cos(), [0.; 3], colours, 1.);
+        if broken {
+            // A short, deterministic knockout. Joint transforms are absolute
+            // model-space values; move each limb as one rigid part.
+            let u = age.clamp(0., 1.);
+            for (i, j) in pose.iter_mut().enumerate() {
+                let (x, y, delay) = match i {
+                    1..=3 => (-16., -21., 0.04),
+                    4..=6 => (-19., 19., 0.06),
+                    9..=10 => (18., 6., 0.11),
+                    11..=13 => (6., -37., 0.02),
+                    14..=16 => (9., 38., 0.08),
+                    _ => (0., 0., 0.),
+                };
+                let phase = ((u - delay) * 1.6).clamp(0., 1.);
+                let bounce = (phase * std::f32::consts::PI).sin();
+                j.p[0] += x * phase;
+                j.p[1] += y * phase;
+                j.p[2] += (5. - j.p[2]) * phase * phase + 15. * bounce;
+            }
+            instance.light(((1.6 - age) * 3.).clamp(0., 1.), 1. - u);
+        }
+        Self {
+            skid: None,
+            instance,
+            pose,
+            gear: if broken { 0 } else { gear },
+        }
+    }
     pub fn draw(&self, riders: &mut Batch) {
         riders.push(self.instance, self.pose, self.gear);
     }

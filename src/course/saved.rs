@@ -166,6 +166,11 @@ impl Attempt {
         self.stage_only
     }
 
+    /// Number of ordered checkpoints credited by the timer in this attempt.
+    pub fn checkpoints(&self) -> usize {
+        self.gates
+    }
+
     /// Bonus number (0 = main) and stage, both as players count them.
     pub fn leg(&self) -> (usize, usize) {
         (self.track, self.segment + 1)

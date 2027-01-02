@@ -13,6 +13,8 @@ use scroll::Scroll;
 pub mod story;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "rooms")]
+pub mod tournament;
 use super::{Console, picker::Rect};
 use crate::video::Event;
 use catalogue::Map;
@@ -117,6 +119,8 @@ pub struct Player {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Hit {
     Mission(story::Action),
+    #[cfg(feature = "rooms")]
+    Cup(tournament::Button),
     #[default]
     None,
     Page(usize),
@@ -175,6 +179,8 @@ pub enum Connection {
 pub struct Browser {
     pub account: account::Account,
     pub story: story::Story,
+    #[cfg(feature = "rooms")]
+    pub cup: tournament::Menu,
     pub page: usize,
     pub layout: Layout,
     pub revision: u64,
@@ -269,6 +275,8 @@ impl Browser {
             people_first: 0,
             target: None,
             story: story::Story::new(),
+            #[cfg(feature = "rooms")]
+            cup: tournament::Menu::new(),
             status: Connection::Unavailable,
             current_build: None,
             start_map: None,
@@ -396,6 +404,19 @@ impl Browser {
             self.rail
         }
     }
+    pub fn welcome(&self) -> bool {
+        self.page == 0 && self.visible.is_empty()
+    }
+    pub fn tournament_page(&self) -> bool {
+        #[cfg(feature = "rooms")]
+        {
+            self.page == tournament::PAGE && self.cup.snapshot.is_some()
+        }
+        #[cfg(not(feature = "rooms"))]
+        {
+            false
+        }
+    }
     pub fn drawer(&self) -> bool {
         (self.layout.small || self.page == rider::PAGE) && self.people_open()
     }
@@ -424,19 +445,29 @@ impl Browser {
         self.relayout();
         self.changed();
     }
-    fn relayout(&mut self) {
-        self.layout = Layout::new(
+    fn page_layout(&self) -> Layout {
+        let layout = Layout::new(
             self.layout.screen,
             self.page == 1 || self.missions(),
             self.rail,
             self.roster,
         );
+        #[cfg(feature = "rooms")]
+        if self.page == 0 && !self.visible.is_empty() && self.cup_strip() {
+            return layout.with_cup_strip();
+        }
+        layout
+    }
+    fn relayout(&mut self) {
+        self.layout = self.page_layout();
         if self.build_switch().is_some() {
             self.layout.with_editions();
         }
-        if self.page == 0 && self.visible.is_empty() {
+        if self.welcome() {
             self.layout.play = self.layout.welcome_action();
         }
+        #[cfg(feature = "rooms")]
+        self.cup_relayout();
         self.keep_mission();
         self.scroll
             .clamp(self.visible.len().saturating_sub(self.layout.rows));
@@ -498,7 +529,7 @@ impl Browser {
         if self.status != Connection::Online {
             return;
         }
-        let rows = Layout::new(self.layout.screen, false, self.rail, true).rows;
+        let rows = self.page_layout().rows;
         let mut tiers = [1, 2, 3].map(|tier| {
             self.maps.iter().enumerate().filter(move |(_, m)| {
                 if m.tier != tier || m.mode != Some(Mode::Surf) {
@@ -618,6 +649,8 @@ impl Browser {
     fn replace_maps(&mut self, maps: Vec<Map>) {
         self.save();
         self.maps = maps;
+        #[cfg(feature = "rooms")]
+        self.cup_catalogue();
         self.include_players();
         self.restore();
     }
@@ -752,6 +785,10 @@ impl Browser {
     fn go(&mut self, page: usize) {
         self.save();
         self.page = page;
+        #[cfg(feature = "rooms")]
+        {
+            self.cup.focus = None;
+        }
         if page == ACCOUNT && self.story.public.visiting() {
             self.story.public.back();
         }
@@ -894,6 +931,17 @@ impl Browser {
         if self.drawer() {
             return Hit::Players;
         }
+        #[cfg(feature = "rooms")]
+        if self.cup.snapshot.is_some() && matches!(self.page, 0 | tournament::PAGE) {
+            for (button, rect) in self.cup_buttons() {
+                if has(rect) {
+                    return Hit::Cup(button);
+                }
+            }
+            if self.page == tournament::PAGE {
+                return Hit::None;
+            }
+        }
         if self.missions() {
             return self.mission_hit(at);
         }
@@ -912,7 +960,7 @@ impl Browser {
         {
             return Hit::Retry;
         }
-        if self.page >= 2 || self.page == 0 && self.visible.is_empty() {
+        if self.page >= 2 || self.welcome() {
             let action = if self.page >= 2 {
                 l.placeholder()[1]
             } else {
@@ -1003,6 +1051,9 @@ impl Browser {
                 .min(self.people.len().saturating_sub(l.people_rows))
         } else if self.drawer() || self.page == rider::PAGE {
             return;
+        } else if self.tournament_page() {
+            #[cfg(feature = "rooms")]
+            self.cup_scroll(by);
         } else if self.missions() {
             self.move_mission(by);
         } else if inside(l.list, at) {
@@ -1067,6 +1118,12 @@ impl Browser {
     fn act(&mut self, hit: Hit, clicks: i32) -> Hit {
         self.looking = hit == Hit::Lookup;
         match hit {
+            #[cfg(feature = "rooms")]
+            Hit::Cup(button) => {
+                if clicks <= 1 {
+                    self.cup_act(button);
+                }
+            }
             Hit::Mission(action) => {
                 let result = self.mission_action(action, clicks);
                 self.changed();
@@ -1204,6 +1261,10 @@ impl Browser {
                 }
             }
             8 => self.wheel(-3. * e.dy, mouse),
+            #[cfg(feature = "rooms")]
+            2 | 4 if self.tournament_page() && !self.looking && !self.drawer() => {
+                self.cup_key(key, e)
+            }
             4 if self.missions() && !self.looking => (),
             2 if self.missions() && !self.looking && !self.drawer() => {
                 return self.mission_key(key, e.clicks != 0);
@@ -1270,7 +1331,7 @@ impl Browser {
                         return Hit::Retry;
                     } else if self.page == ACCOUNT {
                         self.go(story::STORY)
-                    } else if self.page == 0 && self.visible.is_empty() || self.page >= 2 {
+                    } else if self.welcome() || self.page >= 2 {
                         self.go(1)
                     } else {
                         return Hit::Load;

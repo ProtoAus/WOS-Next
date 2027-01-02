@@ -156,6 +156,9 @@ async fn internet_requires_directory_pin_and_separate_guest_consent() {
     .unwrap();
     let [client, second, named] = group;
     drop(client);
+    // A new process that saved only the key is the same guest again.
+    let session = surf_rooms::GuestSession::restored(session.secret().unwrap());
+    let returning = || Client::resume_directory(&public, REV, Scope::Internet, &session).unwrap();
     let mut group = [returning(), second, named];
     timeout(Duration::from_secs(4), async {
         while !ready(&mut group) {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::{
-    Activity, CAPACITY, Result, Scope,
+    Activity, CAPACITY, Result, Scope, cup,
     directory::{self, ACTIVITY, DIRECTORY},
     transport,
     wire::*,
@@ -14,7 +14,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tokio::time::{interval, sleep, timeout};
+use tokio::{
+    sync::{mpsc, watch},
+    time::{interval, sleep, timeout},
+};
 
 const SEND: Duration = Duration::from_millis(50);
 const TICK: Duration = Duration::from_millis(15);
@@ -88,6 +91,10 @@ pub struct Member {
     activity: Activity,
 }
 impl Member {
+    /// Connection generation, unlike the reusable pose slot.
+    pub fn id(&self) -> u32 {
+        self.id
+    }
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -162,6 +169,16 @@ impl Member {
         self.samples.push_back(next);
     }
     pub fn ghost(&self, now: Instant) -> Option<Ghost> {
+        self.sample(now, Duration::ZERO)
+    }
+    /// The watched rider is on the full-rate path (normally 50 ms updates).
+    /// Leave a packet plus jitter headroom instead of the ordinary two-packet
+    /// display buffer. This never predicts past a received pose or ages it early.
+    pub fn follow(&self, now: Instant) -> Option<Ghost> {
+        self.sample(now, Duration::from_millis(32))
+    }
+    fn sample(&self, now: Instant, advance: Duration) -> Option<Ghost> {
+        let play = now + advance;
         let mut frame = self.samples.back()?;
         let Received(at, last) = frame.received;
         let age = now.saturating_duration_since(at);
@@ -173,7 +190,7 @@ impl Member {
         let mut phase = frame.phase;
         for (i, next) in self.samples.iter().enumerate() {
             let Received(arrival, sample) = next.received;
-            if next.show > now {
+            if next.show > play {
                 frame = next;
                 phase = frame.phase;
                 pose = if i == 0 {
@@ -182,8 +199,8 @@ impl Member {
                     let previous = &self.samples[i - 1];
                     // After an underrun, start at the held pose, not halfway
                     // through an interval we couldn't have displayed.
-                    let start = previous.show.max(arrival);
-                    let f = now.saturating_duration_since(start).as_secs_f32()
+                    let start = previous.show.max(arrival + advance);
+                    let f = play.saturating_duration_since(start).as_secs_f32()
                         / (next.show - start).as_secs_f32();
                     phase -= frame.step * (1. - f);
                     previous.received.1.pose.between(sample.pose, f)
@@ -204,9 +221,15 @@ impl Member {
     }
 }
 
+struct Cup {
+    snapshot: cup::Snapshot,
+    commands: mpsc::Sender<(u32, String)>,
+}
+
 #[derive(Default)]
 struct Mail {
     control: VecDeque<Event>,
+    cup: Option<Cup>,
     latency: Option<Duration>,
     local: Option<(Pose, u32)>,
     epochs: [(u32, u32); CAPACITY],
@@ -245,11 +268,23 @@ impl Mail {
 // can appear on the HUD when admission fails.
 type Event = std::result::Result<Message, &'static str>;
 
+const NO_REPLY: &str = "No reply - check relay and UDP";
+const STILL_HERE: &str = "Waiting for your last session to close";
+
 /// One anonymous session per selected directory. Reuse only for reconnects.
 /// The handle is generated on the worker; it never goes in a shared profile.
 #[derive(Default, Clone)]
 pub struct GuestSession(Arc<std::sync::OnceLock<[u8; 32]>>);
 impl GuestSession {
+    /// The same guest after the game was restarted. The caller decides how
+    /// long that may be remembered.
+    pub fn restored(key: [u8; 32]) -> Self {
+        Self(Arc::new(key.into()))
+    }
+    /// None before the first connection attempt.
+    pub fn secret(&self) -> Option<[u8; 32]> {
+        self.0.get().copied()
+    }
     fn key(&self) -> Result<[u8; 32]> {
         if let Some(key) = self.0.get() {
             return Ok(*key);
@@ -268,7 +303,8 @@ pub struct Client {
     members: Vec<Member>,
     mail: Arc<Mutex<Mail>>,
     problem: Option<&'static str>,
-    chat: tokio::sync::mpsc::Sender<Message>,
+    chat: mpsc::Sender<Message>,
+    cup: Option<Cup>,
     directory: bool,
     activity: Activity,
     // Last local epoch echoed by the relay, in reliable receive order.
@@ -308,7 +344,7 @@ impl Client {
         let revision = course_id(revision)?;
         let dir = dir.to_owned();
         let mail = Arc::new(Mutex::new(Mail::default()));
-        let (chat, out) = tokio::sync::mpsc::channel(4);
+        let (chat, out) = mpsc::channel(4);
         let (cancel, stop) = tokio::sync::oneshot::channel();
         let shared = mail.clone();
         let handle = thread::Builder::new()
@@ -331,6 +367,7 @@ impl Client {
             mail,
             problem: None,
             chat,
+            cup: None,
             cancel: Some(cancel),
             thread: Some(handle),
             lines: VecDeque::new(),
@@ -362,8 +399,7 @@ impl Client {
     /// Only retry transient loss. A rejected or misconfigured invitation and
     /// an explicit removal require user action, not a background reconnect loop.
     pub fn retryable(&self) -> bool {
-        self.status == Status::Offline
-            && matches!(self.problem, None | Some("No reply - check relay and UDP"))
+        self.status == Status::Offline && matches!(self.problem, None | Some(NO_REPLY | STILL_HERE))
     }
     pub fn latency(&self) -> Option<Duration> {
         self.mail.try_lock().ok()?.latency
@@ -373,6 +409,17 @@ impl Client {
     }
     pub fn members(&self) -> &[Member] {
         &self.members
+    }
+    /// Absent on classic rooms and directories without tournament support.
+    pub fn cup(&self) -> Option<&cup::Snapshot> {
+        self.cup.as_ref().map(|c| &c.snapshot)
+    }
+    /// True means queued, not accepted by the referee.
+    pub fn cup_send(&self, cmd: cup::Command) -> bool {
+        let Some(cup) = &self.cup else { return false };
+        let text = cmd.encode();
+        (1..=CUP_COMMAND).contains(&text.len())
+            && cup.commands.try_send((self.activity.epoch, text)).is_ok()
     }
     /// The browser needs the whole directory. The in-game HUD only needs
     /// peers sharing this exact BSP, independent of which stage they're on.
@@ -412,6 +459,11 @@ impl Client {
     }
     pub fn activity(&self) -> &Activity {
         &self.activity
+    }
+    /// Different streams: the cup's Loaded command cannot race the directory's
+    /// activity change. Wait for the relay's echo of this map generation.
+    pub fn map_acknowledged(&self) -> bool {
+        self.received_epoch != 0 && self.received_epoch == self.activity.epoch
     }
     /// Publish a committed map or route only. Retry on a full bounded queue.
     pub fn publish(&mut self, next: Activity) -> bool {
@@ -598,6 +650,7 @@ impl Client {
         }
         if done {
             self.status = Status::Offline;
+            self.cup = None;
             self.members.clear();
             self.me = None;
             self.lines.clear();
@@ -611,6 +664,12 @@ impl Client {
             return;
         };
         self.next = now + Duration::from_millis(8);
+        if let Some(latest) = mail.cup.take() {
+            self.cup = Some(latest);
+        }
+        if self.cup.as_ref().is_some_and(|c| c.commands.is_closed()) {
+            self.cup = None;
+        }
         mail.local = local
             .filter(|p| p.valid() && (!self.directory || self.activity.epoch != 0))
             .map(|p| (p, self.activity.epoch));
@@ -691,12 +750,16 @@ fn invitation(
     Ok((ep, addr, key, protocol))
 }
 
+fn closed_with(conn: &Connection, code: u32) -> bool {
+    matches!(conn.close_reason(), Some(quinn::ConnectionError::ApplicationClosed(ref close)) if close.error_code == code.into())
+}
+
 async fn network(
     dir: &Path,
     revision: [u8; 16],
     scope: Scope,
     mail: Arc<Mutex<Mail>>,
-    out: tokio::sync::mpsc::Receiver<Message>,
+    out: mpsc::Receiver<Message>,
     mut stop: tokio::sync::oneshot::Receiver<()>,
     session: Option<GuestSession>,
 ) -> Result<()> {
@@ -711,53 +774,113 @@ async fn network(
     };
     let joining = timeout(Duration::from_secs(5), async {
         let conn = ep.connect(addr, &name)?.await?;
-        let (mut tx, mut rx) = conn.open_bi().await?;
-        tx.write_all(protocol).await?;
-        tx.write_all(&revision).await?;
-        tx.write_all(&key).await?;
-        let welcome = Message::read(&mut rx).await?;
+        let hello = async {
+            let (mut tx, mut rx) = conn.open_bi().await?;
+            tx.write_all(protocol).await?;
+            tx.write_all(&revision).await?;
+            tx.write_all(&key).await?;
+            let welcome = Message::read(&mut rx).await?;
+            Result::Ok((tx, rx, welcome))
+        };
+        let (tx, rx, welcome) = match hello.await {
+            Ok(session) => session,
+            Err(_) if closed_with(&conn, super::STILL_HERE) => return Err(STILL_HERE.into()),
+            Err(e) => return Err(e),
+        };
         if welcome.0 != WELCOME {
             return Err("not admitted".into());
         }
+        let id = welcome.1;
         Mail::post(&mail, Ok(welcome)).await;
-        Result::Ok((conn, tx, rx))
+        Result::Ok((conn, tx, rx, id))
     });
-    let (conn, tx, rx) = tokio::select! {
+    let (conn, tx, rx, id) = tokio::select! {
         _ = &mut stop => return Ok(()),
         result = joining => match result {
             Ok(Ok(session)) => session,
             failure => {
-                Mail::post(&mail, Err(if failure.is_err() {
-                    "No reply - check relay and UDP"
-                } else {
-                    "Cannot join - check invitation, room size and version"
+                Mail::post(&mail, Err(match failure {
+                    Err(_) => NO_REPLY,
+                    Ok(Err(e)) if e.to_string() == STILL_HERE => STILL_HERE,
+                    _ => "Cannot join - check invitation, room size and version",
                 })).await;
                 return Ok(());
             }
         },
     };
+    let (echo, epochs) = watch::channel(0);
     let result = tokio::select! {
         _ = stop => Ok(()),
-        result = notices(rx,&mail) => result,
+        result = notices(rx, &mail, echo) => result,
         result = chat(tx,out) => result,
         result = poses(&conn, &mail,directory) => result,
+        never = optional_stream(cup_stream(&conn, &mail, id, epochs)), if directory => never,
     };
-    if matches!(conn.close_reason(), Some(quinn::ConnectionError::ApplicationClosed(ref close)) if close.error_code == 1u32.into())
-    {
+    if closed_with(&conn, 1) {
         Mail::post(&mail, Err("Removed from room")).await;
     }
     conn.close(0u32.into(), b"left");
     let _ = timeout(Duration::from_millis(250), ep.wait_idle()).await;
     result
 }
-async fn notices(mut rx: RecvStream, mail: &Mutex<Mail>) -> Result<()> {
+async fn notices(mut rx: RecvStream, mail: &Mutex<Mail>, echo: watch::Sender<u32>) -> Result<()> {
     loop {
+        let msg = Message::read(&mut rx).await?;
+        if let Message(ACTIVITY, 0, text) = &msg
+            && let Some(activity) = Activity::decode(text)
+        {
+            echo.send_replace(activity.epoch);
+        }
         // A short render stall applies backpressure to this ordered stream,
         // not to datagrams, other peers, or the game thread.
-        Mail::post(mail, Ok(Message::read(&mut rx).await?)).await;
+        Mail::post(mail, Ok(msg)).await;
     }
 }
-async fn chat(mut tx: SendStream, mut out: tokio::sync::mpsc::Receiver<Message>) -> Result<()> {
+
+async fn cup_stream(
+    conn: &Connection,
+    mail: &Mutex<Mail>,
+    id: u32,
+    mut epochs: watch::Receiver<u32>,
+) -> Result<()> {
+    let (mut tx, mut rx) = conn.accept_bi().await?;
+    negotiate_cup(&mut tx, &mut rx).await?;
+    let (commands, mut queue) = mpsc::channel::<(u32, String)>(16);
+    let read = async {
+        loop {
+            let body = read_cup(&mut rx, CUP_SNAPSHOT).await?;
+            let snapshot = cup::Snapshot::decode(&body).ok_or("invalid cup snapshot")?;
+            if snapshot.me != id {
+                return Err("wrong cup member".into());
+            }
+            mail.lock().unwrap().cup = Some(Cup {
+                snapshot,
+                commands: commands.clone(),
+            });
+        }
+    };
+    let write = async {
+        while let Some((epoch, text)) = queue.recv().await {
+            // Loaded may be queued immediately after publish(). QUIC orders
+            // each stream separately, so wait for the relay's map echo.
+            epochs.wait_for(|seen| *seen >= epoch).await?;
+            send_cup(&mut tx, &text, CUP_COMMAND).await?;
+        }
+        Ok(())
+    };
+    let result = tokio::select! { result = read => result, result = write => result };
+    // Reconnecting takes the tournament up again. Staying would lose it.
+    // But first hear why: being removed is final.
+    if timeout(Duration::from_millis(250), conn.closed())
+        .await
+        .is_err()
+    {
+        conn.close(0u32.into(), b"tournament stream ended");
+    }
+    result
+}
+
+async fn chat(mut tx: SendStream, mut out: mpsc::Receiver<Message>) -> Result<()> {
     while let Some(msg) = out.recv().await {
         msg.send(&mut tx).await?;
     }
@@ -929,6 +1052,19 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn following_shortens_the_buffer_but_never_extrapolates_or_expires_early() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut p = Member::new(1, "rider".into());
+        p.accept(item(t, 1, 0., 0));
+        p.accept(item(t + ms(50), 2, 50., 0));
+        assert_eq!(p.ghost(t + ms(95)).unwrap().pose.feet[0], 0.);
+        let x = p.follow(t + ms(95)).unwrap().pose.feet[0];
+        assert!((20.0..35.0).contains(&x));
+        assert_eq!(p.follow(t + ms(499)).unwrap().pose.feet[0], 50.);
+        assert!(p.follow(t + ms(500)).is_none());
     }
     #[test]
     fn a_paused_simulation_can_still_turn_smoothly() {

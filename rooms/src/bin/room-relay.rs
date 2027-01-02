@@ -49,6 +49,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Relay::bind_in(Path::new(dir), addr.parse()?, revision, size, scope)?
     };
     let relay = if directory { relay.directory() } else { relay };
+    let relay = match (
+        std::env::var_os("WOS_CUP_CHECKER"),
+        std::env::var_os("WOS_CUP_MAPS"),
+    ) {
+        (Some(exe), Some(maps)) => relay.verify_cups(Path::new(&exe), Path::new(&maps))?,
+        (None, None) => relay,
+        _ => return Err("Verified tournaments need both WOS_CUP_CHECKER and WOS_CUP_MAPS".into()),
+    };
     let relay = if public { relay.allow_guests()? } else { relay };
     let relay = if scope == Scope::Internet
         && let Some(socket) = std::env::var_os("WOS_LINKED_SOCKET").filter(|s| !s.is_empty())

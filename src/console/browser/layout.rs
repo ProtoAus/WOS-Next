@@ -227,6 +227,15 @@ impl Layout {
             footer,
         }
     }
+    /// Room for the running tournament above the scrollable list.
+    #[cfg(feature = "rooms")]
+    pub(super) fn with_cup_strip(mut self) -> Self {
+        let space = self.filters[3] + 6.;
+        self.list[1] += space;
+        self.list[3] -= space;
+        self.rows = self.rows.saturating_sub(1).max(1);
+        self
+    }
     pub fn welcome(&self) -> Rect {
         let [x, y, _, h] = self.left;
         let [right, _, w, _] = self.detail;

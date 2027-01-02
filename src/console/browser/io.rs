@@ -769,6 +769,19 @@ impl Browser {
                 .take(self.layout.rows)
                 .filter(|_| self.missions())
                 .filter_map(|m| self.course_map(m));
+            #[cfg(feature = "rooms")]
+            if self.page == super::tournament::PAGE
+                && let Some(m) = self.cup.room()
+            {
+                for map in self.cup.settings(m).2 {
+                    if let Some(tile) = self.cup_map(&map.id).and_then(|map| map.tile)
+                        && !self.io.tiles.contains(&tile)
+                        && !tiles.contains(&tile)
+                    {
+                        tiles.push(tile);
+                    }
+                }
+            }
             for tile in self
                 .background()
                 .into_iter()
@@ -918,6 +931,17 @@ impl Browser {
                     .find(|l| !l.who.is_empty() && !self.io.has_portrait(&l.who))
             {
                 return Some(Command::Avatar(leader.who.clone()));
+            }
+            #[cfg(feature = "rooms")]
+            if self.page == super::tournament::PAGE
+                && let Some(m) = self.cup.room()
+                && let Some(id) = self
+                    .cup_panel()
+                    .riders(m, self.cup.first)
+                    .filter_map(|(_, r)| self.room_avatar(&r.name))
+                    .find(|id| !self.io.has_portrait(id))
+            {
+                return Some(Command::Avatar(id.clone()));
             }
             // Only visible portraits; no unrelated map leaderboard requests.
             if self.people_open() {

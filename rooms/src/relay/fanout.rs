@@ -48,7 +48,9 @@ fn flush(room: &mut Room, now: Instant) {
                 continue;
             };
             if now - at >= RECENT
-                || (!heartbeat[i] && eye.is_some_and(|e| far(e, sample.pose.feet)))
+                || (!heartbeat[i]
+                    && eye.is_some_and(|e| far(e, sample.pose.feet))
+                    && !room.referee.follows(to.id, from.id))
             {
                 continue;
             }
