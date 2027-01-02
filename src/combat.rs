@@ -121,8 +121,17 @@ impl Buttons {
     }
 }
 
-fn playing(s: &Snapshot) -> bool {
-    matches!(s.phase, Phase::Warmup | Phase::Live)
+/// Everybody moves, all the way to the next round. Only its countdown holds them.
+fn moving(s: &Snapshot) -> bool {
+    s.phase != Phase::Freeze
+}
+/// The buttons that do something: once a round is over, a swing for show.
+fn buttons(s: &Snapshot) -> u8 {
+    match s.phase {
+        Phase::Warmup | Phase::Live => 3,
+        Phase::Freeze => 0,
+        Phase::Result => surf_rooms::arena::sim::shown(s.mode),
+    }
 }
 fn pose(r: Rider) -> Player {
     Player {
@@ -359,7 +368,7 @@ impl Session {
         let Some(r) = self.latest.rider(self.id).copied() else {
             return;
         };
-        let active = playing(&self.latest);
+        let active = moving(&self.latest);
         g.tick_with_view(c);
         let now = self.clock.max(self.latest.now_ms);
         let local = self.local(r, now);
@@ -377,7 +386,7 @@ impl Session {
             }
             0
         } else {
-            c.swings.take(local, now, active && !c.captured())
+            c.swings.take(local, now, active && !c.captured()) & buttons(&self.latest)
         };
         self.seq = self.seq.wrapping_add(1).max(1);
         let cmd = if c.captured() {
@@ -616,9 +625,10 @@ impl Session {
                 self.replay = Some(Replay::new(now, FALL, &r, self.camera));
             }
             if self.latest.phase != s.phase {
-                // Everyone sees what ended the round, also in place of the
-                // rest of an earlier replay of their own.
+                // Those who are out see what ended the round, also in place
+                // of the rest of an earlier replay. The others play on.
                 if s.phase == Phase::Result
+                    && !r.alive
                     && let Some(v) = s
                         .riders
                         .iter()
@@ -796,8 +806,9 @@ impl Session {
             view.eye = add(view.eye, shift);
             let mut local = self.local(r, clock);
             // Cover the interval between a physical press and its next 15 ms command.
-            if playing(&self.latest) && !c.captured() {
-                predict_action(&mut local, self.mode, c.swings.edge, clock);
+            let edge = c.swings.edge & buttons(&self.latest);
+            if edge != 0 && !c.captured() {
+                predict_action(&mut local, self.mode, edge, clock);
             }
             local.pos = g.player.pos;
             local.vel = g.player.vel;

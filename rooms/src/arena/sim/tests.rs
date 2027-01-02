@@ -1079,3 +1079,86 @@ fn every_round_begins_with_a_clean_map() {
         }
     }
 }
+
+fn fell() -> blow::Hit {
+    blow::Hit {
+        blow: Blow::default(),
+        launch: [0.; 3],
+        way: [1., 0., 0.],
+    }
+}
+
+/// Nobody is held between the last knockout and the next round: not while the
+/// loser may still have the last word, and not while the result is shown.
+#[test]
+fn survivors_move_and_swing_until_the_next_round_but_hurt_nobody() {
+    for mode in Mode::BOTH {
+        let mut g = Game::new(mode, 4, 65.);
+        g.advance(201);
+        assert_eq!(g.m.s.phase, Phase::Live);
+        // Two against two; both of the second team go at once.
+        g.seats[1].rtt_ms = 300;
+        g.advance(1);
+        for i in [1, 3] {
+            g.m.knockout(&g.w, i, 1, fell());
+        }
+        let mut waited = false;
+        for n in 0..540 {
+            if n % 60 == 20 {
+                g.press(0, 1);
+                g.seats[0].inputs[0].forward = 450.;
+            }
+            g.m.s.riders[0].vel = [300., 0., 0.];
+            let (before, moves, round) = (g.m.s.riders[0].pos, g.w.moves.len(), g.m.s.round);
+            g.advance(1);
+            if g.m.s.round != round {
+                assert!(n > 530, "{n}");
+                assert_eq!(waited, mode == Mode::Battle, "the last word");
+                break;
+            }
+            waited |= g.m.s.phase == Phase::Live;
+            let r = g.m.s.riders[0];
+            assert!(r.pos[0] > before[0] + 4., "{mode:?} held at {n}");
+            assert_eq!(g.w.moves.len() - moves, 2, "both survivors move");
+            if [10, 40].contains(&(n % 60)) {
+                assert_eq!(r.swing_ms != 0, n % 60 == 40, "{n}");
+            }
+            assert!(g.m.s.riders[2].alive && g.m.s.riders[2].dizzy_until == 0);
+        }
+        assert_eq!(g.m.s.riders[0].kos, 2);
+    }
+}
+
+#[test]
+fn what_flies_lands_after_the_round_and_a_dropped_stick_can_be_had() {
+    let mut g = Game::new(Mode::Battle, 4, 900.);
+    g.advance(201);
+    let at = g.m.s.riders[2].pos;
+    let b = g.m.ball(
+        Kind::Ball,
+        Flight::Flying,
+        add(at, [-400., 0., 60.]),
+        [900., 0., 0.],
+    );
+    let b = b.unwrap();
+    (b.obj.hot, b.obj.owner, b.obj.target) = (true, 2, 3);
+    b.obj.deadline_ms = u32::MAX;
+    let ball = b.obj.id;
+    g.m.ball(Kind::Stick, Flight::Rest, add(at, [0., 0., 2.]), [0.; 3]);
+    for i in [1, 3] {
+        g.m.knockout(&g.w, i, 1, fell());
+    }
+    g.advance(60);
+    let r = g.m.s.riders[2];
+    assert_eq!(g.m.s.phase, Phase::Result);
+    assert_eq!((r.dizzy_until, r.weapon), (0, Weapon::Stick));
+    let b = g.m.s.objects.iter().find(|o| o.id == ball).unwrap();
+    assert!(
+        b.pos[2] < 30. && b.pos[0] > at[0],
+        "hangs in the air: {b:?}"
+    );
+    // And kept for the next round.
+    g.advance(480);
+    assert_eq!(g.m.s.phase, Phase::Freeze);
+    assert_eq!(g.m.s.riders[2].weapon, Weapon::Stick);
+}

@@ -154,14 +154,18 @@ impl Match {
         None
     }
 
-    pub(super) fn melee(&mut self, world: &impl World, play: bool) {
+    pub(super) fn melee(&mut self, world: &impl World) {
         let now = self.s.now_ms;
         for i in 0..self.players.len() {
             let r = self.s.riders[i];
             let p = &self.players[i];
             if r.swing_ms == 0
                 || p.swing.landed
-                || (if r.alive { !play } else { p.last_word <= now })
+                || (if r.alive {
+                    !self.play
+                } else {
+                    p.last_word <= now
+                })
             {
                 continue;
             }

@@ -14,6 +14,8 @@ const BRACE_SIDE: f32 = 1. / 3.;
 /// Model-space contacts on the posed shells, not projected IK targets.
 #[derive(Clone, Copy, Debug)]
 pub struct Scrape {
+    /// On a floor, by somebody too fast to run.
+    pub slide: bool,
     pub hand: Option<V>,
     pub boot: V,
     pub second_boot: Option<V>,
@@ -45,6 +47,8 @@ pub struct Contact {
     pub strafe: f32,
     pub orbit: f32,
     pub landing: f32,
+    /// How far into a slide over a floor: see stride.rs.
+    pub slide: f32,
     pub carry: bool,
 }
 
@@ -88,6 +92,7 @@ pub(super) fn pivot(chain: &mut [Joint], q: Q, at: V) {
 pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
     if ![
         c.ground, c.ramp, c.upright, c.air, c.vertical, c.side, c.strafe, c.orbit, c.landing,
+        c.slide,
     ]
     .into_iter()
     .all(f32::is_finite)
@@ -215,7 +220,8 @@ pub fn apply(p: &mut Pose, c: &Contact) -> Option<Scrape> {
     // Upright, knees bend along a face and never into it.
     let [x, y, _] = Joint::new(face, [0.; 3]).rotate(Z);
     let off = scale([x, y, 0.], x.hypot(y).max(0.01).recip());
-    bow(p, weight, off, (2. * c.upright).min(1.));
+    let spread = weight.max(stride::SPREAD * c.slide * c.ground);
+    bow(p, spread, off, (2. * c.upright).min(1.));
     for j in &mut p[..7] {
         *j = frame.concat(*j);
     }

@@ -162,6 +162,7 @@ pub(super) fn scrape(
     let knuckle = p[wrist].transform(mirror(KNUCKLE));
     let second = p[other].transform([HEEL[0], -side.signum() * HEEL[1], HEEL[2]]);
     planted(boot).then_some(Scrape {
+        slide: false,
         second_boot: (c.upright == 0. && planted(second)).then_some(second),
         hand: (!c.carry && side.abs() == 1. && planted(knuckle)).then_some(knuckle),
         boot,

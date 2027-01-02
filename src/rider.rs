@@ -18,6 +18,7 @@ pub mod gear;
 pub mod hit;
 mod playback;
 mod rig;
+pub(crate) use rig::stride::{RUN, SLIDE};
 mod skid;
 mod terrain;
 pub use crash::{Crashes, Debris};

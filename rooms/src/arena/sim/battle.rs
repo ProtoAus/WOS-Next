@@ -463,6 +463,7 @@ impl Match {
             let stop = lerp(b.obj.pos, end, f);
             let finish = start + (1. - start) * f;
             if b.obj.hot
+                && self.play
                 && let Some((i, t)) = self.hit_body(b, stop, start, finish)
             {
                 let r = self.s.riders[i];
@@ -507,7 +508,7 @@ impl Match {
         }
         b.record(now);
     }
-    fn ball_step(&mut self, world: &impl World, b: &mut Ball, play: bool) -> bool {
+    fn ball_step(&mut self, world: &impl World, b: &mut Ball) -> bool {
         let now = self.s.now_ms;
         if let Some((id, until, v)) = b.impact {
             let i = self.index(id).filter(|&i| self.s.riders[i].alive);
@@ -523,9 +524,6 @@ impl Match {
             }
             return true;
         }
-        if !play {
-            return true;
-        }
         if b.obj.state == Flight::Toss {
             self.toss_step(world, b);
             return true;
@@ -539,11 +537,12 @@ impl Match {
         self.fly(world, b);
         now < b.obj.since_ms + 12000
     }
-    pub(super) fn battle(&mut self, world: &impl World, play: bool) {
+    /// Balls in every mode, and the sticks that lie about.
+    pub(super) fn battle(&mut self, world: &impl World) {
         // Taking a lance can append scatter balls. Step only the original set.
         for k in (0..self.balls.len()).rev() {
             let mut b = std::mem::take(&mut self.balls[k]);
-            if self.ball_step(world, &mut b, play) {
+            if self.ball_step(world, &mut b) {
                 self.balls[k] = b;
             } else {
                 self.balls.swap_remove(k);

@@ -12,6 +12,7 @@ use crate::{
     material::Footing,
     mounts::sounds,
     play::{Cmd, Game, Player},
+    rider::{RUN, SLIDE},
 };
 use std::{ffi::c_void, ptr::NonNull};
 
@@ -77,6 +78,8 @@ struct Movement {
     last: Option<(u64, i32)>,
     speed: u16,
     riding: bool,
+    /// Too fast over a floor to run on it, as in rider/rig/stride.rs.
+    sliding: bool,
     stride: f32,
     foot_delay: f32,
     ramp_delay: f32,
@@ -111,7 +114,13 @@ impl Movement {
     /// Bind a pending jump to the old floor before airborne motion can move
     /// the rider onto a different material in this same render batch.
     fn contacts(&mut self, g: &Game, emitted: u16) {
-        let normal = if self.riding { g.ramp_normal() } else { None };
+        let normal = if self.sliding {
+            Some([0., 0., 1.])
+        } else if self.riding {
+            g.ramp_normal()
+        } else {
+            None
+        };
         if let Some([x, y, _]) = normal {
             self.ramp_normal = [x, y];
         }
@@ -148,7 +157,12 @@ impl Movement {
         if sample_ramp {
             // Follow changes on long rides but hold through tiny brush gaps.
             self.ramp_sample_in = 0.08;
-            if let Some(surface) = map.and_then(|h| h.ramp_sound(&g.player, normal?)) {
+            let surface = if self.sliding {
+                map.map(|h| h.foot_sound(&g.player))
+            } else {
+                map.and_then(|h| h.ramp_sound(&g.player, normal?))
+            };
+            if let Some(surface) = surface {
                 self.ramp_sound = surface;
             }
         }
@@ -211,7 +225,10 @@ impl Movement {
         let speed = b.speed();
         // The speed bed continues through ramp, air and floor transitions.
         self.speed = speed.hypot(b.vel[2]).min(4000.).ceil() as u16;
-        self.riding = b.boarding != 0 && b.grounded == 0;
+        // A moment on the floor between two jumps is no slide.
+        let least = if self.sliding { RUN } else { SLIDE };
+        self.sliding = a.grounded != 0 && b.grounded != 0 && speed > least;
+        self.riding = self.sliding || b.boarding != 0 && b.grounded == 0;
         self.yaw = b.yaw;
         if warp {
             return true;
@@ -224,7 +241,7 @@ impl Movement {
         }
         self.ramp_delay -= cmd.dt;
         let off_ramp = a.boarding == 0 && self.ramp_delay <= 0.;
-        if self.riding && off_ramp {
+        if self.riding && off_ramp && !self.sliding {
             self.ramp_sound = Footing::default();
             self.ramp_sample_in = 0.;
             self.ramp_normal = [0.; 2];
@@ -256,6 +273,7 @@ impl Movement {
         }
         if a.grounded != 0
             && b.grounded != 0
+            && !self.sliding
             && speed > 30.
             && (cmd.forward.abs() > 10. || cmd.side.abs() > 10.)
         {

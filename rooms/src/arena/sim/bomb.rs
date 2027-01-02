@@ -505,12 +505,8 @@ impl Match {
         self.bomb.record(now);
     }
 
-    pub(super) fn bomb_tick(&mut self, world: &impl World, play: bool) {
+    pub(super) fn bomb_tick(&mut self, world: &impl World) {
         let now = self.s.now_ms;
-        // Dropped sticks use the shared pickup pass; no map stock here.
-        if play && !self.balls.is_empty() {
-            self.battle(world, true);
-        }
         if self.bomb.id() == 0 {
             self.serve(0, 0);
         }
@@ -554,7 +550,7 @@ impl Match {
             if now >= b.deadline_ms + if self.bomb.latched() { 0 } else { lag } && !pending {
                 self.explode(world, i);
             }
-        } else if play && !self.swings(world) {
+        } else if self.play && !self.swings(world) {
             self.bomb_fly(world);
         }
     }

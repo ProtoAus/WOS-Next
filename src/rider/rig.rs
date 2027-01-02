@@ -405,7 +405,15 @@ pub(super) fn relax(p: &mut Pose, arm: usize, before: [Q; 3], weight: f32) {
 /// (all), and the weight sinks into planted legs. `step`: the front foot
 /// strides out towards what is hit. Angles in radians.
 #[cfg(feature = "rooms")]
-pub(super) fn coil(p: &mut Pose, twist: f32, lean: f32, load: f32, plant: f32, step: f32) {
+pub(super) fn coil(
+    p: &mut Pose,
+    twist: f32,
+    lean: f32,
+    load: f32,
+    plant: f32,
+    step: f32,
+    slide: f32,
+) {
     if plant > 0.01 {
         let belt = twist * 0.42 * plant;
         p[0].p[1] += belt.to_degrees() * 0.08 * plant;
@@ -424,7 +432,7 @@ pub(super) fn coil(p: &mut Pose, twist: f32, lean: f32, load: f32, plant: f32, s
                 );
             }
         }
-        contact::legs(p, 0.);
+        contact::legs(p, stride::SPREAD * slide);
     }
     for j in &mut p[7..=8] {
         j.q = product(j.q, product(turn(Z, twist), turn(Y, lean)));

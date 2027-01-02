@@ -199,6 +199,11 @@ impl Tracker {
     pub fn braced(&self) -> f32 {
         self.state.brace.unwrap_or(0.) * self.state.ramp
     }
+    /// Too fast to run: 1 all the way down in a slide.
+    #[cfg(feature = "rooms")]
+    pub fn sliding(&self) -> f32 {
+        self.stride.slide()
+    }
     /// How much of the weight a floor carries.
     #[cfg(feature = "rooms")]
     pub fn planted(&self) -> f32 {
@@ -291,7 +296,8 @@ impl Tracker {
         let goal = if step.ducked { 0. } else { 1. };
         let since = if first { 0. } else { dt };
         self.pace[2].step(&mut self.state.upright, goal, 14., since);
-        let marks = self.update(
+        self.state.slide = self.stride.slide();
+        let Some(marks) = self.update(
             pose,
             samples,
             supported,
@@ -304,7 +310,9 @@ impl Tracker {
                     .unwrap_or_else(|| (s * x - c * y) / speed.sqrt().max(160.)),
             ],
             if first { 0. } else { dt },
-        )?;
+        ) else {
+            return self.slid(pose, supported);
+        };
         // The pose eases off a seam. Hot metal must not continue throwing
         // sparks into empty space while that visual blend completes.
         let on_face = |point| {
@@ -321,6 +329,24 @@ impl Tracker {
             second_boot: marks.second_boot.filter(|&v| on_face(v)),
             hand: marks.hand.filter(|&v| on_face(v)),
             ..marks
+        })
+    }
+
+    /// Where boots that slide over a floor touch it.
+    fn slid(&self, pose: &Pose, supported: bool) -> Option<contact::Scrape> {
+        let s = &self.state;
+        if !supported || s.slide < 0.5 || s.ground < 0.5 {
+            return None;
+        }
+        let front = self.stride.front();
+        let normal = s.feet[front].map_or(UP, |f| f.normal);
+        let sole = |i: usize| add(pose[[3, 6][i]].pos(), scale(normal, -4.));
+        Some(contact::Scrape {
+            slide: true,
+            hand: None,
+            boot: sole(1 - front),
+            second_boot: Some(sole(front)),
+            normal,
         })
     }
 

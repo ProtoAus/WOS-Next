@@ -121,6 +121,9 @@ impl Member {
     pub fn braced(&self) -> f32 {
         self.terrain.braced()
     }
+    pub fn sliding(&self) -> f32 {
+        self.terrain.sliding()
+    }
     pub fn planted(&self) -> f32 {
         self.terrain.planted()
     }

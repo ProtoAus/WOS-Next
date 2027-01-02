@@ -4,7 +4,7 @@ For **same-map lobbies**, direct online launches, switching maps, or private LAN
 
 ## BattleSurf #1 and BombSurf #1 (Courtyard)
 
-The two pinned **Lobbies** entries are separate unranked matches, even if both and a normal surfer use the same `surf_courtyard.bsp`. Each has up to 12 seats within the directory's overall limit. An empty match wakes for solo practice. The second player starts a 3-second freeze, then one life per round (Battle: 5 minutes; Bomb: 10 minutes). Late arrivals watch until the next round. Results last 8 seconds. Choose an ordinary map to leave combat. No map voting or rotation.
+The two pinned **Lobbies** entries are separate unranked matches, even if both and a normal surfer use the same `surf_courtyard.bsp`. Each has up to 12 seats within the directory's overall limit. An empty match wakes for solo practice. The second player starts a 3-second freeze, then one life per round (Battle: 5 minutes; Bomb: 10 minutes). Late arrivals watch until the next round. Results last 8 seconds; survivors keep moving and can pick up a stick, but nobody can be hurt. Choose an ordinary map to leave combat. No map voting or rotation.
 
 - **M1** / right trigger: swing. **M2** / left trigger: toss a ball if stocked, otherwise backhand. In Battle, swing about 0.4 seconds after tossing, as the ball comes down. Balls stun for 3 seconds; melee knocks out. A lance needs both hands.
 - In Bomb, serve within 3 seconds. Swing as the bomb arrives. You do not have to look at it: anywhere in the half in front of you counts, when you click or as the bat comes round. A miss locks the bat for 1.38 seconds. The bomb knocks out; melee stuns. Watch for a fiery extra hit from the sending side.

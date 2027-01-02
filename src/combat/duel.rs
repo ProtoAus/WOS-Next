@@ -141,7 +141,9 @@ fn duel(seed: u32, ping: f32, minutes: u32) -> [usize; 3] {
             me.seq += 1;
             let local = me.local(r, clock);
             let ready = r.alive && local.ready_ms <= clock && local.dizzy_until <= clock;
-            let click = ready && playing(&me.latest) && arrives(&s, 1).is_some_and(|d| d.0 < plan);
+            let click = ready
+                && super::buttons(&me.latest) == 3
+                && arrives(&s, 1).is_some_and(|d| d.0 < plan);
             let input = Input {
                 seq: me.seq,
                 seen_ms: clock,

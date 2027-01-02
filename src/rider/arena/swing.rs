@@ -189,7 +189,8 @@ impl Art<'_> {
         let toss = age(now, r.toss_ms);
         let took = age(now, r.pickup_ms);
         let near = distance < 1250.;
-        let detailed = near || action(ms) > 0. || dizzy || toss < 840 || took < 640;
+        let fast = r.ground && r.vel[0].hypot(r.vel[1]) > rig::stride::RUN;
+        let detailed = near || fast || action(ms) > 0. || dizzy || toss < 840 || took < 640;
         let mut keys = gait(r.vel, rot, r.duck, t * 10. + (r.id % 16) as f32 * 0.23);
         if !r.ground && !r.duck {
             keys = [7., 34., (r.vel[2].abs() / 900.).min(1.)];
@@ -230,7 +231,8 @@ impl Art<'_> {
         if low > 0. && seated > 0. {
             rig::sit(&mut pose, seated, wobble);
         }
-        let plant = m.planted() * (1. - low) * if r.duck { 0. } else { 1. };
+        let slide = m.sliding();
+        let plant = m.planted() * (1. - low) * (1. - slide) * if r.duck { 0. } else { 1. };
         // One hand leans on a bank, whoever carries what. It only leaves for
         // the swing itself, and then the bat has both.
         let ms_f = ms as f32;
@@ -261,6 +263,7 @@ impl Art<'_> {
             stroke.load,
             plant,
             step,
+            slide,
         );
 
         let shoulders = [0, 1].map(|i| rig::shoulder(&pose, i));
@@ -583,7 +586,15 @@ impl Art<'_> {
             &rig::animate([0., 0., 0.], 0., 25., 0., false),
             b.landed * 0.7,
         );
-        rig::coil(&mut pose, 0.35 * (t * 0.6).sin() * loose, 0., 0., 0., 0.);
+        rig::coil(
+            &mut pose,
+            0.35 * (t * 0.6).sin() * loose,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+        );
         for (i, side) in [1., -1.].into_iter().enumerate() {
             let (s, c) = (t * 0.8 + side).sin_cos();
             let hand = mix(

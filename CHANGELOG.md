@@ -1,5 +1,11 @@
 # World of Surf Next — patch notes
 
+## v0.1.0-alpha.7 — Slides and round endings
+
+- **Slides**: land from a booster or a fast ramp and your rider slides side-on with sparks and a scraping sound, then runs on as they slow down. Ducked, it is a baseball slide. Fast running looks better too: longer steps, and legs that no longer trail behind.
+
+- **BattleSurf and BombSurf**: no more freeze after the last knockout. Whoever is still standing keeps moving until the next round, can swing for show and pick up a stick to keep. Balls in the air fly on and hurt nobody. Only those who are out see the replay of the last knockout.
+
 ## v0.1.0-alpha.6 — Controllers, Steam Deck and easier first steps
 
 - **[Controllers and Steam Deck](CONTROLLER.md)**: plug one in and play, menus included. Every window can be used without a mouse and shows the names printed on your controller (Xbox, PlayStation, Nintendo, Steam Deck). D-pad: save, load and step through saves. LB and RB: turn. Right stick: look.

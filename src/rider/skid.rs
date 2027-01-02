@@ -49,7 +49,8 @@ impl Skid {
         let n = marks.normal;
         let along = add(velocity, scale(n, -dot(velocity, n)));
         let speed2 = dot(along, along);
-        if !(0.12..0.70).contains(&n[2])
+        let steep = (0.12..0.70).contains(&n[2]);
+        if !(steep || marks.slide && n[2] >= 0.70)
             || speed2 <= 140. * 140.
             || !speed2.is_finite()
             || alpha <= 0.
@@ -120,7 +121,7 @@ impl Skid {
                 b: at,
                 radius: 4. + u * 8.,
                 rgb: [0.84, 0.76, 0.62],
-                alpha: gain * 0.18 * (1. - u),
+                alpha: gain * if self.marks.slide { 0.34 } else { 0.18 } * (1. - u),
             });
         }
         // Share the same 16-fleck budget across all three ducked plants.
@@ -182,6 +183,7 @@ mod tests {
     use super::*;
     fn sample() -> Scrape {
         Scrape {
+            slide: false,
             boot: [1., 0., 0.],
             second_boot: None,
             hand: Some([2., 3., 4.]),
@@ -197,6 +199,9 @@ mod tests {
         for z in [0., 0.7, 1.] {
             p.normal = [0., (1f32 - z * z).sqrt(), z];
             assert!(Skid::new(p, [750., 0., 0.], 1., 0).is_none());
+            // A slide over a floor is the one thing that does there.
+            let slides = Scrape { slide: true, ..p };
+            assert_eq!(Skid::new(slides, [750., 0., 0.], 1., 0).is_some(), z > 0.);
         }
     }
     #[test]

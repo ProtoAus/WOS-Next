@@ -16,7 +16,7 @@ fn ground_steps_are_tick_driven_and_require_input() {
         forward: 450.,
         ..Cmd::default()
     };
-    for (speed, expected) in [(100., 2), (200., 5), (2000., 7)] {
+    for (speed, expected) in [(100., 2), (200., 5), (400., 7), (2000., 0)] {
         let mut m = Movement::default();
         let p = Player {
             grounded: 1,
@@ -27,6 +27,8 @@ fn ground_steps_are_tick_driven_and_require_input() {
             .filter(|&t| step(&mut m, t, p, p, cmd) == STEP)
             .count();
         assert_eq!(steps, expected);
+        // Faster than a run is a slide, heard like one on a ramp.
+        assert_eq!((m.sliding, m.riding), (speed > 430., speed > 430.));
         for tick in 211..=310 {
             assert_eq!(step(&mut m, tick, p, p, Cmd { forward: 0., ..cmd }), 0);
         }

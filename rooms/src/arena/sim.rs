@@ -73,6 +73,15 @@ fn view_time(now: u32, seen: u32, rtt: u32) -> u32 {
     now.saturating_sub(offset.min(1000))
 }
 
+/// The buttons that still do something once a round is decided: everything
+/// but a toss.
+pub fn shown(mode: Mode) -> u8 {
+    match mode {
+        Mode::Battle => 1,
+        Mode::Bomb => 3,
+    }
+}
+
 /// Predict only a local edge. The caller gates on the phase and replays fresh
 /// edges from the last acknowledgment. Inventory is total stock incl. fire.
 pub fn predict_action(r: &mut Rider, mode: Mode, press: u8, now_ms: u32) {
@@ -104,6 +113,9 @@ pub struct Match {
     bomb: Bomb,
     next_id: u32,
     started: u32,
+    /// Not before a round, and not once it is decided: what hits counts.
+    /// Everybody moves on without it, and nothing stops in the air.
+    play: bool,
 }
 
 impl Match {
@@ -118,6 +130,7 @@ impl Match {
             bomb: Bomb::default(),
             next_id: 0,
             started: 0,
+            play: false,
         }
     }
 
@@ -329,8 +342,9 @@ impl Match {
         self.bomb = Bomb::default();
     }
 
-    fn input(&mut self, world: &mut impl World, i: usize, seat: &Seat, play: bool) {
+    fn input(&mut self, world: &mut impl World, i: usize, seat: &Seat) {
         let now = self.s.now_ms;
+        let (play, moves) = (self.play, self.s.phase != Phase::Freeze);
         let p = &mut self.players[i];
         let r = &mut self.s.riders[i];
         p.rtt = seat.rtt_ms.min(1000);
@@ -387,10 +401,10 @@ impl Match {
             }
         };
         cmd.press = 0;
-        if r.alive && self.s.phase != Phase::Result {
+        if r.alive {
             r.yaw = cmd.yaw;
             r.pitch = cmd.pitch;
-            if play {
+            if moves {
                 if r.dizzy_until > now {
                     cmd.forward = 0.;
                     cmd.side = 0.;
@@ -423,7 +437,7 @@ impl Match {
         }
         let trade = !r.alive && p.last_word > now;
         let since = p.born.max(self.started);
-        if (play && r.alive) || trade {
+        if (moves && r.alive) || trade {
             // A delayed batch can include both a toss and its follow-up.
             let mut edges = [primary, secondary];
             if let [Some(a), Some(b)] = edges
@@ -432,6 +446,13 @@ impl Match {
                 edges.swap(0, 1);
             }
             for mut edge in edges.into_iter().flatten() {
+                if !play && !trade {
+                    // After the last knockout a swing is only for show.
+                    edge.press &= shown(self.s.mode);
+                    if edge.press == 0 {
+                        continue;
+                    }
+                }
                 // With next to no travel time the clock on their screen can be
                 // a few ms ahead of this one. That is no reason to lose a click.
                 edge.seen_ms = edge.seen_ms.min(now);
@@ -508,22 +529,22 @@ impl Match {
         }
         self.phase(world);
         let active = matches!(self.s.phase, Phase::Warmup | Phase::Live);
-        let play = active
+        self.play = active
             && (self.s.phase == Phase::Warmup
                 || self.s.now_ms <= self.s.until_ms && self.contested(true));
         for i in 0..self.players.len() {
             if let Some(seat) = seats.iter().find(|s| s.id == self.s.riders[i].id) {
-                self.input(world, i, seat, play);
+                self.input(world, i, seat);
             }
         }
         if active {
-            self.melee(world, play);
-            if self.s.mode == Mode::Battle {
-                self.battle(world, play);
-            }
+            self.melee(world);
+        }
+        if self.s.phase != Phase::Freeze {
+            self.battle(world);
         }
         if self.s.mode == Mode::Bomb && self.s.phase != Phase::Result {
-            self.bomb_tick(world, play);
+            self.bomb_tick(world);
         }
         if self.s.phase == Phase::Live {
             self.finish();

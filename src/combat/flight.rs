@@ -171,7 +171,9 @@ impl Preview {
             return false;
         };
         let age = s.now_ms.saturating_sub(a.at);
-        if age > 700 || !r.alive || r.dizzy_until > s.now_ms {
+        // After the round a swing is only for show.
+        let over = s.phase == Phase::Result;
+        if age > 700 || over || !r.alive || r.dizzy_until > s.now_ms {
             self.shot = None;
             return false;
         }
