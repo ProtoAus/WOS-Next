@@ -162,6 +162,7 @@ fn description(k: &str) -> &'static str {
         "tas_prompt" => {
             "Open the WOS confirmation form for a new SurfLab best this map session. Never auto-post. 0 off, 1 on."
         }
+        "run_send" if cfg!(windows) => "Automatic sender unavailable on Windows.",
         "run_send" => {
             "Let ./sender, if you put one there, send new best times: 1 on, 0 off. Without it nothing is sent."
         }

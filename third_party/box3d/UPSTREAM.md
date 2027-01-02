@@ -9,6 +9,8 @@
 The optional desktop `box3d` feature compiles the C sources directly in single
 precision. No upstream CMake, downloads, samples or engine wrapper are needed.
 
+Portability: `src/timer.c` includes `windows.h` in lowercase for cross-builds.
+
 Local change: `src/block_allocator.c` copies free-list pointers with `memcpy`.
 Contact elements can have a stride that is not a multiple of pointer alignment;
 UBSan reported a misaligned `void *` store while freeing such an element.

@@ -360,7 +360,7 @@ fn run() -> Result<()> {
         .iter()
         .any(|flag| has(flag));
     let raw = selected.unwrap_or("surf_anubis");
-    let path = raw.contains('/');
+    let path = paths::is_path(raw);
     check(
         !path || opt(&args, "--import") == Some(raw),
         "use a map name, not a path",
@@ -642,7 +642,8 @@ fn run() -> Result<()> {
         }
         browser.enable_menu_cache(!has("--factory"));
         browser.story.allow_public = cfg!(feature = "menu-web") && !has("--offline");
-        browser.account.enabled = !has("--offline")
+        browser.account.enabled = cfg!(unix)
+            && !has("--offline")
             && !has("--factory")
             && !has("--frames")
             && !has("--bench-views")
@@ -825,7 +826,7 @@ fn run() -> Result<()> {
         });
         // Only an ordinary default guest launch can upgrade itself. Explicit
         // destinations, private tickets, diagnostic runs and LAN stay literal.
-        if !remember && !has("--factory") && directory && scope == surf_rooms::Scope::Internet
+        if cfg!(target_os = "linux") && !remember && !has("--factory") && directory && scope == surf_rooms::Scope::Internet
             && std::env::var_os("WOS_ONLINE").is_none_or(|v| v.is_empty())
             && std::path::Path::new(dir).join("guest").is_file()
             && !std::path::Path::new(dir).join("ticket").try_exists().unwrap_or(true)
@@ -856,8 +857,12 @@ fn run() -> Result<()> {
     let playing = !still && poses.is_empty();
     // The player explicitly requests a public board or an upload. Never
     // start a TAS browser or read in offline, factory or capture sessions.
-    let allow_tas =
-        playing && !capture && !recording_requested && !has("--factory") && !has("--offline");
+    let allow_tas = cfg!(target_os = "linux")
+        && playing
+        && !capture
+        && !recording_requested
+        && !has("--factory")
+        && !has("--offline");
     g.tas.allowed = allow_tas;
     let mut crashes = rider::Crashes::default();
     let mut pace = pace::Pace::default();
@@ -1544,6 +1549,7 @@ fn open_session(g: &mut play::Game, level: &str, disk: bool, c: &mut console::Co
 // Pre-video commands and one-shot captures only: strip the original input
 // script and re-enter through normal startup under the same launcher lock.
 fn switch(level: &str, args: &[String]) -> Result<()> {
+    #[cfg(unix)]
     use std::os::unix::process::CommandExt;
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
     cmd.args(["--map", level, "--switched"]);
@@ -1582,7 +1588,14 @@ fn switch(level: &str, args: &[String]) -> Result<()> {
             cmd.arg(flag);
         }
     }
-    Err(cmd.exec().into())
+    #[cfg(unix)]
+    {
+        Err(cmd.exec().into())
+    }
+    #[cfg(windows)]
+    {
+        check(cmd.status()?.success(), "map switch failed")
+    }
 }
 fn main() {
     if let Err(e) = run() {

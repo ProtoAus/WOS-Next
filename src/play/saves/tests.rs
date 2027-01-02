@@ -268,6 +268,9 @@ fn list_survives_a_restart_and_stops_at_its_limit() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect::<Vec<_>>();
     left.sort();
+    #[cfg(windows)]
+    assert_eq!(left, [".wos-lock", "0002.save", "readme.txt"]);
+    #[cfg(unix)]
     assert_eq!(left, ["0002.save", "readme.txt"]);
 }
 

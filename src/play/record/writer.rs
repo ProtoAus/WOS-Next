@@ -271,7 +271,7 @@ fn releasing_a_directory_does_not_wait_for_a_helper_to_exec() {
 }
 
 pub fn own(dir: &Path) -> Result<Ownership, String> {
-    let lock = File::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let lock = crate::paths::lock_file(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     match lock.try_lock() {
         Ok(()) => Ok(Ownership(lock)),
         Err(TryLockError::WouldBlock) => Err("another game plays this map".into()),

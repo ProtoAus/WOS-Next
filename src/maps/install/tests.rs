@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::*;
-use std::{io::Write, os::unix::fs::symlink};
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::{symlink as symlink_dir, symlink as symlink_file};
+#[cfg(windows)]
+use std::os::windows::fs::{symlink_dir, symlink_file};
 
 fn fixture() -> Offer {
     Offer::from_row(
@@ -37,6 +41,10 @@ fn strict_download_offers_and_redirects() {
     let line = "dl surf_a surf km 2 40 2026-10-11 1 1 0 - 1 1 1 0";
     let parse = |s: &str| Offer::from_row(&s.split_ascii_whitespace().collect::<Vec<_>>());
     assert!(parse(line).is_some());
+    #[cfg(windows)]
+    for device in ["NUL", "con", "aUx", "prn", "com1", "lpt9"] {
+        assert!(parse(&line.replace("surf_a", device)).is_none());
+    }
     for text in [
         "../a",
         "surf_a/../a",
@@ -100,7 +108,7 @@ fn install_only_matching_build_and_reuse_verified_copy() {
     assert!(offer.install(root, root, None, &[], &p, fake).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"user map");
     fs::remove_file(&path).unwrap();
-    symlink("elsewhere", &path).unwrap();
+    symlink_file("elsewhere", &path).unwrap();
     assert!(offer.install(root, root, None, &[], &p, fake).is_err());
     assert!(path.is_symlink() && !root.join("elsewhere").exists());
 }
@@ -282,7 +290,7 @@ fn bhop_variant_installs_exact_timer_and_repairs_only_a_matching_bsp() {
     assert_eq!(fs::read(&bsp).unwrap(), bytes());
     assert_eq!(fs::read(&timer).unwrap(), TIMER);
     fs::remove_file(&timer).unwrap();
-    let ino = bsp.metadata().unwrap().ino();
+    let ino = paths::path_version(&bsp).unwrap().id;
     let mut changed = bytes();
     changed[100] ^= 1;
     fs::write(&bsp, &changed).unwrap();
@@ -306,7 +314,7 @@ fn bhop_variant_installs_exact_timer_and_repairs_only_a_matching_bsp() {
         .unwrap();
     assert_eq!(requests, 3);
     assert_eq!(fs::read(&timer).unwrap(), TIMER);
-    assert_eq!(bsp.metadata().unwrap().ino(), ino);
+    assert_eq!(paths::path_version(&bsp).unwrap().id, ino);
     fs::write(&timer, b"my timer").unwrap();
     offer
         .install(root, root, Some(&bsp), &[], &p, |_, _, _, _| {
@@ -380,7 +388,7 @@ fn publish_preserves_racing_files_and_rejects_redirected_zone_directory() {
     fs::remove_file(&bsp).unwrap();
     fs::remove_dir(root.join("zones/local")).unwrap();
     let other = Stage::create(root).unwrap();
-    symlink(&other.0, root.join("zones/local")).unwrap();
+    symlink_dir(&other.0, root.join("zones/local")).unwrap();
     assert!(zoned().install(root, root, None, &[], &p, hosted).is_err());
     assert!(!bsp.exists());
     assert_eq!(fs::read_dir(&other.0).unwrap().count(), 0);
@@ -400,6 +408,11 @@ fn changed_local_bsp_during_repair_never_gets_the_original_timer() {
             &Progress::default(),
             |url, file, limit, p| {
                 if url == timer_redirect(TIMER) {
+                    // Windows can defer deletion until the last handle closes.
+                    // Move the still-open original away before reusing its name.
+                    #[cfg(windows)]
+                    fs::rename(&bsp, root.join("original.bsp")).unwrap();
+                    #[cfg(unix)]
                     fs::remove_file(&bsp).unwrap();
                     fs::write(&bsp, b"manual replacement").unwrap();
                 }

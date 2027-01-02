@@ -129,9 +129,11 @@ fn roots() -> Vec<PathBuf> {
         return env::split_paths(&paths).take(MAX_LIBRARIES).collect();
     }
     let mut roots = vec![];
+    #[cfg(unix)]
     if let Some(path) = env::var_os("XDG_DATA_HOME") {
         roots.push(PathBuf::from(path).join("Steam"));
     }
+    #[cfg(unix)]
     if let Some(home) = env::var_os("HOME") {
         let home = PathBuf::from(home);
         for suffix in [
@@ -153,6 +155,11 @@ fn roots() -> Vec<PathBuf> {
 }
 
 fn library(root: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if !matches!(root.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+    {
+        return None; // Do not probe device paths or network shares from a VDF.
+    }
     let s = root.to_str()?;
     if !root.is_absolute()
         || s.starts_with("//")

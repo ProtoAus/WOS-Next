@@ -633,6 +633,9 @@ impl Drop for Client {
     }
 }
 
+#[cfg(windows)]
+mod basic_udp;
+
 fn invitation(
     dir: &Path,
     scope: Scope,
@@ -669,7 +672,21 @@ fn invitation(
         Scope::Internet if addr.is_ipv6() => SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)),
         Scope::Lan | Scope::Internet => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
     };
-    let mut ep = Endpoint::client(bind)?;
+    let endpoint = Endpoint::client(bind);
+    #[cfg(windows)]
+    let endpoint = match endpoint {
+        // Some Winsock providers (notably Wine) don't support the optional
+        // control-message socket options used by quinn-udp. Only replace the
+        // datagram transport; keep QUIC and the exact same pinned TLS config.
+        Err(e)
+            if matches!(e.raw_os_error(), Some(10042 | 10045))
+                || e.kind() == std::io::ErrorKind::Unsupported =>
+        {
+            basic_udp::client(bind)
+        }
+        other => other,
+    };
+    let mut ep = endpoint?;
     ep.set_default_client_config(config);
     Ok((ep, addr, key, protocol))
 }

@@ -3,7 +3,6 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     sync::mpsc::{self, SyncSender},
     thread::{self, JoinHandle},
     time::{SystemTime, UNIX_EPOCH},
@@ -35,7 +34,7 @@ pub(super) fn sensitive(line: &str) -> bool {
 const HISTORY: &str = "logs/console.history";
 fn regular_logs() -> io::Result<()> {
     fs::create_dir_all("logs")?;
-    if !fs::symlink_metadata("logs")?.is_dir() {
+    if !crate::paths::directory(&fs::symlink_metadata("logs")?) {
         return Err(io::Error::other("expected a real logs directory"));
     }
     Ok(())
@@ -59,11 +58,7 @@ pub(super) fn read_history() -> Vec<String> {
 pub(super) fn save_history(lines: &[String]) -> io::Result<()> {
     regular_logs()?;
     let tmp = format!("{HISTORY}.{}.tmp", std::process::id());
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut file = private_options().write(true).create_new(true).open(&tmp)?;
     let result = file
         .write_all(lines.join("\n").as_bytes())
         .and_then(|_| fs::rename(&tmp, HISTORY));
@@ -73,6 +68,15 @@ pub(super) fn save_history(lines: &[String]) -> io::Result<()> {
     result
 }
 
+fn private_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    #[cfg(windows)]
+    crate::paths::no_follow(&mut options);
+    options
+}
+
 struct Output {
     file: File,
     size: u64,
@@ -80,19 +84,32 @@ struct Output {
 impl Output {
     fn open(append: bool) -> io::Result<Self> {
         regular_logs()?;
-        let mut options = OpenOptions::new();
-        options.append(true).mode(0o600);
+        let mut options = private_options();
+        options.append(true);
         match fs::symlink_metadata(CURRENT) {
-            Ok(m) if !m.is_file() || m.nlink() != 1 => {
-                return Err(io::Error::other("expected a private regular console.log"));
+            Ok(m) if m.is_file() => {
+                #[cfg(unix)]
+                let links = std::os::unix::fs::MetadataExt::nlink(&m);
+                #[cfg(windows)]
+                let file = options.read(true).open(CURRENT)?;
+                #[cfg(windows)]
+                let links = crate::paths::links(&file)?;
+                if links != 1 {
+                    return Err(io::Error::other("expected a private regular console.log"));
+                }
+                if append {
+                    #[cfg(unix)]
+                    let file = options.open(CURRENT)?;
+                    return Ok(Self {
+                        file,
+                        size: m.len(),
+                    });
+                }
+                #[cfg(windows)]
+                drop(file);
+                fs::rename(CURRENT, PREVIOUS)?;
             }
-            Ok(m) if append => {
-                return Ok(Self {
-                    file: options.open(CURRENT)?,
-                    size: m.len(),
-                });
-            }
-            Ok(_) => fs::rename(CURRENT, PREVIOUS)?,
+            Ok(_) => return Err(io::Error::other("expected a regular console.log")),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
         }

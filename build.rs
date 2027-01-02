@@ -137,10 +137,6 @@ fn native(out: &str, motion_dir: &std::path::Path) {
         config.push_str(&format!(";{var}={:?}", env::var_os(var)));
     }
     let desktop_build = env::var_os("CARGO_FEATURE_DESKTOP").is_some();
-    if desktop_build {
-        desktop(out, &config, &mut job());
-    }
-
     let mut make = job();
     make.arg("-C").arg(motion_dir);
     if target == "x86_64-pc-windows-gnu" {
@@ -170,7 +166,29 @@ fn native(out: &str, motion_dir: &std::path::Path) {
         println!("cargo:rerun-if-env-changed={var}");
         config.push_str(&format!(";{var}={:?}", env::var_os(var)));
     }
-    if !desktop_build && env::var_os("CARGO_FEATURE_LOCAL_CHECKER").is_some() {
+    let native_tools = || {
+        let mut cmd = job();
+        cmd.args(
+            make.get_args()
+                .filter(|arg| arg.as_encoded_bytes().contains(&b'=')),
+        );
+        cmd
+    };
+    if desktop_build {
+        let mut platform = native_tools();
+        if target == "x86_64-pc-windows-gnu" {
+            println!("cargo:rerun-if-env-changed=WOS_WINDOWS_SDK");
+            let sdk = env::var("WOS_WINDOWS_SDK")
+                .expect("set WOS_WINDOWS_SDK to the Win64 dependency prefix");
+            assert!(
+                std::path::Path::new(&sdk).is_absolute(),
+                "WOS_WINDOWS_SDK must be absolute"
+            );
+            println!("cargo:rustc-link-search=native={sdk}/lib");
+            config.push_str(&format!(";sdk={sdk:?}"));
+        }
+        desktop(out, &config, &mut platform);
+    } else if env::var_os("CARGO_FEATURE_LOCAL_CHECKER").is_some() {
         // Keep the BSP decompressor and the shared Rust mover but no desktop
         // platform libraries or shader compiler on headless Linux servers.
         println!("cargo:rustc-cfg=local_replay_only");
@@ -183,13 +201,8 @@ fn native(out: &str, motion_dir: &std::path::Path) {
             println!("cargo:rerun-if-changed={path}");
         }
         stamp(&format!("{out}/desktop.toolchain"), &config);
-        let mut parser = job();
+        let mut parser = native_tools();
         parser.args(["-r", "-f", "tools/desktop.mk", "local-checker"]);
-        // Reuse the target tools selected above, never the host archiver.
-        parser.args(
-            make.get_args()
-                .filter(|arg| arg.as_encoded_bytes().contains(&b'=')),
-        );
         run(&mut parser);
         println!("cargo:rustc-link-search=native={out}");
         println!("cargo:rustc-link-lib=static=map_io");
@@ -204,6 +217,11 @@ fn native(out: &str, motion_dir: &std::path::Path) {
     println!("cargo:rustc-link-lib=static=motion");
     for lib in ["m", "zip", "lzma"] {
         println!("cargo:rustc-link-lib={lib}");
+    }
+    // The Win64 SDK links libzip statically; its zlib references come last.
+    if desktop_build && target == "x86_64-pc-windows-gnu" {
+        println!("cargo:rustc-link-lib=z");
+        println!("cargo:rustc-link-lib=advapi32");
     }
 }
 
@@ -240,7 +258,9 @@ fn desktop(out: &str, config: &str, make: &mut Command) {
         }
     }
     // SDL finds the Vulkan loader inside the program: latency.c.
-    println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol=vkGetInstanceProcAddr");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rustc-link-arg-bins=-Wl,--export-dynamic-symbol=vkGetInstanceProcAddr");
+    }
     for lib in ["freetype", "SDL3", "png16", "z"] {
         println!("cargo:rustc-link-lib={lib}");
     }

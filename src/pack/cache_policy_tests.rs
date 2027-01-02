@@ -106,6 +106,7 @@ fn fixture(path: &Path) -> io::Result<String> {
     .into())
 }
 
+#[cfg(target_os = "linux")] // control group paths
 #[test]
 fn hierarchical_limits_and_remaining_bytes_are_both_respected() {
     let mem = Memory::sample(fixture).unwrap();

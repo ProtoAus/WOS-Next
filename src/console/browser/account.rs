@@ -296,7 +296,7 @@ impl Account {
             && !self.busy()
     }
     fn start(&mut self, action: Action) {
-        if self.busy() || self.changing() || !self.enabled {
+        if !cfg!(unix) || self.busy() || self.changing() || !self.enabled {
             return;
         }
         if action != Action::Placement {

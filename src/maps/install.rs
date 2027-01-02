@@ -5,7 +5,6 @@ use crate::{course::Course, paths};
 use std::{
     fs::{self, File},
     io::{Read, Seek},
-    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -146,8 +145,8 @@ impl Offer {
         };
         progress.check()?;
         progress.percent.store(100, Relaxed);
-        let original = bsp.metadata().map_err(disk)?;
-        let size = original.len();
+        let original = paths::version(&bsp).map_err(disk)?;
+        let size = bsp.metadata().map_err(disk)?.len();
         if size.div_ceil(1024) != self.kib as u64 {
             return Err("Map size changed. Refresh with F5".into());
         }
@@ -215,12 +214,7 @@ impl Offer {
             directory(&root.join("zones/local"))?;
             if let Some(path) = existing {
                 // Do not attach a timer to a local map changed during the GET.
-                let now = path.symlink_metadata().map_err(disk)?;
-                if now.dev() != original.dev()
-                    || now.ino() != original.ino()
-                    || now.ctime() != original.ctime()
-                    || now.ctime_nsec() != original.ctime_nsec()
-                {
+                if paths::path_version(path).map_err(disk)? != original {
                     return Err("Local map changed. Refresh with F5".into());
                 }
             }
@@ -284,7 +278,7 @@ fn present(path: &Path) -> Result<bool> {
     }
 }
 fn same_file(a: &Path, b: &Path) -> bool {
-    matches!((a.symlink_metadata(), b.symlink_metadata()), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
+    matches!((paths::path_version(a), paths::path_version(b)), (Ok(a), Ok(b)) if a.id == b.id)
 }
 
 // R2 object names are lowercase hashes of the raw files. Do not follow arbitrary
@@ -326,7 +320,7 @@ fn directory(path: &Path) -> Result<()> {
     {
         return Err(disk(e));
     }
-    if !path.symlink_metadata().map_err(disk)?.is_dir() {
+    if !paths::directory(&path.symlink_metadata().map_err(disk)?) {
         return Err("Map storage must be a local directory".into());
     }
     Ok(())
@@ -335,7 +329,10 @@ fn regular(path: &Path) -> Result<File> {
     if !path.symlink_metadata().map_err(disk)?.is_file() {
         return Err("Expected a regular file".into());
     }
-    File::open(path).map_err(disk)
+    let mut options = File::options();
+    #[cfg(windows)]
+    paths::no_follow(&mut options);
+    options.read(true).open(path).map_err(disk)
 }
 fn create(path: &Path) -> Result<File> {
     File::options()
@@ -363,10 +360,16 @@ impl Stage {
             std::process::id(),
             NEXT.fetch_add(1, Relaxed)
         ));
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .map_err(disk)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&path)
+                .map_err(disk)?;
+        }
+        #[cfg(windows)]
+        fs::create_dir(&path).map_err(disk)?;
         Ok(Self(path))
     }
 }

@@ -5,13 +5,13 @@ use super::{Line, line::POINTS};
 use crate::{
     course::{Attempt, Kind},
     pack::*,
+    paths::{Version, path_version, version},
     play::{Player, record::file::put},
     scene::V,
 };
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
-    os::unix::fs::MetadataExt,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -172,15 +172,6 @@ pub fn write(path: &Path, map: &str, h: &Head, line: &Line) -> Result<()> {
     out.extend(line.points.iter().flatten().flat_map(|x| x.to_le_bytes()));
     Ok(put(path, &out)?)
 }
-// An atomic rename changes the inode. Include change time in case a removed
-// inode was reused. Never let a failed creation claim somebody else's save.
-#[derive(Clone, Copy, PartialEq)]
-struct Version(u64, u64, i64, i64);
-
-fn version(m: &fs::Metadata) -> Version {
-    Version(m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
-}
-
 #[derive(Clone, Copy)]
 struct Published {
     version: Version,
@@ -194,8 +185,8 @@ pub struct Publication(Arc<Mutex<Option<Published>>>);
 
 impl Publication {
     pub fn current(&self, path: &Path) -> Result<Option<bool>> {
-        let disk = match fs::symlink_metadata(path) {
-            Ok(m) => Some(version(&m)),
+        let disk = match path_version(path) {
+            Ok(v) => Some(v),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
@@ -209,7 +200,7 @@ impl Publication {
 
     pub fn published(&self, path: &Path, h: &Head) -> Result<()> {
         *self.0.lock().unwrap() = Some(Published {
-            version: version(&fs::symlink_metadata(path)?),
+            version: path_version(path)?,
             slot: h.tape.map(|_| h.spare),
         });
         Ok(())
@@ -222,7 +213,10 @@ fn parse(path: &Path, map: Option<&str>, whole: bool) -> Result<(Head, Line, Ver
         info.is_file() && info.len() <= HEAD + (BREAKS * 4 + (POINTS + 2) * 12) as u64,
         "not a save file",
     )?;
-    let mut file = BufReader::new(fs::File::open(path)?);
+    let mut options = fs::File::options();
+    #[cfg(windows)]
+    crate::paths::no_follow(&mut options);
+    let mut file = BufReader::new(options.read(true).open(path)?);
     let mut h = Head::default();
     let mut named = false;
     let mut slot = false;
@@ -304,7 +298,7 @@ fn parse(path: &Path, map: Option<&str>, whole: bool) -> Result<(Head, Line, Ver
             "bad line in save",
         )?;
     }
-    Ok((h, line, version(&file.get_ref().metadata()?)))
+    Ok((h, line, version(file.get_ref())?))
 }
 
 pub fn open(path: &Path, map: &str) -> Result<(Head, Publication)> {

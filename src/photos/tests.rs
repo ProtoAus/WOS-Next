@@ -159,6 +159,9 @@ fn require_fresh_press_and_explicit_photography_flags() {
 fn output_folders_cannot_be_symlinks() {
     let tmp = Scratch::new();
     let target = tmp.0.join("photos");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&tmp.0, &target).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(&tmp.0, &target).unwrap();
     assert!(storage::directory(&target).is_err());
 }

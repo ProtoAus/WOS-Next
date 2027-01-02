@@ -199,7 +199,9 @@ impl Board {
             .unwrap_or_default()
     }
     pub fn empty(&self, leg: Leg) -> &'static str {
-        if !self.allowed {
+        if !cfg!(target_os = "linux") {
+            "WOS TAS requires the Linux helper."
+        } else if !self.allowed {
             "WOS TAS is offline."
         } else if self.map.is_none() {
             "Unsupported TAS course."
