@@ -34,7 +34,11 @@ The first start builds the game and takes a few minutes. After that it opens rig
 
 ## Windows
 
-Not supported yet. The game only builds on Linux for now.
+No building needed. This is an early test version.
+
+1. Open [Releases](https://github.com/ProtoAus/WOS-Next/releases) and download the newest file that ends in `windows-x64.zip`.
+2. Right-click the file and choose **Extract All**.
+3. Open the `WOS-Next` folder inside and start `WOS-Next.exe`.
 
 ---
 
