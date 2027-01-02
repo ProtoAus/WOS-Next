@@ -7,18 +7,15 @@ use std::io::{Read, Write};
 use wosnext::commands::Input;
 
 pub(crate) fn world(root: &Path, name: &str) -> Result<([u8; 32], Game)> {
+    // The operator's own folder. It may link to maps kept elsewhere, so that a
+    // map update reaches tournaments too.
+    let file = root.join(format!("{name}.bsp")).canonicalize()?;
     if !maps::compat::course(name) || maps::compat::local_revision(root, name) {
-        let (build, g) = open(root, name)?;
+        let (build, g) = open_file(root, name, &file)?;
         return Ok((build.bsp, g));
     }
     let mut bsp = [0; 32];
-    let (files, bytes) = maps::read_bsp(
-        name,
-        &root.join(format!("{name}.bsp")),
-        true,
-        false,
-        Some(&mut bsp),
-    )?;
+    let (files, bytes) = maps::read_bsp(name, &file, true, false, Some(&mut bsp))?;
     let mut g = Game::spawn(Spawn::prepare(bytes, None)?);
     let c = Course::load(root, name)?;
     g.points = maps::viewpoints(&files)?;
@@ -74,6 +71,14 @@ fn sample(c: &Course) -> [u8; 11] {
 }
 pub(super) fn serve(root: &Path, name: &str) -> Result<()> {
     let (hash, mut g) = world(root, name)?;
+    // One process per racer: give back what only loading needed.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        unsafe { malloc_trim(0) };
+    }
     let mut rx = std::io::stdin().lock();
     let mut tx = std::io::stdout().lock();
     tx.write_all(b"JDG1")?;

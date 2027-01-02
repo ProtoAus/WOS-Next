@@ -40,6 +40,10 @@ impl Game {
 }
 
 fn open(root: &Path, name: &str) -> Result<(Build, Game)> {
+    open_file(root, name, &root.join(format!("{name}.bsp")))
+}
+
+fn open_file(root: &Path, name: &str, file: &Path) -> Result<(Build, Game)> {
     check(
         (1..=64).contains(&name.len())
             && name
@@ -53,8 +57,7 @@ fn open(root: &Path, name: &str) -> Result<(Build, Game)> {
     )?;
     let (course, zone) = Course::local_identified(root, name)?;
     let mut bsp = [0; 32];
-    let file = root.join(format!("{name}.bsp"));
-    let (files, _) = maps::read_bsp(name, &file, false, true, Some(&mut bsp))?;
+    let (files, _) = maps::read_bsp(name, file, false, true, Some(&mut bsp))?;
     let world = Surf::read(&files)?;
     let mut g = Game::spawn(Spawn::local(world.spawn));
     g.begin_surf(Box::new(world));

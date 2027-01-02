@@ -437,7 +437,9 @@ pub(crate) fn open_identified(
     path: impl AsRef<Path>,
     digest: Option<&mut [u8; 32]>,
 ) -> Result<(Files, Vec<u8>)> {
-    load_pack(path, false, crate::paths::portable(), digest)
+    // A headless referee draws nothing. The BSP itself is pinned either way.
+    let partial = crate::paths::portable() || cfg!(local_replay_only);
+    load_pack(path, false, partial, digest)
 }
 
 // Inventory is evidence about resolved assets, not just names in the BSP.
